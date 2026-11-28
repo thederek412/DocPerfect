@@ -1,0 +1,18 @@
+Spelling word lists
+-------------------
+
+The files words.txt and words_valid.txt include material derived from two
+public word-frequency resources:
+
+* The 10,000 most common English words, ordered by frequency, compiled from
+  Google's Trillion Word Corpus by the first20hours/google-10000-english
+  project (https://github.com/first20hours/google-10000-english).
+
+* The words_alpha.txt list of English words from the dwyl/english-words
+  project (https://github.com/dwyl/english-words).
+
+A short list of modern and computing words was added by this project so that
+ordinary writing is not flagged. These lists contain only individual English
+words and no text from the original program.
+
+The DejaVu fonts in assets/fonts are covered by assets/fonts/FONT-LICENSE.txt.

@@ -1,0 +1,891 @@
+//! The document model: styled characters grouped into paragraphs, a cursor,
+//! a block selection, an undo stack and the small plain-text file format.
+
+use std::path::PathBuf;
+use std::time::{Duration, Instant};
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub struct Style {
+    pub bold: bool,
+    pub underline: bool,
+    pub italic: bool,
+}
+
+impl Style {
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum Align {
+    #[default]
+    Left,
+    Center,
+    Right,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct Ch {
+    pub c: char,
+    pub style: Style,
+}
+
+#[derive(Clone, Debug)]
+pub struct Para {
+    pub chars: Vec<Ch>,
+    pub align: Align,
+    pub page_break: bool,
+    /// Extra indentation in character cells.
+    pub indent: u16,
+}
+
+impl Default for Para {
+    fn default() -> Self {
+        Self {
+            chars: Vec::new(),
+            align: Align::Left,
+            page_break: false,
+            indent: 0,
+        }
+    }
+}
+
+impl Para {
+    pub fn text(&self) -> String {
+        self.chars.iter().map(|c| c.c).collect()
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug, PartialOrd, Ord, Default)]
+pub struct Pos {
+    pub p: usize,
+    pub c: usize,
+}
+
+struct Snap {
+    paras: Vec<Para>,
+    cursor: Pos,
+}
+
+pub struct Doc {
+    pub paras: Vec<Para>,
+    pub cursor: Pos,
+    pub block: Option<(Pos, Pos)>,
+    pub path: Option<PathBuf>,
+    pub name: String,
+    pub dirty: bool,
+    pub scroll: usize,
+    /// Index into `theme::URW_FACES`: the document's base font.
+    pub base_font: usize,
+    /// 100, 150 or 200 percent.
+    pub spacing: u8,
+    undo: Vec<Snap>,
+    redo: Vec<Snap>,
+    last_edit: Instant,
+    last_edit_pos: Pos,
+}
+
+impl Doc {
+    pub fn new(name: &str) -> Self {
+        Self {
+            paras: vec![Para::default()],
+            cursor: Pos::default(),
+            block: None,
+            path: None,
+            name: name.to_string(),
+            dirty: false,
+            scroll: 0,
+            base_font: crate::theme::DEFAULT_FONT,
+            spacing: 100,
+            undo: Vec::new(),
+            redo: Vec::new(),
+            last_edit: Instant::now(),
+            last_edit_pos: Pos::default(),
+        }
+    }
+
+    pub fn welcome() -> Self {
+        Self::from_markup("WELCOME.WPD", WELCOME_TEXT)
+    }
+
+    pub fn from_plain(name: &str, text: &str) -> Self {
+        let mut d = Self::new(name);
+        d.paras.clear();
+        let body = text.strip_suffix('\n').unwrap_or(text);
+        if body.is_empty() {
+            d.paras.push(Para::default());
+        } else {
+            for line in body.split('\n') {
+                let line = line.trim_end_matches('\r').replace('\t', "    ");
+                let chars = line
+                    .chars()
+                    .map(|c| Ch {
+                        c,
+                        style: Style::default(),
+                    })
+                    .collect();
+                d.paras.push(Para {
+                    chars,
+                    ..Para::default()
+                });
+            }
+        }
+        d.ensure_valid();
+        d.dirty = false;
+        d
+    }
+
+    /// Reads the small markup format. Backslash letters are formatting codes;
+    /// a literal backslash is written as two backslashes.
+    pub fn from_markup(name: &str, text: &str) -> Self {
+        let mut d = Self::new(name);
+        d.paras.clear();
+        let mut text = text
+            .strip_prefix("\\#WPD1\r\n")
+            .or_else(|| text.strip_prefix("\\#WPD1\n"))
+            .unwrap_or(text);
+        // The optional second header line names the document's base font in
+        // PostScript form, for example `\#FONT Times-Roman`.
+        if let Some(rest) = text.strip_prefix("\\#FONT ") {
+            let (name, tail) = match rest.split_once('\n') {
+                Some((name, tail)) => (name, tail),
+                None => (rest, ""),
+            };
+            if let Some(index) = crate::theme::urw_index(name) {
+                d.base_font = index;
+            }
+            text = tail;
+        }
+        let body = text.strip_suffix('\n').unwrap_or(text);
+        let lines: Vec<&str> = body.split('\n').collect();
+        for raw in lines.iter() {
+            let line = raw.trim_end_matches('\r');
+            let mut p = Para::default();
+            let mut style = Style::default();
+            let mut chars: Vec<Ch> = Vec::new();
+            let mut it = line.chars().peekable();
+            while let Some(c) = it.next() {
+                if c != '\\' {
+                    chars.push(Ch { c, style });
+                    continue;
+                }
+                match it.next() {
+                    Some('B') => style.bold = true,
+                    Some('b') => style.bold = false,
+                    Some('U') => style.underline = true,
+                    Some('u') => style.underline = false,
+                    Some('I') => style.italic = true,
+                    Some('i') => style.italic = false,
+                    Some('C') => p.align = Align::Center,
+                    Some('R') => p.align = Align::Right,
+                    Some('L') => p.align = Align::Left,
+                    Some('P') => p.page_break = true,
+                    Some('>') => {
+                        let mut num = String::new();
+                        while let Some(digit) = it.peek().copied() {
+                            if digit.is_ascii_digit() {
+                                num.push(digit);
+                                it.next();
+                            } else {
+                                break;
+                            }
+                        }
+                        p.indent = num.parse::<u16>().unwrap_or(0);
+                    }
+                    Some('\\') => chars.push(Ch { c: '\\', style }),
+                    Some(other) => {
+                        chars.push(Ch { c: '\\', style });
+                        chars.push(Ch { c: other, style });
+                    }
+                    None => chars.push(Ch { c: '\\', style }),
+                }
+            }
+            p.chars = chars;
+            d.paras.push(p);
+        }
+        if d.paras.is_empty() {
+            d.paras.push(Para::default());
+        }
+        d.ensure_valid();
+        d.dirty = false;
+        d
+    }
+
+    pub fn to_markup(&self) -> String {
+        let mut out = format!(
+            "\\#WPD1\n\\#FONT {}\n",
+            crate::theme::urw_name(self.base_font)
+        );
+        for p in &self.paras {
+            let mut line = String::new();
+            if p.page_break {
+                line.push_str("\\P");
+            }
+            match p.align {
+                Align::Center => line.push_str("\\C"),
+                Align::Right => line.push_str("\\R"),
+                Align::Left => {}
+            }
+            if p.indent > 0 {
+                line.push_str(&format!("\\>{}", p.indent));
+            }
+            let mut cur = Style::default();
+            for ch in &p.chars {
+                if ch.style != cur {
+                    if ch.style.bold != cur.bold {
+                        line.push_str(if ch.style.bold { "\\B" } else { "\\b" });
+                    }
+                    if ch.style.underline != cur.underline {
+                        line.push_str(if ch.style.underline { "\\U" } else { "\\u" });
+                    }
+                    if ch.style.italic != cur.italic {
+                        line.push_str(if ch.style.italic { "\\I" } else { "\\i" });
+                    }
+                    cur = ch.style;
+                }
+                if ch.c == '\\' {
+                    line.push_str("\\\\");
+                } else if ch.c != '\n' {
+                    line.push(ch.c);
+                }
+            }
+            if cur.bold {
+                line.push_str("\\b");
+            }
+            if cur.underline {
+                line.push_str("\\u");
+            }
+            if cur.italic {
+                line.push_str("\\i");
+            }
+            out.push_str(&line);
+            out.push('\n');
+        }
+        out
+    }
+
+    pub fn plain_text(&self) -> String {
+        let mut out = String::new();
+        for (i, p) in self.paras.iter().enumerate() {
+            if i > 0 {
+                out.push('\n');
+            }
+            out.push_str(&p.text());
+        }
+        out
+    }
+
+    pub fn ensure_valid(&mut self) {
+        if self.paras.is_empty() {
+            self.paras.push(Para::default());
+        }
+        self.cursor.p = self.cursor.p.min(self.paras.len() - 1);
+        let max = self.paras[self.cursor.p].chars.len();
+        self.cursor.c = self.cursor.c.min(max);
+        if let Some((a, b)) = self.block {
+            if a.p >= self.paras.len() || b.p >= self.paras.len() {
+                self.block = None;
+            }
+        }
+    }
+
+    // ----- undo -------------------------------------------------------
+
+    fn snapshot(&mut self) {
+        self.undo.push(Snap {
+            paras: self.paras.clone(),
+            cursor: self.cursor,
+        });
+        if self.undo.len() > 160 {
+            self.undo.remove(0);
+        }
+        self.redo.clear();
+    }
+
+    /// Call before a discrete action (formatting, deletion, paste...).
+    pub fn begin_action(&mut self) {
+        self.snapshot();
+        // Break the typing group so the next keystroke starts a new undo step.
+        self.last_edit = Instant::now() - Duration::from_secs(10);
+        self.last_edit_pos = self.cursor;
+    }
+
+    /// Call before typing; consecutive keystrokes become one undo step.
+    pub fn begin_typing(&mut self) {
+        let now = Instant::now();
+        if now.duration_since(self.last_edit) > Duration::from_millis(800)
+            || self.last_edit_pos != self.cursor
+        {
+            self.snapshot();
+        }
+        self.last_edit = now;
+    }
+
+    pub fn undo(&mut self) -> bool {
+        if let Some(s) = self.undo.pop() {
+            self.redo.push(Snap {
+                paras: self.paras.clone(),
+                cursor: self.cursor,
+            });
+            self.paras = s.paras;
+            self.cursor = s.cursor;
+            self.block = None;
+            self.dirty = true;
+            self.ensure_valid();
+            true
+        } else {
+            false
+        }
+    }
+
+    pub fn redo(&mut self) -> bool {
+        if let Some(s) = self.redo.pop() {
+            self.undo.push(Snap {
+                paras: self.paras.clone(),
+                cursor: self.cursor,
+            });
+            self.paras = s.paras;
+            self.cursor = s.cursor;
+            self.block = None;
+            self.dirty = true;
+            self.ensure_valid();
+            true
+        } else {
+            false
+        }
+    }
+
+    // ----- selection --------------------------------------------------
+
+    pub fn selection(&self) -> Option<(Pos, Pos)> {
+        self.block.map(|(a, b)| if a <= b { (a, b) } else { (b, a) })
+    }
+
+    pub fn has_block(&self) -> bool {
+        self.block.is_some()
+    }
+
+    pub fn selected_text(&self) -> String {
+        let Some((a, b)) = self.selection() else {
+            return String::new();
+        };
+        let mut out = String::new();
+        for p in a.p..=b.p.min(self.paras.len().saturating_sub(1)) {
+            let para = &self.paras[p];
+            let start = if p == a.p { a.c.min(para.chars.len()) } else { 0 };
+            let end = if p == b.p {
+                b.c.min(para.chars.len())
+            } else {
+                para.chars.len()
+            };
+            if p > a.p {
+                out.push('\n');
+            }
+            if start < end {
+                out.extend(para.chars[start..end].iter().map(|c| c.c));
+            }
+        }
+        out
+    }
+
+    pub fn delete_block(&mut self) -> bool {
+        let Some((a, b)) = self.selection() else {
+            return false;
+        };
+        self.block = None;
+        self.delete_range(a, b)
+    }
+
+    /// Removes everything between two ordered positions.
+    pub fn delete_range(&mut self, a: Pos, b: Pos) -> bool {
+        if a == b {
+            self.cursor = a;
+            return false;
+        }
+        if a.p == b.p {
+            let end = b.c.min(self.paras[a.p].chars.len());
+            let start = a.c.min(end);
+            self.paras[a.p].chars.drain(start..end);
+        } else {
+            let tail: Vec<Ch> = {
+                let last = &self.paras[b.p];
+                let start = b.c.min(last.chars.len());
+                last.chars[start..].to_vec()
+            };
+            let cut = a.c.min(self.paras[a.p].chars.len());
+            self.paras[a.p].chars.truncate(cut);
+            self.paras[a.p].chars.extend(tail);
+            let from = (a.p + 1).min(self.paras.len());
+            let to = (b.p + 1).min(self.paras.len());
+            if from < to {
+                self.paras.drain(from..to);
+            }
+        }
+        self.cursor = a;
+        self.dirty = true;
+        self.ensure_valid();
+        true
+    }
+
+    pub fn select_all(&mut self) {
+        let end = Pos {
+            p: self.paras.len() - 1,
+            c: self.paras[self.paras.len() - 1].chars.len(),
+        };
+        self.block = Some((Pos::default(), end));
+        self.cursor = end;
+    }
+
+    // ----- editing ----------------------------------------------------
+
+    pub fn insert_text(&mut self, text: &str, style: Style) {
+        for c in text.chars() {
+            match c {
+                '\n' => self.split_paragraph(),
+                '\t' => self.insert_tab(style),
+                '\r' => {}
+                _ => self.insert_char(c, style),
+            }
+        }
+        self.last_edit = Instant::now();
+        self.last_edit_pos = self.cursor;
+        self.dirty = true;
+        self.ensure_valid();
+    }
+
+    /// Typeover mode: new characters replace the character under the cursor.
+    pub fn overwrite_text(&mut self, text: &str, style: Style) {
+        for c in text.chars() {
+            match c {
+                '\n' => self.split_paragraph(),
+                '\t' => self.insert_tab(style),
+                '\r' => {}
+                _ => {
+                    let p = self.cursor.p;
+                    if self.cursor.c < self.paras[p].chars.len() {
+                        self.delete_forward();
+                    }
+                    self.insert_char(c, style);
+                }
+            }
+        }
+        self.last_edit = Instant::now();
+        self.last_edit_pos = self.cursor;
+        self.dirty = true;
+        self.ensure_valid();
+    }
+
+    pub fn insert_char(&mut self, c: char, style: Style) {
+        if self.block.is_some() {
+            self.delete_block();
+        }
+        let p = self.cursor.p;
+        let i = self.cursor.c.min(self.paras[p].chars.len());
+        self.paras[p].chars.insert(i, Ch { c, style });
+        self.cursor.c = i + 1;
+        self.dirty = true;
+    }
+
+    fn insert_tab(&mut self, style: Style) {
+        // Word-processor tab stops every five cells.
+        let col = self.cursor.c;
+        let mut n = 5 - (col % 5);
+        if n == 0 {
+            n = 5;
+        }
+        for _ in 0..n {
+            self.insert_char(' ', style);
+        }
+    }
+
+    pub fn split_paragraph(&mut self) {
+        if self.block.is_some() {
+            self.delete_block();
+        }
+        let p = self.cursor.p;
+        let i = self.cursor.c.min(self.paras[p].chars.len());
+        let rest = self.paras[p].chars.split_off(i);
+        let indent = self.paras[p].indent;
+        self.paras.insert(
+            p + 1,
+            Para {
+                chars: rest,
+                align: Align::Left,
+                page_break: false,
+                indent,
+            },
+        );
+        self.cursor = Pos { p: p + 1, c: 0 };
+        self.dirty = true;
+    }
+
+    pub fn insert_page_break(&mut self) {
+        if self.block.is_some() {
+            self.delete_block();
+        }
+        if self.cursor.c == 0 {
+            self.paras[self.cursor.p].page_break = true;
+        } else {
+            self.split_paragraph();
+            self.paras[self.cursor.p].page_break = true;
+        }
+        self.dirty = true;
+    }
+
+    pub fn backspace(&mut self) {
+        if self.block.is_some() {
+            self.delete_block();
+            return;
+        }
+        let p = self.cursor.p;
+        if self.cursor.c > 0 {
+            let i = self.cursor.c - 1;
+            if i < self.paras[p].chars.len() {
+                self.paras[p].chars.remove(i);
+                self.cursor.c = i;
+            }
+            self.dirty = true;
+        } else if p > 0 {
+            let prev_len = self.paras[p - 1].chars.len();
+            let removed = self.paras.remove(p);
+            if !removed.page_break {
+                self.paras[p - 1].chars.extend(removed.chars);
+            } else {
+                self.paras[p - 1].chars.extend(removed.chars);
+            }
+            self.cursor = Pos {
+                p: p - 1,
+                c: prev_len,
+            };
+            self.dirty = true;
+        }
+        self.ensure_valid();
+        self.last_edit = Instant::now();
+        self.last_edit_pos = self.cursor;
+    }
+
+    pub fn delete_forward(&mut self) {
+        if self.block.is_some() {
+            self.delete_block();
+            return;
+        }
+        let p = self.cursor.p;
+        let len = self.paras[p].chars.len();
+        if self.cursor.c < len {
+            self.paras[p].chars.remove(self.cursor.c);
+            self.dirty = true;
+        } else if p + 1 < self.paras.len() {
+            let next = self.paras.remove(p + 1);
+            self.paras[p].chars.extend(next.chars);
+            self.dirty = true;
+        }
+        self.ensure_valid();
+        self.last_edit = Instant::now();
+        self.last_edit_pos = self.cursor;
+    }
+
+    pub fn delete_word_back(&mut self) {
+        if self.block.is_some() {
+            self.delete_block();
+            return;
+        }
+        let from = self.cursor;
+        self.word_left(false);
+        let to = self.cursor;
+        self.delete_range(to, from);
+        self.dirty = true;
+    }
+
+    pub fn delete_word_forward(&mut self) {
+        if self.block.is_some() {
+            self.delete_block();
+            return;
+        }
+        let from = self.cursor;
+        self.word_right(false);
+        let to = self.cursor;
+        self.delete_range(from, to);
+        self.dirty = true;
+    }
+
+    // ----- cursor -----------------------------------------------------
+
+    pub fn left(&mut self) {
+        if self.cursor.c > 0 {
+            self.cursor.c -= 1;
+        } else if self.cursor.p > 0 {
+            self.cursor.p -= 1;
+            self.cursor.c = self.paras[self.cursor.p].chars.len();
+        }
+    }
+
+    pub fn right(&mut self) {
+        let len = self.paras[self.cursor.p].chars.len();
+        if self.cursor.c < len {
+            self.cursor.c += 1;
+        } else if self.cursor.p + 1 < self.paras.len() {
+            self.cursor.p += 1;
+            self.cursor.c = 0;
+        }
+    }
+
+    fn char_before(&self) -> Option<char> {
+        if self.cursor.c > 0 {
+            self.paras[self.cursor.p]
+                .chars
+                .get(self.cursor.c - 1)
+                .map(|c| c.c)
+        } else if self.cursor.p > 0 {
+            let p = &self.paras[self.cursor.p - 1];
+            Some(p.chars.last().map(|c| c.c).unwrap_or(' '))
+        } else {
+            None
+        }
+    }
+
+    fn char_at(&self) -> Option<char> {
+        let p = &self.paras[self.cursor.p];
+        if self.cursor.c < p.chars.len() {
+            p.chars.get(self.cursor.c).map(|c| c.c)
+        } else if self.cursor.p + 1 < self.paras.len() {
+            Some(' ')
+        } else {
+            None
+        }
+    }
+
+    pub fn word_left(&mut self, _extend: bool) {
+        loop {
+            while let Some(c) = self.char_before() {
+                if c.is_whitespace() {
+                    self.left();
+                } else {
+                    break;
+                }
+            }
+            let mut moved = false;
+            while let Some(c) = self.char_before() {
+                if !c.is_whitespace() {
+                    self.left();
+                    moved = true;
+                } else {
+                    break;
+                }
+            }
+            if moved || (self.cursor.p == 0 && self.cursor.c == 0) {
+                break;
+            }
+        }
+    }
+
+    pub fn word_right(&mut self, _extend: bool) {
+        loop {
+            while let Some(c) = self.char_at() {
+                if c.is_whitespace() {
+                    self.right();
+                } else {
+                    break;
+                }
+            }
+            let mut moved = false;
+            while let Some(c) = self.char_at() {
+                if !c.is_whitespace() {
+                    self.right();
+                    moved = true;
+                } else {
+                    break;
+                }
+            }
+            if moved {
+                break;
+            }
+            let at_end = self.cursor.p + 1 >= self.paras.len()
+                && self.cursor.c >= self.paras[self.cursor.p].chars.len();
+            if at_end {
+                break;
+            }
+            self.right();
+        }
+    }
+
+    // ----- formatting -------------------------------------------------
+
+    pub fn set_style_on_block(&mut self, style: Style) {
+        if let Some((a, b)) = self.selection() {
+            for p in a.p..=b.p.min(self.paras.len().saturating_sub(1)) {
+                let para = &mut self.paras[p];
+                let start = if p == a.p {
+                    a.c.min(para.chars.len())
+                } else {
+                    0
+                };
+                let end = if p == b.p {
+                    b.c.min(para.chars.len())
+                } else {
+                    para.chars.len()
+                };
+                for ch in &mut para.chars[start..end] {
+                    ch.style = style;
+                }
+            }
+            self.dirty = true;
+        }
+    }
+
+    pub fn set_align(&mut self, align: Align) {
+        if let Some((a, b)) = self.selection() {
+            for p in a.p..=b.p.min(self.paras.len().saturating_sub(1)) {
+                self.paras[p].align = align;
+            }
+        } else {
+            self.paras[self.cursor.p].align = align;
+        }
+        self.dirty = true;
+    }
+
+    pub fn indent_paragraph(&mut self) {
+        let p = self.cursor.p;
+        self.paras[p].indent = (self.paras[p].indent + 5).min(40);
+        self.dirty = true;
+    }
+
+    pub fn style_at_cursor(&self) -> Style {
+        let p = &self.paras[self.cursor.p];
+        if self.cursor.c > 0 {
+            p.chars
+                .get(self.cursor.c - 1)
+                .map(|c| c.style)
+                .unwrap_or_default()
+        } else {
+            p.chars.first().map(|c| c.style).unwrap_or_default()
+        }
+    }
+
+    // ----- stats ------------------------------------------------------
+
+    pub fn word_count(&self) -> usize {
+        self.paras
+            .iter()
+            .map(|p| p.text().split_whitespace().count())
+            .sum()
+    }
+
+    pub fn char_count(&self) -> usize {
+        self.paras.iter().map(|p| p.chars.len()).sum()
+    }
+
+    pub fn page_count(&self) -> usize {
+        1 + self.paras.iter().filter(|p| p.page_break).count()
+    }
+
+    // ----- files ------------------------------------------------------
+
+    pub fn save_to(&mut self, path: &PathBuf) -> std::io::Result<()> {
+        let data = self.to_markup();
+        if let Some(parent) = path.parent() {
+            if !parent.as_os_str().is_empty() {
+                std::fs::create_dir_all(parent)?;
+            }
+        }
+        std::fs::write(path, data)?;
+        self.path = Some(path.clone());
+        self.name = path
+            .file_name()
+            .map(|s| s.to_string_lossy().to_uppercase())
+            .unwrap_or_else(|| "DOCUMENT.WPD".to_string());
+        self.dirty = false;
+        Ok(())
+    }
+
+    pub fn open(path: &PathBuf) -> std::io::Result<Self> {
+        let bytes = std::fs::read(path)?;
+        let text = String::from_utf8_lossy(&bytes).to_string();
+        let ext = path
+            .extension()
+            .map(|e| e.to_string_lossy().to_lowercase())
+            .unwrap_or_default();
+        // Files written by this program carry a small header.  An older
+        // WordPerfect-style document (or any .wpd) is read as markup; other
+        // plain text keeps every backslash literal.
+        let markup = text.starts_with("\\#WPD1")
+            || matches!(ext.as_str(), "wpd" | "wp");
+        let name = path
+            .file_name()
+            .map(|s| s.to_string_lossy().to_uppercase())
+            .unwrap_or_else(|| "DOCUMENT.WPD".to_string());
+        let mut d = if markup {
+            Self::from_markup(&name, &text)
+        } else {
+            Self::from_plain(&name, &text)
+        };
+        d.path = Some(path.clone());
+        d.name = name;
+        d.dirty = false;
+        Ok(d)
+    }
+}
+
+pub const WELCOME_TEXT: &str = "\\C\\B\\UWELCOME TO DOCPERFECT\\b\\u\n\nA word processor for any computer you own.  This is a portable rebuild of the classic blue-screen terminal word processor: text wraps like a page as you type, formatting is one keystroke away, and your documents are ordinary files you can move anywhere.\n\n\\BEsc\\b then \\B=\\b opens the menu bar.   \\BF3\\b help   \\BF6\\b bold   \\BF8\\b underline   \\BF10\\b save   \\BF7\\b exit\n\nSave with F10 and open with Shift+F10.  Shift+F7 shows the printed page, Alt+F3 reveals the formatting codes, and Ctrl+F2 checks spelling.\n\n\\CType over this note and make it yours.\n";
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn markup_round_trip() {
+        let d = Doc::from_markup("T.WPD", "\\C\\BHello\\b world\\>\n\n\\PNext page\n");
+        assert_eq!(d.paras.len(), 3);
+        assert!(d.paras[0].chars[0].style.bold);
+        assert_eq!(d.paras[0].align, Align::Center);
+        assert!(d.paras[2].page_break);
+        let again = Doc::from_markup("T.WPD", &d.to_markup());
+        assert_eq!(d.to_markup(), again.to_markup());
+    }
+
+    #[test]
+    fn saves_and_reads_back() {
+        let dir = std::env::temp_dir().join("docperfect-test");
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("round.wpd");
+        let mut d = Doc::from_markup("T.WPD", "\\C\\BHello\\b world\n");
+        d.save_to(&path).unwrap();
+        let back = Doc::open(&path).unwrap();
+        assert_eq!(back.paras[0].align, Align::Center);
+        assert!(back.paras[0].chars[0].style.bold);
+        assert_eq!(back.paras[0].text(), "Hello world");
+        let _ = std::fs::remove_file(&path);
+
+        let plain = dir.join("literal.txt");
+        std::fs::write(&plain, "C:\\bin and a \\B here\n").unwrap();
+        let p = Doc::open(&plain).unwrap();
+        assert_eq!(p.paras[0].text(), "C:\\bin and a \\B here");
+        let _ = std::fs::remove_file(&plain);
+    }
+
+    #[test]
+    fn base_font_survives_save_and_open() {
+        let mut d = Doc::from_markup("T.WPD", "Hello\n");
+        d.base_font = crate::theme::urw_index("Palatino-Roman").unwrap();
+        let text = d.to_markup();
+        assert!(text.contains("\\#FONT Palatino-Roman"));
+        let back = Doc::from_markup("T.WPD", &text);
+        assert_eq!(
+            crate::theme::urw_name(back.base_font),
+            "Palatino-Roman"
+        );
+        assert_eq!(back.paras[0].text(), "Hello");
+    }
+
+    #[test]
+    fn wraps_text() {
+        let d = Doc::from_plain("T", "one two three four five six seven\n");
+        assert_eq!(d.word_count(), 7);
+    }
+
+    #[test]
+    fn typeover_replaces_characters() {
+        let mut d = Doc::from_plain("T", "Remember\n");
+        d.cursor = Pos { p: 0, c: 0 };
+        d.overwrite_text("r", Style::default());
+        assert_eq!(d.paras[0].text(), "remember");
+        assert_eq!(d.cursor.c, 1);
+    }
+}

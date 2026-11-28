@@ -1,0 +1,24 @@
+[package]
+name = "docperfect"
+version = "0.1.0"
+edition = "2021"
+description = "DocPerfect: a portable character-style word processor in the spirit of WordPerfect for UNIX"
+
+[dependencies]
+eframe = { version = "0.32.3", default-features = false, features = [
+    "default_fonts",
+    "glow",
+    "wayland",
+    "x11",
+] }
+image = { version = "0.25.10", default-features = false, features = ["png"] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+winit = "0.30"
+
+[profile.release]
+opt-level = 2
+
+[[bin]]
+name = "docperfect"
+path = "src/main.rs"

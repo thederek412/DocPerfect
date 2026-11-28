@@ -1,0 +1,313 @@
+//! Print preview: lays the document out on letter-size pages with a
+//! proportional serif face, then paints one page at a time.
+
+use crate::model::{Align, Doc, Style};
+use crate::theme::{self, Palette};
+use eframe::egui::{self, Align2, Color32, FontId, Pos2, Rect, Stroke, Vec2};
+
+pub const PAPER_W: f32 = 612.0;
+pub const PAPER_H: f32 = 792.0;
+const MARGIN: f32 = 72.0;
+const FOOTER: f32 = 34.0;
+
+#[derive(Clone)]
+pub struct Line {
+    pub runs: Vec<(String, Style)>,
+    pub align: Align,
+    pub indent: f32,
+    pub width: f32,
+}
+
+#[derive(Clone, Default)]
+pub struct Page {
+    pub lines: Vec<Line>,
+}
+
+pub struct Preview {
+    pub pages: Vec<Page>,
+    pub size: f32,
+    pub spacing: u8,
+    pub title: String,
+    pub base_font: usize,
+}
+
+fn measure(ctx: &egui::Context, text: &str, style: Style, size: f32, base_font: usize) -> f32 {
+    if text.is_empty() {
+        return 0.0;
+    }
+    ctx.fonts(|f| {
+        f.layout_no_wrap(
+            text.to_owned(),
+            FontId::new(size, theme::urw_family(base_font, style)),
+            Color32::WHITE,
+        )
+        .size()
+        .x
+    })
+}
+
+fn push_run(runs: &mut Vec<(String, Style)>, text: &str, style: Style) {
+    if text.is_empty() {
+        return;
+    }
+    if let Some((last, last_style)) = runs.last_mut() {
+        if *last_style == style {
+            last.push_str(text);
+            return;
+        }
+    }
+    runs.push((text.to_string(), style));
+}
+
+fn runs_width(ctx: &egui::Context, runs: &[(String, Style)], size: f32, base_font: usize) -> f32 {
+    runs.iter()
+        .map(|(t, s)| measure(ctx, t, *s, size, base_font))
+        .sum()
+}
+
+fn start_page(pages: &mut Vec<Page>, page: &mut Page, y: &mut f32) {
+    if !page.lines.is_empty() {
+        pages.push(std::mem::take(page));
+    }
+    *y = 0.0;
+}
+
+fn flush_line(
+    line: &mut Vec<(String, Style)>,
+    width: &mut f32,
+    align: Align,
+    indent: f32,
+    page: &mut Page,
+    y: &mut f32,
+    line_h: f32,
+) {
+    page.lines.push(Line {
+        runs: std::mem::take(line),
+        align,
+        indent,
+        width: *width,
+    });
+    *y += line_h;
+    *width = 0.0;
+}
+
+pub fn build(ctx: &egui::Context, doc: &Doc, size: f32, title: &str) -> Preview {
+    let base_font = doc.base_font;
+    let space_w = measure(ctx, " ", Style::default(), size, base_font);
+    let usable = PAPER_W - 2.0 * MARGIN;
+    let line_h = size * 1.5 * (doc.spacing as f32 / 100.0);
+    let bottom = PAPER_H - MARGIN - FOOTER;
+
+    let mut pages: Vec<Page> = Vec::new();
+    let mut page = Page::default();
+    let mut y = 0.0f32;
+
+    for para in &doc.paras {
+        if para.page_break && !page.lines.is_empty() {
+            start_page(&mut pages, &mut page, &mut y);
+        }
+        let indent_px = para.indent as f32 * size * 0.5;
+        let avail = (usable - indent_px).max(size * 6.0);
+
+        // Split into word tokens, each made of styled runs.
+        let mut tokens: Vec<Vec<(String, Style)>> = Vec::new();
+        let mut cur: Vec<(String, Style)> = Vec::new();
+        for ch in &para.chars {
+            if ch.c == ' ' {
+                if !cur.is_empty() {
+                    tokens.push(std::mem::take(&mut cur));
+                }
+            } else {
+                push_run(&mut cur, &ch.c.to_string(), ch.style);
+            }
+        }
+        if !cur.is_empty() {
+            tokens.push(cur);
+        }
+
+        let mut line: Vec<(String, Style)> = Vec::new();
+        let mut width = 0.0f32;
+
+        for tok in tokens {
+            let tw = runs_width(ctx, &tok, size, base_font);
+            let gap = if width > 0.0 { space_w } else { 0.0 };
+            if width + gap + tw > avail && width > 0.0 {
+                if y + line_h > bottom {
+                    start_page(&mut pages, &mut page, &mut y);
+                }
+                flush_line(
+                    &mut line,
+                    &mut width,
+                    para.align,
+                    indent_px,
+                    &mut page,
+                    &mut y,
+                    line_h,
+                );
+            }
+            if width == 0.0 && tw > avail {
+                // Very long token: break it by characters.
+                let mut chunk: Vec<(String, Style)> = Vec::new();
+                let mut chunk_w = 0.0f32;
+                for (text, style) in &tok {
+                    for c in text.chars() {
+                        let cw = measure(ctx, &c.to_string(), *style, size, base_font);
+                        if chunk_w + cw > avail && chunk_w > 0.0 {
+                            if y + line_h > bottom {
+                                start_page(&mut pages, &mut page, &mut y);
+                            }
+                            page.lines.push(Line {
+                                runs: std::mem::take(&mut chunk),
+                                align: para.align,
+                                indent: indent_px,
+                                width: chunk_w,
+                            });
+                            y += line_h;
+                            chunk_w = 0.0;
+                        }
+                        push_run(&mut chunk, &c.to_string(), *style);
+                        chunk_w += cw;
+                    }
+                }
+                line = chunk;
+                width = chunk_w;
+                continue;
+            }
+            if width > 0.0 {
+                push_run(&mut line, " ", Style::default());
+                width += space_w;
+            }
+            for (t, s) in &tok {
+                push_run(&mut line, t, *s);
+            }
+            width += tw;
+        }
+
+        if y + line_h > bottom && !page.lines.is_empty() {
+            start_page(&mut pages, &mut page, &mut y);
+        }
+        page.lines.push(Line {
+            runs: std::mem::take(&mut line),
+            align: para.align,
+            indent: indent_px,
+            width,
+        });
+        y += line_h;
+    }
+
+    if !page.lines.is_empty() || pages.is_empty() {
+        pages.push(page);
+    }
+
+    Preview {
+        pages,
+        size,
+        spacing: doc.spacing,
+        title: title.to_string(),
+        base_font,
+    }
+}
+
+impl Preview {
+    pub fn line_height(&self) -> f32 {
+        self.size * 1.5 * (self.spacing as f32 / 100.0)
+    }
+
+    pub fn text(&self) -> String {
+        let mut out = String::new();
+        for (i, page) in self.pages.iter().enumerate() {
+            if i > 0 {
+                out.push('\x0c');
+            }
+            for line in &page.lines {
+                let text: String = line.runs.iter().map(|(t, _)| t.as_str()).collect();
+                out.push_str(text.trim_end());
+                out.push('\n');
+            }
+        }
+        out
+    }
+}
+
+pub fn draw(
+    ctx: &egui::Context,
+    painter: &egui::Painter,
+    preview: &Preview,
+    page_index: usize,
+    area: Rect,
+    pal: &Palette,
+) {
+    let max_w = area.width() - 100.0;
+    let max_h = area.height() - 96.0;
+    let scale = (max_w / PAPER_W).min(max_h / PAPER_H).clamp(0.2, 1.25);
+    let size = Vec2::new(PAPER_W * scale, PAPER_H * scale);
+    let center = Pos2::new(area.center().x, area.center().y - 8.0);
+    let paper = Rect::from_center_size(center, size);
+
+    painter.rect_filled(
+        Rect::from_min_max(paper.min + Vec2::new(8.0, 10.0), paper.max + Vec2::new(8.0, 10.0)),
+        1.0,
+        Color32::from_black_alpha(90),
+    );
+    painter.rect_filled(paper, 1.0, pal.paper);
+    painter.rect_stroke(
+        paper,
+        1.0,
+        Stroke::new(1.0_f32, Color32::from_rgb(150, 150, 150)),
+        egui::StrokeKind::Inside,
+    );
+
+    let clip = painter.with_clip_rect(paper);
+    let page = preview.pages.get(page_index.min(preview.pages.len().saturating_sub(1)));
+    if let Some(page) = page {
+        let mut y = paper.top() + MARGIN * scale;
+        let line_h = preview.line_height();
+        let usable = PAPER_W - 2.0 * MARGIN;
+        for line in &page.lines {
+            let align_offset = match line.align {
+                Align::Left => 0.0,
+                Align::Center => ((usable - line.indent - line.width) * 0.5).max(0.0),
+                Align::Right => (usable - line.indent - line.width).max(0.0),
+            };
+            let mut x = paper.left() + (MARGIN + line.indent + align_offset) * scale;
+            for (text, style) in &line.runs {
+                let font = FontId::new(
+                    preview.size * scale,
+                    theme::urw_family(preview.base_font, *style),
+                );
+                let w = ctx.fonts(|f| {
+                    f.layout_no_wrap(text.clone(), font.clone(), pal.paper_ink)
+                        .size()
+                        .x
+                });
+                clip.text(
+                    Pos2::new(x, y),
+                    Align2::LEFT_TOP,
+                    text,
+                    font.clone(),
+                    pal.paper_ink,
+                );
+                if style.underline {
+                    let uy = y + preview.size * scale * 1.03;
+                    clip.line_segment(
+                        [Pos2::new(x, uy), Pos2::new(x + w, uy)],
+                        Stroke::new((preview.size * scale * 0.055).max(0.6), pal.paper_ink),
+                    );
+                }
+                x += w;
+            }
+            y += line_h * scale;
+        }
+        // Page number in the quiet area at the foot of the sheet.
+        clip.text(
+            Pos2::new(paper.center().x, paper.bottom() - 30.0 * scale),
+            Align2::CENTER_CENTER,
+            format!("{}", page_index + 1),
+            FontId::new(
+                10.0 * scale,
+                theme::urw_family(preview.base_font, Style::default()),
+            ),
+            pal.paper_dim,
+        );
+    }
+}

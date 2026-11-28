@@ -1,0 +1,16 @@
+# Rust build artifacts
+target/
+**/target/
+
+# Logs
+*.log
+
+# Harness & eval platform metadata
+craft.json
+feed.json
+usage.json
+inbox/
+checks/
+pinned/
+investigation.cany/
+capture/
