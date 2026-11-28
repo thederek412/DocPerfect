@@ -1141,8 +1141,8 @@ impl App {
                 self.flash("Welcome note - press Esc, = for the menu");
             }
             Cmd::About => self.overlay = Overlay::About,
-            Cmd::Larger => self.change_font_size(1.0),
-            Cmd::Smaller => self.change_font_size(-1.0),
+            Cmd::Larger => self.step_text_size(true),
+            Cmd::Smaller => self.step_text_size(false),
             Cmd::Top => {
                 self.set_cursor(Pos::default(), false);
                 self.doc_mut().scroll = 0;
@@ -1167,6 +1167,53 @@ impl App {
                 self.set_cursor(target, false);
             }
         }
+    }
+
+    fn step_text_size(&mut self, larger: bool) {
+        let cur_size = self.doc().size_at_cursor();
+        let new_size = if larger {
+            match cur_size {
+                0..=7 => 8,
+                8 => 9,
+                9 => 10,
+                10 => 11,
+                11 => 12,
+                12 => 14,
+                13..=15 => 18,
+                16..=20 => 24,
+                21..=28 => 32,
+                29..=40 => 48,
+                _ => 72,
+            }
+        } else {
+            match cur_size {
+                0..=8 => 6,
+                9 => 8,
+                10 => 9,
+                11 => 10,
+                12 => 11,
+                13..=15 => 12,
+                16..=20 => 14,
+                21..=28 => 18,
+                29..=40 => 24,
+                _ => 36,
+            }
+        };
+
+        let doc = self.doc_mut();
+        doc.begin_action();
+        if doc.has_block() {
+            doc.set_size_on_block(Some(new_size));
+            doc.block = None;
+        } else if doc.cursor == Pos::default() {
+            doc.base_size = new_size;
+            doc.set_size_from_cursor(Some(new_size));
+        } else {
+            doc.set_size_from_cursor(Some(new_size));
+        }
+        self.typing.size = Some(new_size);
+        self.flash(format!("Text size: {}pt", new_size));
+        self.after_edit();
     }
 
     fn change_font_size(&mut self, delta: f32) {
@@ -3684,11 +3731,15 @@ impl App {
         let doc = self.doc();
         let mut chunks: Vec<CodeChunk> = Vec::new();
         chunks.push(CodeChunk {
-            text: format!("[Font:{}]", theme::URW_FACES[doc.base_font].wp_name),
+            text: format!(
+                "[Font:{} {}pt]",
+                theme::URW_FACES[doc.base_font].wp_name, doc.base_size
+            ),
             is_code: true,
             pos: Pos::default(),
         });
         let mut cur_font = None;
+        let mut cur_size = None;
         let mut cur_style = Style::default();
         for (pi, p) in doc.paras.iter().enumerate() {
             if p.page_break {
@@ -3720,14 +3771,16 @@ impl App {
             }
             for (ci, ch) in p.chars.iter().enumerate() {
                 let pos = Pos { p: pi, c: ci };
-                if ch.style.font != cur_font {
+                if ch.style.font != cur_font || ch.style.size != cur_size {
                     let f = ch.style.font.unwrap_or(doc.base_font);
+                    let s = ch.style.size.unwrap_or(doc.base_size);
                     chunks.push(CodeChunk {
-                        text: format!("[Font:{}]", theme::URW_FACES[f].wp_name),
+                        text: format!("[Font:{} {}pt]", theme::URW_FACES[f].wp_name, s),
                         is_code: true,
                         pos,
                     });
                     cur_font = ch.style.font;
+                    cur_size = ch.style.size;
                 }
                 if ch.style.bold != cur_style.bold {
                     chunks.push(CodeChunk {

@@ -36,6 +36,8 @@ what is built, what is not, and where to make changes.
 
 ## Base fonts and page wrapping
 
+The default font for all documents is **Times Roman 12pt**.
+
 Press Ctrl+F8, or choose Font > Base Font, to see the 35 faces. The list uses
 the names the installed WordPerfect shows, such as `Times Roman`, `Helvetica
 Bold` and `URW Gothic Book`, with the PostScript name (`Times-Roman`,
@@ -43,13 +45,16 @@ Bold` and `URW Gothic Book`, with the PostScript name (`Times-Roman`,
 jump to the first matching face.
 
 Applying a face sets the font at the cursor, or formats a selected block if one
-is selected. Font changes appear directly as `[Font:<Name>]` codes in Reveal
-Codes (`Alt+F3`). You can click on codes in Reveal Codes, change them, or delete
-them with Backspace or Delete to revert to the preceding font. The initial face
-is saved in the document header and inline face changes are preserved in the
-markup; bold and italic use the matching family variation when one exists. Each
-section is measured and wrapped in its active face during Print Preview and Print
-to Text File.
+is selected. Choosing **Larger Text** or **Smaller Text** (under Font or Layout)
+steps the point size of the block or typing without changing the app's terminal
+display. Font and size changes appear directly as codes like `[Font:Times Roman 12pt]`,
+`[Font:Helvetica 14pt]`, or `[Font:Times Roman 18pt]` in Reveal Codes (`Alt+F3`).
+You can click on codes in Reveal Codes, change them, or delete them with Backspace
+or Delete to revert to the preceding font or size. The initial face and size are
+saved in the document header and inline changes are preserved in the markup; bold
+and italic use the matching family variation when one exists. Each section is
+measured and wrapped in its active face and size during Print Preview and Print to
+Text File.
 
 The editing screen stays on the terminal's fixed character cells, as the
 character-mode original did. The printed page is different: every word is

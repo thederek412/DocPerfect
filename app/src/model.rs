@@ -12,6 +12,9 @@ pub struct Style {
     /// Explicit font override index into `theme::URW_FACES`. If `None`,
     /// inherits the document's `base_font`.
     pub font: Option<usize>,
+    /// Explicit point size override (e.g. 10, 12, 14, 18, 24). If `None`,
+    /// inherits the document's `base_size`.
+    pub size: Option<u8>,
 }
 
 impl Style {
@@ -78,6 +81,8 @@ pub struct Doc {
     pub scroll: usize,
     /// Index into `theme::URW_FACES`: the document's base font.
     pub base_font: usize,
+    /// Base point size (default 12pt).
+    pub base_size: u8,
     /// 100, 150 or 200 percent.
     pub spacing: u8,
     undo: Vec<Snap>,
@@ -97,6 +102,7 @@ impl Doc {
             dirty: false,
             scroll: 0,
             base_font: crate::theme::DEFAULT_FONT,
+            base_size: 12,
             spacing: 100,
             undo: Vec::new(),
             redo: Vec::new(),
@@ -157,6 +163,16 @@ impl Doc {
             }
             text = tail;
         }
+        if let Some(rest) = text.strip_prefix("\\#SIZE ") {
+            let (sz, tail) = match rest.split_once('\n') {
+                Some((sz, tail)) => (sz, tail),
+                None => (rest, ""),
+            };
+            if let Ok(s) = sz.trim().parse::<u8>() {
+                d.base_size = s;
+            }
+            text = tail;
+        }
         let body = text.strip_suffix('\n').unwrap_or(text);
         let lines: Vec<&str> = body.split('\n').collect();
         for raw in lines.iter() {
@@ -198,6 +214,23 @@ impl Doc {
                             }
                         }
                     }
+                    Some('S') => {
+                        if it.peek() == Some(&'{') {
+                            it.next();
+                            let mut val = String::new();
+                            while let Some(ch) = it.next() {
+                                if ch == '}' {
+                                    break;
+                                }
+                                val.push(ch);
+                            }
+                            if val.is_empty() {
+                                style.size = None;
+                            } else {
+                                style.size = val.parse::<u8>().ok();
+                            }
+                        }
+                    }
                     Some('>') => {
                         let mut num = String::new();
                         while let Some(digit) = it.peek().copied() {
@@ -231,8 +264,9 @@ impl Doc {
 
     pub fn to_markup(&self) -> String {
         let mut out = format!(
-            "\\#WPD1\n\\#FONT {}\n",
-            crate::theme::urw_name(self.base_font)
+            "\\#WPD1\n\\#FONT {}\n\\#SIZE {}\n",
+            crate::theme::urw_name(self.base_font),
+            self.base_size
         );
         for p in &self.paras {
             let mut line = String::new();
@@ -255,6 +289,13 @@ impl Doc {
                             line.push_str(&format!("\\F{{{}}}", crate::theme::urw_name(f)));
                         } else {
                             line.push_str("\\F{}");
+                        }
+                    }
+                    if ch.style.size != cur.size {
+                        if let Some(s) = ch.style.size {
+                            line.push_str(&format!("\\S{{{}}}", s));
+                        } else {
+                            line.push_str("\\S{}");
                         }
                     }
                     if ch.style.bold != cur.bold {
@@ -790,6 +831,10 @@ impl Doc {
         self.style_at_cursor().font.unwrap_or(self.base_font)
     }
 
+    pub fn size_at_cursor(&self) -> u8 {
+        self.style_at_cursor().size.unwrap_or(self.base_size)
+    }
+
     pub fn set_font_on_block(&mut self, font: Option<usize>) {
         if let Some((a, b)) = self.selection() {
             for p in a.p..=b.p.min(self.paras.len().saturating_sub(1)) {
@@ -806,6 +851,28 @@ impl Doc {
                 };
                 for ch in &mut para.chars[start..end] {
                     ch.style.font = font;
+                }
+            }
+            self.dirty = true;
+        }
+    }
+
+    pub fn set_size_on_block(&mut self, size: Option<u8>) {
+        if let Some((a, b)) = self.selection() {
+            for p in a.p..=b.p.min(self.paras.len().saturating_sub(1)) {
+                let para = &mut self.paras[p];
+                let start = if p == a.p {
+                    a.c.min(para.chars.len())
+                } else {
+                    0
+                };
+                let end = if p == b.p {
+                    b.c.min(para.chars.len())
+                } else {
+                    para.chars.len()
+                };
+                for ch in &mut para.chars[start..end] {
+                    ch.style.size = size;
                 }
             }
             self.dirty = true;
@@ -834,6 +901,28 @@ impl Doc {
         }
     }
 
+    pub fn set_size_from_cursor(&mut self, size: Option<u8>) {
+        if self.cursor.p == 0 && self.cursor.c == 0 {
+            if let Some(s) = size {
+                self.base_size = s;
+            }
+        }
+        let p = self.cursor.p;
+        let c = self.cursor.c;
+        if p < self.paras.len() {
+            let start = c.min(self.paras[p].chars.len());
+            for ch in &mut self.paras[p].chars[start..] {
+                ch.style.size = size;
+            }
+            for next_p in (p + 1)..self.paras.len() {
+                for ch in &mut self.paras[next_p].chars {
+                    ch.style.size = size;
+                }
+            }
+            self.dirty = true;
+        }
+    }
+
     /// Checks if a formatting code exists immediately to the left of the cursor,
     /// and if so, deletes it and returns true.
     pub fn delete_code_back(&mut self) -> bool {
@@ -851,6 +940,18 @@ impl Doc {
                     for ch in &mut self.paras[p].chars[c..] {
                         if ch.style.font == target_font {
                             ch.style.font = prev_style.font;
+                        } else {
+                            break;
+                        }
+                    }
+                    self.dirty = true;
+                    return true;
+                }
+                if cur_style.size != prev_style.size {
+                    let target_size = cur_style.size;
+                    for ch in &mut self.paras[p].chars[c..] {
+                        if ch.style.size == target_size {
+                            ch.style.size = prev_style.size;
                         } else {
                             break;
                         }
@@ -937,6 +1038,18 @@ impl Doc {
                 for ch in &mut self.paras[p].chars[(c + 1)..] {
                     if ch.style.font == target_font {
                         ch.style.font = cur_style.font;
+                    } else {
+                        break;
+                    }
+                }
+                self.dirty = true;
+                return true;
+            }
+            if next_style.size != cur_style.size {
+                let target_size = next_style.size;
+                for ch in &mut self.paras[p].chars[(c + 1)..] {
+                    if ch.style.size == target_size {
+                        ch.style.size = cur_style.size;
                     } else {
                         break;
                     }
@@ -1144,5 +1257,22 @@ mod tests {
         assert!(d.delete_code_back() || d.delete_code_forward());
         // Font code deleted, reverts to preceding font (None)
         assert_eq!(d.paras[0].chars[4].style.font, None);
+    }
+
+    #[test]
+    fn text_size_change_and_reveal_codes_deletion() {
+        let mut d = Doc::from_plain("T", "Standard Big Small\n");
+        assert_eq!(d.base_size, 12);
+        d.block = Some((Pos { p: 0, c: 9 }, Pos { p: 0, c: 12 }));
+        d.set_size_on_block(Some(18));
+        assert_eq!(d.paras[0].chars[8].style.size, None);
+        assert_eq!(d.paras[0].chars[9].style.size, Some(18));
+        assert_eq!(d.paras[0].chars[11].style.size, Some(18));
+        assert_eq!(d.paras[0].chars[12].style.size, None);
+
+        // Delete size code
+        d.cursor = Pos { p: 0, c: 9 };
+        assert!(d.delete_code_back() || d.delete_code_forward());
+        assert_eq!(d.paras[0].chars[9].style.size, None);
     }
 }

@@ -29,17 +29,22 @@ pub struct Preview {
     pub spacing: u8,
     pub title: String,
     pub base_font: usize,
+    pub base_size: u8,
 }
 
-fn measure(ctx: &egui::Context, text: &str, style: Style, size: f32, base_font: usize) -> f32 {
+fn measure(ctx: &egui::Context, text: &str, style: Style, size: f32, base_font: usize, base_size: u8) -> f32 {
     if text.is_empty() {
         return 0.0;
     }
     let font_idx = style.font.unwrap_or(base_font);
+    let pt = style
+        .size
+        .map(|s| (s as f32 / base_size as f32) * size)
+        .unwrap_or(size);
     ctx.fonts(|f| {
         f.layout_no_wrap(
             text.to_owned(),
-            FontId::new(size, theme::urw_family(font_idx, style)),
+            FontId::new(pt, theme::urw_family(font_idx, style)),
             Color32::WHITE,
         )
         .size()
@@ -60,9 +65,9 @@ fn push_run(runs: &mut Vec<(String, Style)>, text: &str, style: Style) {
     runs.push((text.to_string(), style));
 }
 
-fn runs_width(ctx: &egui::Context, runs: &[(String, Style)], size: f32, base_font: usize) -> f32 {
+fn runs_width(ctx: &egui::Context, runs: &[(String, Style)], size: f32, base_font: usize, base_size: u8) -> f32 {
     runs.iter()
-        .map(|(t, s)| measure(ctx, t, *s, size, base_font))
+        .map(|(t, s)| measure(ctx, t, *s, size, base_font, base_size))
         .sum()
 }
 
@@ -94,7 +99,8 @@ fn flush_line(
 
 pub fn build(ctx: &egui::Context, doc: &Doc, size: f32, title: &str) -> Preview {
     let base_font = doc.base_font;
-    let space_w = measure(ctx, " ", Style::default(), size, base_font);
+    let base_size = doc.base_size;
+    let space_w = measure(ctx, " ", Style::default(), size, base_font, base_size);
     let usable = PAPER_W - 2.0 * MARGIN;
     let line_h = size * 1.5 * (doc.spacing as f32 / 100.0);
     let bottom = PAPER_H - MARGIN - FOOTER;
@@ -130,7 +136,7 @@ pub fn build(ctx: &egui::Context, doc: &Doc, size: f32, title: &str) -> Preview 
         let mut width = 0.0f32;
 
         for tok in tokens {
-            let tw = runs_width(ctx, &tok, size, base_font);
+            let tw = runs_width(ctx, &tok, size, base_font, base_size);
             let gap = if width > 0.0 { space_w } else { 0.0 };
             if width + gap + tw > avail && width > 0.0 {
                 if y + line_h > bottom {
@@ -152,7 +158,7 @@ pub fn build(ctx: &egui::Context, doc: &Doc, size: f32, title: &str) -> Preview 
                 let mut chunk_w = 0.0f32;
                 for (text, style) in &tok {
                     for c in text.chars() {
-                        let cw = measure(ctx, &c.to_string(), *style, size, base_font);
+                        let cw = measure(ctx, &c.to_string(), *style, size, base_font, base_size);
                         if chunk_w + cw > avail && chunk_w > 0.0 {
                             if y + line_h > bottom {
                                 start_page(&mut pages, &mut page, &mut y);
@@ -206,6 +212,7 @@ pub fn build(ctx: &egui::Context, doc: &Doc, size: f32, title: &str) -> Preview 
         spacing: doc.spacing,
         title: title.to_string(),
         base_font,
+        base_size,
     }
 }
 
@@ -273,8 +280,12 @@ pub fn draw(
             let mut x = paper.left() + (MARGIN + line.indent + align_offset) * scale;
             for (text, style) in &line.runs {
                 let font_idx = style.font.unwrap_or(preview.base_font);
+                let pt = style
+                    .size
+                    .map(|s| (s as f32 / preview.base_size as f32) * preview.size * scale)
+                    .unwrap_or(preview.size * scale);
                 let font = FontId::new(
-                    preview.size * scale,
+                    pt,
                     theme::urw_family(font_idx, *style),
                 );
                 let w = ctx.fonts(|f| {
