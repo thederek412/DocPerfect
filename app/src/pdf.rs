@@ -1,7 +1,7 @@
 //! PDF export for DocPerfect documents.
 
 use crate::model::Align;
-use crate::preview::{Preview, MARGIN, PAPER_H, PAPER_W};
+use crate::preview::Preview;
 use crate::theme;
 use printpdf::*;
 
@@ -14,8 +14,8 @@ pub fn export_pdf(preview: &Preview) -> Result<Vec<u8>, String> {
 
     let (doc, first_page, first_layer) = PdfDocument::new(
         title,
-        Pt(PAPER_W).into(),
-        Pt(PAPER_H).into(),
+        Pt(preview.paper_w).into(),
+        Pt(preview.paper_h).into(),
         "Layer 1",
     );
 
@@ -65,7 +65,7 @@ pub fn export_pdf(preview: &Preview) -> Result<Vec<u8>, String> {
         .add_builtin_font(BuiltinFont::Symbol)
         .map_err(|e| format!("Font error: {:?}", e))?;
 
-    let usable = PAPER_W - 2.0 * MARGIN;
+    let usable = (preview.paper_w - preview.margin_left - preview.margin_right).max(preview.size * 6.0);
     let line_h = preview.line_height();
 
     for (p_idx, page) in preview.pages.iter().enumerate() {
@@ -73,8 +73,8 @@ pub fn export_pdf(preview: &Preview) -> Result<Vec<u8>, String> {
             (first_page, first_layer)
         } else {
             doc.add_page(
-                Pt(PAPER_W).into(),
-                Pt(PAPER_H).into(),
+                Pt(preview.paper_w).into(),
+                Pt(preview.paper_h).into(),
                 format!("Page {}", p_idx + 1),
             )
         };
@@ -83,7 +83,7 @@ pub fn export_pdf(preview: &Preview) -> Result<Vec<u8>, String> {
         current_layer.set_outline_color(Color::Rgb(Rgb::new(0.12, 0.12, 0.15, None)));
         current_layer.set_fill_color(Color::Rgb(Rgb::new(0.12, 0.12, 0.15, None)));
 
-        let mut y_from_top = MARGIN;
+        let mut y_from_top = preview.margin_top;
 
         for line in &page.lines {
             let align_offset = match line.align {
@@ -92,8 +92,8 @@ pub fn export_pdf(preview: &Preview) -> Result<Vec<u8>, String> {
                 Align::Right => (usable - line.indent - line.width).max(0.0),
             };
 
-            let mut x = MARGIN + line.indent + align_offset;
-            let baseline_y = PAPER_H - (y_from_top + preview.size * 0.85);
+            let mut x = preview.margin_left + line.indent + align_offset;
+            let baseline_y = preview.paper_h - (y_from_top + preview.size * 0.85);
 
             for run in &line.runs {
                 if run.text.is_empty() {
@@ -164,8 +164,8 @@ pub fn export_pdf(preview: &Preview) -> Result<Vec<u8>, String> {
         // Page number centered at bottom (30pt from bottom edge)
         let page_num_str = format!("{}", p_idx + 1);
         let num_w = page_num_str.len() as f32 * 5.5;
-        let num_x = (PAPER_W - num_w) * 0.5;
-        let num_y = 30.0;
+        let num_x = (preview.paper_w - num_w) * 0.5;
+        let num_y = (preview.margin_bottom * 0.42).clamp(16.0, 30.0);
         current_layer.use_text(
             &page_num_str,
             10.0,
@@ -210,5 +210,19 @@ mod tests {
         // Validate PDF structure and page count using lopdf
         let doc_parsed = lopdf::Document::load_mem(&pdf_bytes).expect("valid PDF");
         assert_eq!(doc_parsed.get_pages().len(), 2);
+    }
+
+    #[test]
+    fn test_export_pdf_custom_page_setup() {
+        let mut doc = Doc::welcome();
+        doc.paper_size = crate::model::PaperSize::A4;
+        doc.landscape = true;
+        doc.margins.left = 0.5;
+        doc.margins.right = 0.5;
+        let preview = crate::preview::build_for_test(&doc);
+        assert!(preview.paper_w > preview.paper_h);
+        let pdf_bytes = export_pdf(&preview).expect("export should succeed");
+        let parsed = lopdf::Document::load_mem(&pdf_bytes).expect("valid PDF");
+        assert!(!parsed.get_pages().is_empty());
     }
 }

@@ -66,6 +66,71 @@ pub struct Pos {
     pub c: usize,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum PaperSize {
+    #[default]
+    Letter,
+    Legal,
+    A4,
+}
+
+impl PaperSize {
+    pub const ALL: [PaperSize; 3] = [PaperSize::Letter, PaperSize::Legal, PaperSize::A4];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            PaperSize::Letter => "Letter (8.5\" x 11\")",
+            PaperSize::Legal => "Legal (8.5\" x 14\")",
+            PaperSize::A4 => "A4 (210 x 297 mm)",
+        }
+    }
+
+    pub fn code(self) -> &'static str {
+        match self {
+            PaperSize::Letter => "Letter",
+            PaperSize::Legal => "Legal",
+            PaperSize::A4 => "A4",
+        }
+    }
+
+    pub fn from_code(s: &str) -> Option<Self> {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "letter" => Some(PaperSize::Letter),
+            "legal" => Some(PaperSize::Legal),
+            "a4" => Some(PaperSize::A4),
+            _ => None,
+        }
+    }
+
+    /// Portrait dimensions in PostScript/PDF points (72 pt = 1 inch).
+    pub fn points(self) -> (f32, f32) {
+        match self {
+            PaperSize::Letter => (612.0, 792.0),
+            PaperSize::Legal => (612.0, 1008.0),
+            PaperSize::A4 => (595.28, 841.89),
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct Margins {
+    pub top: f32,
+    pub bottom: f32,
+    pub left: f32,
+    pub right: f32,
+}
+
+impl Default for Margins {
+    fn default() -> Self {
+        Self {
+            top: 1.0,
+            bottom: 1.0,
+            left: 1.0,
+            right: 1.0,
+        }
+    }
+}
+
 struct Snap {
     paras: Vec<Para>,
     cursor: Pos,
@@ -85,6 +150,9 @@ pub struct Doc {
     pub base_size: u8,
     /// 100, 150 or 200 percent.
     pub spacing: u8,
+    pub paper_size: PaperSize,
+    pub landscape: bool,
+    pub margins: Margins,
     undo: Vec<Snap>,
     redo: Vec<Snap>,
     last_edit: Instant,
@@ -104,10 +172,22 @@ impl Doc {
             base_font: crate::theme::DEFAULT_FONT,
             base_size: 12,
             spacing: 100,
+            paper_size: PaperSize::Letter,
+            landscape: false,
+            margins: Margins::default(),
             undo: Vec::new(),
             redo: Vec::new(),
             last_edit: Instant::now(),
             last_edit_pos: Pos::default(),
+        }
+    }
+
+    pub fn page_dimensions(&self) -> (f32, f32) {
+        let (w, h) = self.paper_size.points();
+        if self.landscape {
+            (h, w)
+        } else {
+            (w, h)
         }
     }
 
@@ -170,6 +250,35 @@ impl Doc {
             };
             if let Ok(s) = sz.trim().parse::<u8>() {
                 d.base_size = s;
+            }
+            text = tail;
+        }
+        if let Some(rest) = text.strip_prefix("\\#PAGE ") {
+            let (spec, tail) = match rest.split_once('\n') {
+                Some((spec, tail)) => (spec, tail),
+                None => (rest, ""),
+            };
+            let parts: Vec<&str> = spec.split_whitespace().collect();
+            if let Some(ps) = parts.first().and_then(|s| PaperSize::from_code(s)) {
+                d.paper_size = ps;
+            }
+            if let Some(orient) = parts.get(1) {
+                d.landscape = orient.eq_ignore_ascii_case("landscape");
+            }
+            if parts.len() >= 6 {
+                let parse_m = |idx: usize, def: f32| -> f32 {
+                    parts[idx]
+                        .parse::<f32>()
+                        .ok()
+                        .map(|v| v.clamp(0.25, 3.0))
+                        .unwrap_or(def)
+                };
+                d.margins = Margins {
+                    top: parse_m(2, 1.0),
+                    bottom: parse_m(3, 1.0),
+                    left: parse_m(4, 1.0),
+                    right: parse_m(5, 1.0),
+                };
             }
             text = tail;
         }
@@ -268,6 +377,18 @@ impl Doc {
             crate::theme::urw_name(self.base_font),
             self.base_size
         );
+        if self.paper_size != PaperSize::Letter || self.landscape || self.margins != Margins::default()
+        {
+            out.push_str(&format!(
+                "\\#PAGE {} {} {:.2} {:.2} {:.2} {:.2}\n",
+                self.paper_size.code(),
+                if self.landscape { "landscape" } else { "portrait" },
+                self.margins.top,
+                self.margins.bottom,
+                self.margins.left,
+                self.margins.right
+            ));
+        }
         for p in &self.paras {
             let mut line = String::new();
             if p.page_break {
@@ -1274,5 +1395,24 @@ mod tests {
         d.cursor = Pos { p: 0, c: 9 };
         assert!(d.delete_code_back() || d.delete_code_forward());
         assert_eq!(d.paras[0].chars[9].style.size, None);
+    }
+
+    #[test]
+    fn page_setup_round_trip() {
+        let mut d = Doc::new("PAGE.WPD");
+        d.paper_size = PaperSize::A4;
+        d.landscape = true;
+        d.margins = Margins {
+            top: 0.75,
+            bottom: 0.5,
+            left: 1.25,
+            right: 1.5,
+        };
+        let markup = d.to_markup();
+        assert!(markup.contains("\\#PAGE A4 landscape"));
+        let back = Doc::from_markup("PAGE.WPD", &markup);
+        assert_eq!(back.paper_size, PaperSize::A4);
+        assert!(back.landscape);
+        assert_eq!(back.margins, d.margins);
     }
 }

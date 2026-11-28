@@ -16,6 +16,8 @@ fn main() -> eframe::Result<()> {
     let mut show_fonts = false;
     let mut show_preview = false;
     let mut show_codes = false;
+    let mut show_about = false;
+    let mut show_page_setup = false;
     while let Some(arg) = args.next() {
         if arg == "--screenshot" {
             screenshot = args.next().map(std::path::PathBuf::from);
@@ -31,6 +33,10 @@ fn main() -> eframe::Result<()> {
             show_preview = true;
         } else if arg == "--show-codes" {
             show_codes = true;
+        } else if arg == "--show-about" {
+            show_about = true;
+        } else if arg == "--show-page-setup" {
+            show_page_setup = true;
         } else if !arg.starts_with('-') && input_file.is_none() {
             input_file = Some(std::path::PathBuf::from(arg));
         }
@@ -110,6 +116,8 @@ fn main() -> eframe::Result<()> {
                 show_fonts,
                 show_preview,
                 show_codes,
+                show_about,
+                show_page_setup,
             )) as Box<dyn eframe::App>)
         }),
     )

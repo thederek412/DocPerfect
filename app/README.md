@@ -92,10 +92,10 @@ computer you own; the source is the same everywhere.
 | F2, Shift+F2 | find forward / backward |
 | F3 | help (F3 three times for About) |
 | F4 | indent the paragraph |
-| F5 | list files |
+| F5, Shift+F10, Ctrl+O | open file |
 | F6, F8 | bold, underline |
 | F7 | exit |
-| F10, Shift+F10 | save, retrieve |
+| F10 | save |
 | Shift+F1 | setup |
 | Shift+F6, Alt+F6 | centre, flush right |
 | Shift+F7 | print preview |
@@ -141,7 +141,8 @@ Set the document folder under File > Setup > Document folder.
 
 Macros, mail merge, tables and columns, footnotes, styles, the equation and
 graphics editors, and printing directly to a printer are not included. Print
-preview, Export to PDF, and Print to Text File are provided instead of a printer driver.
+preview (with Page Setup for paper size, orientation, and margins) and Export
+to PDF are provided instead of a printer driver.
 Spelling uses a general-purpose English word list; proper nouns and words in
 all capitals are deliberately not flagged.
 

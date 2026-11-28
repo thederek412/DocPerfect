@@ -26,7 +26,7 @@ pub enum Cmd {
     Summary,
     PrintPreview,
     PrintPdf,
-    PrintText,
+    PageSetup,
     Setup,
     Exit,
     Undo,
@@ -52,7 +52,6 @@ pub enum Cmd {
     Spell,
     Thesaurus,
     SwitchDoc,
-    ListFiles,
     Bold,
     Underline,
     Italic,
@@ -100,8 +99,7 @@ fn menus() -> Vec<MenuDef> {
             title: "File",
             rows: vec![
                 item("New Document", "Ctrl+N", Cmd::NewDoc),
-                item("Retrieve...", "Shift+F10", Cmd::Open),
-                item("List Files...", "F5", Cmd::ListFiles),
+                item("Open...", "Ctrl+O / F5", Cmd::Open),
                 Row::Sep,
                 item("Save", "F10", Cmd::Save),
                 item("Save As...", "", Cmd::SaveAs),
@@ -110,7 +108,7 @@ fn menus() -> Vec<MenuDef> {
                 item("Document Summary...", "", Cmd::Summary),
                 item("Print Preview...", "Shift+F7", Cmd::PrintPreview),
                 item("Export to PDF...", "", Cmd::PrintPdf),
-                item("Print to Text File...", "", Cmd::PrintText),
+                item("Page Setup...", "", Cmd::PageSetup),
                 Row::Sep,
                 item("Setup...", "Shift+F1", Cmd::Setup),
                 item("Exit", "F7", Cmd::Exit),
@@ -135,19 +133,6 @@ fn menus() -> Vec<MenuDef> {
                 item("Replace...", "Alt+F2", Cmd::Replace),
                 Row::Sep,
                 item("Reveal Codes", "Alt+F3", Cmd::Reveal),
-            ],
-        },
-        MenuDef {
-            title: "Search",
-            rows: vec![
-                item("Find...", "F2", Cmd::Find),
-                item("Find Next", "F2", Cmd::FindNext),
-                item("Replace...", "Alt+F2", Cmd::Replace),
-                Row::Sep,
-                item("Reveal Codes", "Alt+F3", Cmd::Reveal),
-                Row::Sep,
-                item("Select Block", "Alt+F4", Cmd::SelectBlock),
-                item("Select All", "Ctrl+A", Cmd::SelectAll),
                 Row::Sep,
                 item("Go to Beginning", "Ctrl+Home", Cmd::Top),
                 item("Go to End", "Ctrl+End", Cmd::Bottom),
@@ -188,7 +173,7 @@ fn menus() -> Vec<MenuDef> {
                 item("Thesaurus...", "Alt+F1", Cmd::Thesaurus),
                 Row::Sep,
                 item("Switch Document", "Shift+F3", Cmd::SwitchDoc),
-                item("List Files...", "F5", Cmd::ListFiles),
+                item("Open...", "Ctrl+O / F5", Cmd::Open),
                 Row::Sep,
                 item("Setup...", "Shift+F1", Cmd::Setup),
             ],
@@ -212,9 +197,8 @@ fn menus() -> Vec<MenuDef> {
             rows: vec![
                 item("Print Preview...", "Shift+F7", Cmd::PrintPreview),
                 item("Export to PDF...", "", Cmd::PrintPdf),
-                item("Print to Text File...", "", Cmd::PrintText),
                 Row::Sep,
-                item("Page Setup...", "", Cmd::Setup),
+                item("Page Setup...", "", Cmd::PageSetup),
             ],
         },
         MenuDef {
@@ -253,7 +237,6 @@ enum PromptKind {
     FindBack,
     TextOut,
     PrintPdf,
-    PrintText,
     DocFolder,
 }
 
@@ -317,6 +300,7 @@ enum Overlay {
     Preview(usize),
     Spell(SpellState),
     Thesaurus(ThState),
+    PageSetup(usize),
     Setup(usize),
     Summary,
     About,
@@ -335,6 +319,7 @@ enum UiMode {
     Preview,
     Spell,
     Thesaurus,
+    PageSetup,
     Setup,
     Summary,
     About,
@@ -617,6 +602,7 @@ enum Act {
     OverlayClose,
     HelpPage(i32),
     PreviewPage(i32),
+    PageSetupAdjust(usize, i32),
     SetupAdjust(i32),
     SetupFolder,
     SpellSelect(usize),
@@ -688,6 +674,8 @@ impl App {
         show_fonts: bool,
         show_preview: bool,
         show_codes: bool,
+        show_about: bool,
+        show_page_setup: bool,
     ) -> Self {
         theme::install_fonts(&cc.egui_ctx);
         cc.egui_ctx.set_visuals(egui::Visuals::dark());
@@ -696,7 +684,7 @@ impl App {
         let _ = std::fs::create_dir_all(&cfg_dir);
         let mut theme_idx = 0usize;
         let mut font_size = 24.0f32;
-        let mut default_font = theme::DEFAULT_FONT;
+        let default_font = theme::DEFAULT_FONT;
         let mut show_legend = false;
         let mut doc_dir = None;
 
@@ -707,9 +695,6 @@ impl App {
                         match k.trim() {
                             "theme" => theme_idx = v.trim().parse().unwrap_or(0),
                             "font" => font_size = v.trim().parse().unwrap_or(24.0),
-                            "basefont" => {
-                                default_font = theme::urw_index(v).unwrap_or(theme::DEFAULT_FONT)
-                            }
                             "legend" => show_legend = v.trim() != "0",
                             "docdir" => doc_dir = Some(PathBuf::from(v.trim())),
                             _ => {}
@@ -824,6 +809,12 @@ impl App {
                 app.docs[0] = d;
             }
         }
+        if show_about {
+            app.overlay = Overlay::About;
+        }
+        if show_page_setup {
+            app.overlay = Overlay::PageSetup(0);
+        }
         // Start with a clean view of the top of the document.  In the
         // welcome note, put the cursor in the first ordinary paragraph.
         app.docs[app.active].scroll = 0;
@@ -867,6 +858,7 @@ impl App {
             Overlay::Preview(_) => UiMode::Preview,
             Overlay::Spell(_) => UiMode::Spell,
             Overlay::Thesaurus(_) => UiMode::Thesaurus,
+            Overlay::PageSetup(_) => UiMode::PageSetup,
             Overlay::Setup(_) => UiMode::Setup,
             Overlay::Summary => UiMode::Summary,
             Overlay::About => UiMode::About,
@@ -939,10 +931,9 @@ impl App {
 
     fn save_settings(&self) {
         let text = format!(
-            "theme={}\nfont={}\nbasefont={}\nlegend={}\ndocdir={}\n",
+            "theme={}\nfont={}\nlegend={}\ndocdir={}\n",
             self.theme_idx,
             self.font_size,
-            theme::urw_name(self.default_font),
             if self.show_legend { 1 } else { 0 },
             self.doc_dir.display()
         );
@@ -1004,12 +995,9 @@ impl App {
                 let text = self.doc_dir.join(default_name).display().to_string();
                 self.prompt(PromptKind::PrintPdf, "Export to PDF file:", &text);
             }
-            Cmd::PrintText => {
-                let text = self.doc_dir.join("PRINT.TXT").display().to_string();
-                self.prompt(PromptKind::PrintText, "Print to file:", &text);
-            }
             Cmd::Summary => self.overlay = Overlay::Summary,
             Cmd::PrintPreview => self.open_preview(ctx),
+            Cmd::PageSetup => self.overlay = Overlay::PageSetup(0),
             Cmd::Setup => self.overlay = Overlay::Setup(0),
             Cmd::Exit => self.request_exit(ctx),
             Cmd::Undo => {
@@ -1122,7 +1110,6 @@ impl App {
                     self.flash("Only one document is open");
                 }
             }
-            Cmd::ListFiles => self.open_files(FileMode::Open),
             Cmd::Bold => self.toggle_style(0),
             Cmd::Underline => self.toggle_style(1),
             Cmd::Italic => self.toggle_style(2),
@@ -1415,7 +1402,7 @@ impl App {
                 self.typing = Style::default();
                 self.show_codes = false;
                 self.overlay = Overlay::None;
-                self.flash(format!("Retrieved {}", self.doc().name));
+                self.flash(format!("Opened {}", self.doc().name));
             }
             Err(e) => self.flash(format!("Could not open: {}", e)),
         }
@@ -1784,6 +1771,7 @@ impl App {
             UiMode::Preview => self.handle_preview(&events, ctx),
             UiMode::Spell => self.handle_spell(&events),
             UiMode::Thesaurus => self.handle_thesaurus(&events),
+            UiMode::PageSetup => self.handle_page_setup(&events),
             UiMode::Setup => self.handle_setup(&events, ctx),
             UiMode::Summary | UiMode::About => self.handle_simple(&events),
             UiMode::Replace => self.handle_replace(&events),
@@ -1905,7 +1893,7 @@ impl App {
                         continue;
                     }
                     let mods = ctx.input(|i| i.modifiers);
-                    if mods.ctrl || mods.command {
+                    if mods.ctrl || mods.command || mods.alt {
                         continue;
                     }
                     let style = self.typing;
@@ -1940,7 +1928,7 @@ impl App {
                     ..
                 } => {
                     self.handle_key(*key, *modifiers, *repeat, ctx);
-                    if self.menu.is_some() {
+                    if self.menu.is_some() || !matches!(self.overlay, Overlay::None) {
                         break;
                     }
                 }
@@ -1967,12 +1955,12 @@ impl App {
         }
         let shift = mods.shift;
         let ctrl = mods.ctrl || mods.command;
-        let alt = mods.alt;
+        let alt = mods.alt || ctx.input(|i| i.modifiers.alt);
 
         // Function keys.
         match key {
             Key::F1 => {
-                if alt {
+                if alt || ctrl {
                     self.exec(Cmd::Thesaurus, ctx);
                 } else if shift {
                     self.exec(Cmd::Setup, ctx);
@@ -1996,6 +1984,10 @@ impl App {
                 return;
             }
             Key::F3 => {
+                if alt || ctrl {
+                    self.exec(Cmd::Reveal, ctx);
+                    return;
+                }
                 if shift {
                     self.exec(Cmd::SwitchDoc, ctx);
                     return;
@@ -2030,14 +2022,14 @@ impl App {
                 if shift {
                     self.exec(Cmd::Date, ctx);
                 } else {
-                    self.exec(Cmd::ListFiles, ctx);
+                    self.exec(Cmd::Open, ctx);
                 }
                 return;
             }
             Key::F6 => {
                 if shift {
                     self.exec(Cmd::Center, ctx);
-                } else if alt {
+                } else if alt || ctrl {
                     self.exec(Cmd::FlushRight, ctx);
                 } else {
                     self.exec(Cmd::Bold, ctx);
@@ -2103,6 +2095,14 @@ impl App {
                 }
                 Key::N => {
                     self.exec(Cmd::NewDoc, ctx);
+                    return;
+                }
+                Key::O => {
+                    self.exec(Cmd::Open, ctx);
+                    return;
+                }
+                Key::H => {
+                    self.exec(Cmd::Replace, ctx);
                     return;
                 }
                 Key::P => {
@@ -2190,7 +2190,7 @@ impl App {
                 }
                 return;
             }
-            Key::Equals if alt => {
+            Key::Equals | Key::Plus if alt => {
                 self.menu = Some(0);
                 self.menu_sel = first_item(&self.menus[0]).unwrap_or(0);
                 self.esc_at = None;
@@ -2451,15 +2451,6 @@ impl App {
                         Err(e) => self.flash(format!("Could not write: {}", e)),
                     },
                     Err(e) => self.flash(format!("Could not generate PDF: {}", e)),
-                }
-            }
-            PromptKind::PrintText => {
-                let mut path = self.resolve_path(&text);
-                Self::ensure_ext(&mut path, "txt");
-                let p = preview::build(ctx, self.doc(), 12.0, &self.doc().name);
-                match std::fs::write(&path, p.text()) {
-                    Ok(()) => self.flash(format!("Wrote {}", short_path(&path))),
-                    Err(e) => self.flash(format!("Could not write: {}", e)),
                 }
             }
             PromptKind::DocFolder => {
@@ -2866,6 +2857,76 @@ impl App {
         }
     }
 
+    fn handle_page_setup(&mut self, events: &[egui::Event]) {
+        let mut delta = 0i32;
+        let mut close = false;
+        if let Overlay::PageSetup(sel) = &mut self.overlay {
+            for ev in events {
+                match ev {
+                    egui::Event::Key {
+                        key: Key::Escape | Key::Enter,
+                        pressed: true,
+                        ..
+                    } => close = true,
+                    egui::Event::Key {
+                        key: Key::ArrowUp,
+                        pressed: true,
+                        ..
+                    } => *sel = sel.saturating_sub(1),
+                    egui::Event::Key {
+                        key: Key::ArrowDown,
+                        pressed: true,
+                        ..
+                    } => *sel = (*sel + 1).min(5),
+                    egui::Event::Key {
+                        key: Key::ArrowLeft,
+                        pressed: true,
+                        ..
+                    } => delta = -1,
+                    egui::Event::Key {
+                        key: Key::ArrowRight,
+                        pressed: true,
+                        ..
+                    } => delta = 1,
+                    _ => {}
+                }
+            }
+        }
+        if close {
+            self.overlay = Overlay::None;
+            return;
+        }
+        if delta != 0 {
+            self.adjust_page_setup(delta);
+        }
+    }
+
+    fn adjust_page_setup(&mut self, delta: i32) {
+        let Overlay::PageSetup(sel) = &self.overlay else {
+            return;
+        };
+        let sel = *sel;
+        let doc = self.doc_mut();
+        match sel {
+            0 => {
+                let all = crate::model::PaperSize::ALL;
+                let cur = all
+                    .iter()
+                    .position(|&p| p == doc.paper_size)
+                    .unwrap_or(0) as i32;
+                let next = (cur + delta).rem_euclid(all.len() as i32) as usize;
+                doc.paper_size = all[next];
+            }
+            1 => doc.landscape = !doc.landscape,
+            2 => doc.margins.top = (doc.margins.top + delta as f32 * 0.25).clamp(0.25, 2.5),
+            3 => doc.margins.bottom = (doc.margins.bottom + delta as f32 * 0.25).clamp(0.25, 2.5),
+            4 => doc.margins.left = (doc.margins.left + delta as f32 * 0.25).clamp(0.25, 2.5),
+            5 => doc.margins.right = (doc.margins.right + delta as f32 * 0.25).clamp(0.25, 2.5),
+            _ => {}
+        }
+        doc.dirty = true;
+    }
+
     fn handle_setup(&mut self, events: &[egui::Event], ctx: &egui::Context) {
         let mut delta = 0;
         let mut close = false;
@@ -3259,6 +3320,12 @@ impl App {
                         self.overlay = Overlay::Preview(p);
                     }
                 }
+                Act::PageSetupAdjust(row, delta) => {
+                    if let Overlay::PageSetup(sel) = &mut self.overlay {
+                        *sel = row.min(5);
+                    }
+                    self.adjust_page_setup(delta);
+                }
                 Act::SetupAdjust(delta) => {
                     if let Overlay::Setup(sel) = &self.overlay {
                         if *sel == 0 {
@@ -3328,6 +3395,7 @@ impl App {
                             | Overlay::Help(_)
                             | Overlay::Spell(_)
                             | Overlay::Thesaurus(_)
+                            | Overlay::PageSetup(_)
                             | Overlay::Setup(_)
                             | Overlay::Summary
                             | Overlay::About
@@ -3361,6 +3429,16 @@ impl App {
                         ),
                         Overlay::Thesaurus(t) => draw_thesaurus(
                             ui, &painter, geo, m, &pal, t, &mut acts,
+                        ),
+                        Overlay::PageSetup(sel) => draw_page_setup(
+                            ui,
+                            &painter,
+                            geo,
+                            m,
+                            &pal,
+                            *sel,
+                            self.doc(),
+                            &mut acts,
                         ),
                         Overlay::Setup(sel) => draw_setup(
                             ui,
@@ -4060,7 +4138,7 @@ impl App {
             ("F2", "Search"),
             ("F3", "Help"),
             ("F4", "Indent"),
-            ("F5", "List"),
+            ("F5", "Open"),
             ("F6", "Bold"),
             ("F7", "Exit"),
             ("F8", "Undln"),
@@ -4074,7 +4152,7 @@ impl App {
             ("Shift+F5", "Date"),
             ("Shift+F6", "Center"),
             ("Shift+F7", "Print"),
-            ("Shift+F10", "Retrieve"),
+            ("Shift+F10", "Open"),
             ("Esc,=", "Menu"),
         ];
         draw_key_row(painter, geo, m, pal, row1, y, m.legend_size);
@@ -4186,12 +4264,19 @@ impl App {
                         font.clone(),
                         fg,
                     );
+                    let sc_font = FontId::new(
+                        m.glyph,
+                        theme::mono_family(Style {
+                            bold: true,
+                            ..Style::default()
+                        }),
+                    );
                     painter.text(
                         Pos2::new(r.right() - 8.0, r.center().y),
                         Align2::RIGHT_CENTER,
                         it.shortcut,
-                        font.clone(),
-                        if active { pal.sel_fg } else { pal.dim },
+                        sc_font,
+                        if active { pal.sel_fg } else { pal.fg },
                     );
                     let resp = ui.interact(
                         r,
@@ -4279,11 +4364,13 @@ impl App {
         {
             acts.push(Act::OverlayClose);
         }
-        painter.text(
+        paint_key_label(
+            painter,
             left.center(),
-            Align2::CENTER_CENTER,
-            "Esc close",
-            FontId::new(m.size * 0.75, theme::mono_family(Style::default())),
+            m.size * 0.75,
+            "Esc",
+            "close",
+            Color32::from_rgb(225, 225, 238),
             Color32::from_rgb(180, 180, 195),
         );
         let right = Rect::from_min_size(
@@ -4296,11 +4383,13 @@ impl App {
         {
             acts.push(Act::Cmd(Cmd::PrintPdf));
         }
-        painter.text(
+        paint_key_label(
+            painter,
             right.center(),
-            Align2::CENTER_CENTER,
-            "P Export PDF",
-            FontId::new(m.size * 0.75, theme::mono_family(Style::default())),
+            m.size * 0.75,
+            "P",
+            "Export PDF",
+            Color32::from_rgb(225, 225, 238),
             Color32::from_rgb(180, 180, 195),
         );
         let prev = Rect::from_min_size(
@@ -4311,14 +4400,31 @@ impl App {
             Pos2::new(geo.screen.center().x + 80.0, geo.screen.bottom() - 34.0),
             Vec2::new(90.0, 22.0),
         );
-        for (r, label, delta) in [(prev, "< PgUp", -1), (next, "PgDn >", 1)] {
-            painter.text(
-                r.center(),
-                Align2::CENTER_CENTER,
-                label,
-                font.clone(),
-                Color32::from_rgb(200, 200, 210),
-            );
+        for (r, key, desc, key_first, delta) in [
+            (prev, "PgUp", "<", false, -1),
+            (next, "PgDn", ">", true, 1),
+        ] {
+            if key_first {
+                paint_key_label(
+                    painter,
+                    r.center(),
+                    m.size * 0.9,
+                    key,
+                    desc,
+                    Color32::from_rgb(235, 235, 245),
+                    Color32::from_rgb(190, 190, 205),
+                );
+            } else {
+                paint_key_label(
+                    painter,
+                    r.center(),
+                    m.size * 0.9,
+                    desc,
+                    key,
+                    Color32::from_rgb(190, 190, 205),
+                    Color32::from_rgb(235, 235, 245),
+                );
+            }
             if ui
                 .interact(r, Id::new(("previewpage", delta)), Sense::click())
                 .clicked()
@@ -4534,9 +4640,9 @@ const HELP: &[(&str, &[&str])] = &[
             "F10 saves the document.  The first time, a prompt asks",
             "for a name; after that the same file is updated.",
             "",
-            "Shift+F10 retrieves a document, and F5 opens the file",
-            "browser at any time.  Use the arrow keys to choose a",
-            "file, Enter to open it, and Backspace to go up a folder.",
+            "Shift+F10, F5, or Ctrl+O opens a document at any time.",
+            "Use the arrow keys to choose a file, Enter to open it,",
+            "and Backspace to go up a folder.",
             "",
             "Documents are stored as readable text with a few small",
             "codes for bold, underline, alignment and page breaks.",
@@ -4587,8 +4693,8 @@ const HELP: &[(&str, &[&str])] = &[
             "from the 35 faces WordPerfect lists; printed lines break where",
             "that face's own widths reach the margin, while the editing",
             "screen keeps its character cells.  Use PgUp and PgDn to",
-            "turn pages.  Print > Print to Text File writes the",
-            "paginated text to a file.",
+            "turn pages.  File > Export to PDF saves the formatted",
+            "pages as a PDF document.",
             "",
             "Alt+F1 opens a small thesaurus for the word under the",
             "cursor.  Choose a replacement with the arrow keys and",
@@ -4599,12 +4705,12 @@ const HELP: &[(&str, &[&str])] = &[
         "Help 5/5  Keys at a glance",
         &[
             "F1 Cancel      F2 Search      F3 Help       F4 Indent",
-            "F5 List        F6 Bold        F7 Exit       F8 Underline",
+            "F5 Open        F6 Bold        F7 Exit       F8 Underline",
             "F9 Merge       F10 Save",
             "",
             "Shift+F1 Setup     Shift+F2 Back     Shift+F3 Switch",
             "Shift+F5 Date      Shift+F6 Center   Shift+F7 Print",
-            "Shift+F10 Retrieve",
+            "Shift+F10 Open",
             "",
             "Alt+F1 Thesaurus   Alt+F2 Replace    Alt+F3 Codes",
             "Alt+F4 Block       Alt+F6 Flush R    Alt+Enter Page",
@@ -4719,6 +4825,91 @@ fn footer_hint(
     painter.galley(pos, galley, pal.dim);
 }
 
+fn key_label_job(
+    size: f32,
+    key: &str,
+    label: &str,
+    key_color: Color32,
+    label_color: Color32,
+) -> egui::text::LayoutJob {
+    let key_fmt = egui::TextFormat {
+        font_id: FontId::new(
+            size,
+            theme::mono_family(Style {
+                bold: true,
+                ..Style::default()
+            }),
+        ),
+        color: key_color,
+        ..Default::default()
+    };
+    let lab_fmt = egui::TextFormat {
+        font_id: FontId::new(size, theme::mono_family(Style::default())),
+        color: label_color,
+        ..Default::default()
+    };
+    let mut job = egui::text::LayoutJob::default();
+    if !key.is_empty() {
+        job.append(key, 0.0, key_fmt);
+        if !label.is_empty() {
+            job.append("  ", 0.0, lab_fmt.clone());
+        }
+    }
+    if !label.is_empty() {
+        job.append(label, 0.0, lab_fmt);
+    }
+    job
+}
+
+fn paint_key_label(
+    painter: &egui::Painter,
+    center: Pos2,
+    size: f32,
+    key: &str,
+    label: &str,
+    key_color: Color32,
+    label_color: Color32,
+) {
+    let galley = painter.layout_job(key_label_job(size, key, label, key_color, label_color));
+    let pos = Pos2::new(
+        center.x - galley.size().x * 0.5,
+        center.y - galley.size().y * 0.5,
+    );
+    painter.galley(pos, galley, label_color);
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_key_button(
+    ui: &mut egui::Ui,
+    painter: &egui::Painter,
+    x: f32,
+    y: f32,
+    h: f32,
+    pad: f32,
+    size: f32,
+    key: &str,
+    label: &str,
+    id: impl std::hash::Hash,
+    pal: &Palette,
+    border: Color32,
+    act: Act,
+    acts: &mut Vec<Act>,
+) -> f32 {
+    let galley = painter.layout_job(key_label_job(size, key, label, pal.bright, pal.fg));
+    let w = galley.size().x + pad;
+    let r = Rect::from_min_size(Pos2::new(x, y), Vec2::new(w, h));
+    painter.rect_stroke(r, 0.0, Stroke::new(1.0_f32, border), egui::StrokeKind::Inside);
+    let pos = Pos2::new(
+        r.center().x - galley.size().x * 0.5,
+        r.center().y - galley.size().y * 0.5,
+    );
+    painter.galley(pos, galley, pal.fg);
+    if ui.interact(r, Id::new(id), Sense::click()).clicked() {
+        acts.push(act);
+    }
+    r.right()
+}
+
 fn draw_prompt(
     painter: &egui::Painter,
     geo: &Geo,
@@ -4790,9 +4981,9 @@ fn draw_files(
         m,
         pal,
         if f.mode == FileMode::Save {
-            "Save As / List Files"
+            "Save As"
         } else {
-            "List Files / Retrieve"
+            "Open"
         },
         760.0,
         540.0,
@@ -5181,33 +5372,30 @@ fn draw_spell(
         }
         let base = rect.bottom() - 62.0;
         let labels = [
-            ("Enter  Change", Act::SpellChange),
-            ("I  Ignore", Act::SpellIgnore),
-            ("A  Add word", Act::SpellAdd),
-            ("Esc  Close", Act::OverlayClose),
+            ("Enter", "Change", Act::SpellChange),
+            ("I", "Ignore", Act::SpellIgnore),
+            ("A", "Add word", Act::SpellAdd),
+            ("Esc", "Close", Act::OverlayClose),
         ];
         let mut x = inner.left();
-        for (label, act) in labels {
-            let w = painter
-                .layout_no_wrap(label.to_string(), small.clone(), pal.fg)
-                .size()
-                .x
-                + 18.0;
-            let r = Rect::from_min_size(Pos2::new(x, base), Vec2::new(w, m.line_h + 4.0));
-            painter.rect_stroke(
-                r,
-                0.0,
-                Stroke::new(1.0_f32, pal.dim),
-                egui::StrokeKind::Inside,
+        for (key, label, act) in labels {
+            let right = draw_key_button(
+                ui,
+                painter,
+                x,
+                base,
+                m.line_h + 4.0,
+                18.0,
+                small.size,
+                key,
+                label,
+                ("spellbtn", key),
+                pal,
+                pal.dim,
+                act,
+                acts,
             );
-            painter.text(r.center(), Align2::CENTER_CENTER, label, small.clone(), pal.fg);
-            if ui
-                .interact(r, Id::new(("spellbtn", label)), Sense::click())
-                .clicked()
-            {
-                acts.push(act);
-            }
-            x += w + 10.0;
+            x = right + 10.0;
         }
         if !st.message.is_empty() {
             painter.text(
@@ -5313,29 +5501,22 @@ fn draw_thesaurus(
         y += m.line_h;
     }
     let base = rect.bottom() - 56.0;
-    let apply = Rect::from_min_size(
-        Pos2::new(inner.left(), base),
-        Vec2::new(130.0, m.line_h + 4.0),
+    draw_key_button(
+        ui,
+        painter,
+        inner.left(),
+        base,
+        m.line_h + 4.0,
+        20.0,
+        small.size,
+        "Enter",
+        "Replace",
+        "th-apply",
+        pal,
+        pal.dim,
+        Act::ThApply,
+        acts,
     );
-    painter.rect_stroke(
-        apply,
-        0.0,
-        Stroke::new(1.0_f32, pal.dim),
-        egui::StrokeKind::Inside,
-    );
-    painter.text(
-        apply.center(),
-        Align2::CENTER_CENTER,
-        "Enter  Replace",
-        small,
-        pal.fg,
-    );
-    if ui
-        .interact(apply, Id::new("th-apply"), Sense::click())
-        .clicked()
-    {
-        acts.push(Act::ThApply);
-    }
     footer_hint(
         painter,
         rect,
@@ -5349,6 +5530,99 @@ fn draw_thesaurus(
         ],
     );
     let _ = &t.word_start;
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_page_setup(
+    ui: &mut egui::Ui,
+    painter: &egui::Painter,
+    geo: &Geo,
+    m: &Metrics,
+    pal: &Palette,
+    sel: usize,
+    doc: &Doc,
+    acts: &mut Vec<Act>,
+) {
+    let (rect, inner) = panel(painter, geo.screen, m, pal, "Page Setup", 700.0, 460.0);
+    let font = FontId::new((m.size * 0.92).min(20.0), theme::mono_family(Style::default()));
+    let small = FontId::new(m.size * 0.78, theme::mono_family(Style::default()));
+    let labels = [
+        "Paper size",
+        "Orientation",
+        "Top margin",
+        "Bottom margin",
+        "Left margin",
+        "Right margin",
+    ];
+    let values = [
+        doc.paper_size.name().to_string(),
+        if doc.landscape { "Landscape".to_string() } else { "Portrait".to_string() },
+        format!("{:.2}\"", doc.margins.top),
+        format!("{:.2}\"", doc.margins.bottom),
+        format!("{:.2}\"", doc.margins.left),
+        format!("{:.2}\"", doc.margins.right),
+    ];
+    let row_step = ((inner.height() - 68.0) / 6.0).clamp(m.line_h + 6.0, m.line_h * 1.9);
+    let row_h = (row_step - 6.0).max(m.line_h + 2.0);
+    let mut y = inner.top() + 4.0;
+    for i in 0..6 {
+        let r = Rect::from_min_size(
+            Pos2::new(inner.left() - 6.0, y - 2.0),
+            Vec2::new(inner.width() + 12.0, row_h),
+        );
+        let active = i == sel;
+        if active {
+            painter.rect_filled(r, 0.0, pal.sel_bg);
+        }
+        let color = if active { pal.sel_fg } else { pal.fg };
+        painter.text(
+            Pos2::new(r.left() + 10.0, r.center().y),
+            Align2::LEFT_CENTER,
+            labels[i],
+            font.clone(),
+            color,
+        );
+        let value = format!("< {} >", values[i]);
+        painter.text(
+            Pos2::new(r.right() - 12.0, r.center().y),
+            Align2::RIGHT_CENTER,
+            &value,
+            font.clone(),
+            color,
+        );
+        let resp = ui.interact(r, Id::new(("pagesetup", i)), Sense::click());
+        if resp.clicked() {
+            let delta = if let Some(pos) = resp.interact_pointer_pos() {
+                if pos.x < r.right() - 100.0 && pos.x > r.center().x {
+                    -1
+                } else {
+                    1
+                }
+            } else {
+                1
+            };
+            acts.push(Act::PageSetupAdjust(i, delta));
+        }
+        y += row_step;
+    }
+    painter.text(
+        Pos2::new(inner.left(), rect.bottom() - 46.0),
+        Align2::LEFT_TOP,
+        "Applies to Print Preview and Export to PDF.",
+        small,
+        pal.dim,
+    );
+    footer_hint(
+        painter,
+        rect,
+        m,
+        pal,
+        &[
+            ("Up / Down", "choose"),
+            ("Left / Right", "change"),
+            ("Enter / Esc", "close"),
+        ],
+    );
 }
 
 fn draw_setup(
@@ -5704,23 +5978,24 @@ fn draw_summary(
         );
         y += font.size * 1.55;
     }
-    let close = Rect::from_min_size(
-        Pos2::new(inner.center().x - 60.0, rect.bottom() - 52.0),
-        Vec2::new(120.0, m.line_h + 2.0),
+    let galley = painter.layout_job(key_label_job(font.size, "Enter", "Close", pal.bright, pal.fg));
+    let w = galley.size().x + 24.0;
+    draw_key_button(
+        ui,
+        painter,
+        inner.center().x - w * 0.5,
+        rect.bottom() - 52.0,
+        m.line_h + 4.0,
+        24.0,
+        font.size,
+        "Enter",
+        "Close",
+        "summary-close",
+        pal,
+        pal.dim,
+        Act::OverlayClose,
+        acts,
     );
-    painter.rect_stroke(
-        close,
-        0.0,
-        Stroke::new(1.0_f32, pal.dim),
-        egui::StrokeKind::Inside,
-    );
-    painter.text(close.center(), Align2::CENTER_CENTER, "Enter  Close", font, pal.fg);
-    if ui
-        .interact(close, Id::new("summary-close"), Sense::click())
-        .clicked()
-    {
-        acts.push(Act::OverlayClose);
-    }
 }
 
 fn draw_about(
@@ -5738,10 +6013,10 @@ fn draw_about(
         pal,
         "About DocPerfect",
         760.0,
-        480.0,
+        500.0,
     );
     let big = FontId::new(m.size * 1.15, theme::mono_family(Style::default()));
-    let font = FontId::new(m.size * 0.72, theme::mono_family(Style::default()));
+    let font = FontId::new((m.size * 0.70).min(17.0), theme::mono_family(Style::default()));
     painter.text(
         Pos2::new(inner.center().x, inner.top()),
         Align2::CENTER_TOP,
@@ -5762,37 +6037,83 @@ fn draw_about(
         "Typefaces: Terminus and the URW Base 35 (free licences).".to_string(),
         "Spelling uses an everyday word list; add your own".to_string(),
         "words with the A key during a spell check.".to_string(),
-        String::new(),
-        "Press F3 for help.  Esc then = opens the menu.".to_string(),
     ];
-    let mut y = inner.top() + m.line_h * 2.1;
+    let body_top = inner.top() + m.line_h * 1.85;
+    let btn_h = m.line_h + 6.0;
+    let btn_y = rect.bottom() - btn_h - 14.0;
+    let line_step = ((btn_y - 34.0 - body_top) / lines.len() as f32).min(font.size * 1.32);
+    let mut y = body_top;
     for line in lines {
-        painter.text(
-            Pos2::new(inner.center().x, y),
-            Align2::CENTER_TOP,
-            line,
-            font.clone(),
-            pal.fg,
-        );
-        y += font.size * 1.32;
+        if !line.is_empty() {
+            painter.text(
+                Pos2::new(inner.center().x, y),
+                Align2::CENTER_TOP,
+                line,
+                font.clone(),
+                pal.fg,
+            );
+        }
+        y += line_step;
     }
-    let close = Rect::from_min_size(
-        Pos2::new(inner.center().x - 55.0, rect.bottom() - 52.0),
-        Vec2::new(110.0, m.line_h + 4.0),
+    let key_fmt = egui::TextFormat {
+        font_id: FontId::new(
+            font.size,
+            theme::mono_family(Style {
+                bold: true,
+                ..Style::default()
+            }),
+        ),
+        color: pal.bright,
+        ..Default::default()
+    };
+    let text_fmt = egui::TextFormat {
+        font_id: font.clone(),
+        color: pal.fg,
+        ..Default::default()
+    };
+    let mut help_job = egui::text::LayoutJob::default();
+    help_job.append("Press ", 0.0, text_fmt.clone());
+    help_job.append("F3", 0.0, key_fmt.clone());
+    help_job.append(" for help.   ", 0.0, text_fmt.clone());
+    help_job.append("Esc", 0.0, key_fmt.clone());
+    help_job.append(" then ", 0.0, text_fmt.clone());
+    help_job.append("=", 0.0, key_fmt);
+    help_job.append(" opens the menu.", 0.0, text_fmt);
+    let help_galley = painter.layout_job(help_job);
+    painter.galley(
+        Pos2::new(
+            inner.center().x - help_galley.size().x * 0.5,
+            (y + 4.0).min(btn_y - help_galley.size().y - 10.0),
+        ),
+        help_galley,
+        pal.fg,
     );
-    painter.rect_stroke(
-        close,
-        0.0,
-        Stroke::new(1.0_f32, pal.dim),
-        egui::StrokeKind::Inside,
+
+    let btn_size = (m.size * 0.78).min(18.0);
+    let galley = painter.layout_job(key_label_job(
+        btn_size,
+        "Enter / Esc",
+        "Close",
+        pal.bright,
+        pal.fg,
+    ));
+    let w = galley.size().x + 28.0;
+    draw_key_button(
+        ui,
+        painter,
+        inner.center().x - w * 0.5,
+        btn_y,
+        btn_h,
+        28.0,
+        btn_size,
+        "Enter / Esc",
+        "Close",
+        "about-close",
+        pal,
+        pal.bright,
+        Act::OverlayClose,
+        acts,
     );
-    painter.text(close.center(), Align2::CENTER_CENTER, "Enter  Close", font, pal.fg);
-    if ui
-        .interact(close, Id::new("about-close"), Sense::click())
-        .clicked()
-    {
-        acts.push(Act::OverlayClose);
-    }
 }
 
 fn draw_replace(
@@ -5857,38 +6178,37 @@ fn draw_replace(
     );
     let base = rect.bottom() - 54.0;
     let buttons = [
-        ("Enter  Replace", Act::ReplaceOne),
-        ("Ctrl+Enter  All", Act::ReplaceAll),
-        ("Esc  Close", Act::OverlayClose),
+        ("Enter", "Replace", Act::ReplaceOne),
+        ("Ctrl+Enter", "All", Act::ReplaceAll),
+        ("Esc", "Close", Act::OverlayClose),
     ];
     let mut x = inner.left();
-    for (label, act) in buttons {
-        let w = painter
-            .layout_no_wrap(label.to_string(), small.clone(), pal.fg)
-            .size()
-            .x
-            + 16.0;
-        let br = Rect::from_min_size(Pos2::new(x, base), Vec2::new(w, m.line_h + 4.0));
-        painter.rect_stroke(
-            br,
-            0.0,
-            Stroke::new(1.0_f32, pal.dim),
-            egui::StrokeKind::Inside,
+    for (key, label, act) in buttons {
+        let right = draw_key_button(
+            ui,
+            painter,
+            x,
+            base,
+            m.line_h + 4.0,
+            18.0,
+            small.size,
+            key,
+            label,
+            ("replace", key),
+            pal,
+            pal.dim,
+            act,
+            acts,
         );
-        painter.text(br.center(), Align2::CENTER_CENTER, label, small.clone(), pal.fg);
-        if ui
-            .interact(br, Id::new(("replace", label)), Sense::click())
-            .clicked()
-        {
-            acts.push(act);
-        }
-        x += w + 8.0;
+        x = right + 8.0;
     }
-    painter.text(
+    paint_key_label(
+        painter,
         Pos2::new(inner.center().x, rect.bottom() - 88.0),
-        Align2::CENTER_CENTER,
-        "Tab switches fields",
-        small,
+        small.size,
+        "Tab",
+        "switches fields",
+        pal.fg,
         pal.dim,
     );
 }
@@ -5913,32 +6233,29 @@ fn draw_confirm(
     );
     let base = rect.bottom() - 60.0;
     let buttons = [
-        ("Y  Save", Act::ConfirmSave),
-        ("N  Discard", Act::ConfirmDiscard),
-        ("C  Cancel", Act::OverlayClose),
+        ("Y", "Save", Act::ConfirmSave),
+        ("N", "Discard", Act::ConfirmDiscard),
+        ("C", "Cancel", Act::OverlayClose),
     ];
     let mut x = inner.left();
-    for (label, act) in buttons {
-        let w = painter
-            .layout_no_wrap(label.to_string(), font.clone(), pal.fg)
-            .size()
-            .x
-            + 22.0;
-        let br = Rect::from_min_size(Pos2::new(x, base), Vec2::new(w, m.line_h + 4.0));
-        painter.rect_stroke(
-            br,
-            0.0,
-            Stroke::new(1.0_f32, pal.dim),
-            egui::StrokeKind::Inside,
+    for (key, label, act) in buttons {
+        let right = draw_key_button(
+            ui,
+            painter,
+            x,
+            base,
+            m.line_h + 4.0,
+            22.0,
+            font.size,
+            key,
+            label,
+            ("confirm", key),
+            pal,
+            pal.dim,
+            act,
+            acts,
         );
-        painter.text(br.center(), Align2::CENTER_CENTER, label, font.clone(), pal.fg);
-        if ui
-            .interact(br, Id::new(("confirm", label)), Sense::click())
-            .clicked()
-        {
-            acts.push(act);
-        }
-        x += w + 8.0;
+        x = right + 8.0;
     }
 }
 
@@ -5962,7 +6279,13 @@ fn draw_key_row(
     let mut size = base_size;
     let avail = geo.screen.width() - 24.0;
     loop {
-        let key_font = FontId::new(size, theme::mono_family(Style::default()));
+        let key_font = FontId::new(
+            size,
+            theme::mono_family(Style {
+                bold: true,
+                ..Style::default()
+            }),
+        );
         let lab_font = FontId::new(size, theme::mono_family(Style::default()));
         let mut total = 0.0;
         for (k, l) in items {
@@ -5982,7 +6305,13 @@ fn draw_key_row(
         }
         size -= 0.5;
     }
-    let key_font = FontId::new(size, theme::mono_family(Style::default()));
+    let key_font = FontId::new(
+        size,
+        theme::mono_family(Style {
+            bold: true,
+            ..Style::default()
+        }),
+    );
     let lab_font = FontId::new(size, theme::mono_family(Style::default()));
     let mut x = geo.screen.left() + 12.0;
     let cy = y + m.legend_line_h * 0.4;

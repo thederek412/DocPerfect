@@ -5,9 +5,6 @@ use crate::model::{Align, Doc, Style};
 use crate::theme::{self, Palette};
 use eframe::egui::{self, Align2, Color32, FontId, Pos2, Rect, Stroke, Vec2};
 
-pub const PAPER_W: f32 = 612.0;
-pub const PAPER_H: f32 = 792.0;
-pub const MARGIN: f32 = 72.0;
 const FOOTER: f32 = 34.0;
 
 #[derive(Clone, Debug, PartialEq)]
@@ -37,6 +34,12 @@ pub struct Preview {
     pub title: String,
     pub base_font: usize,
     pub base_size: u8,
+    pub paper_w: f32,
+    pub paper_h: f32,
+    pub margin_top: f32,
+    pub margin_bottom: f32,
+    pub margin_left: f32,
+    pub margin_right: f32,
 }
 
 fn measure(ctx: &egui::Context, text: &str, style: Style, size: f32, base_font: usize, base_size: u8) -> f32 {
@@ -106,10 +109,15 @@ fn flush_line(
 pub fn build(ctx: &egui::Context, doc: &Doc, size: f32, title: &str) -> Preview {
     let base_font = doc.base_font;
     let base_size = doc.base_size;
+    let (paper_w, paper_h) = doc.page_dimensions();
+    let margin_top = doc.margins.top * 72.0;
+    let margin_bottom = doc.margins.bottom * 72.0;
+    let margin_left = doc.margins.left * 72.0;
+    let margin_right = doc.margins.right * 72.0;
     let space_w = measure(ctx, " ", Style::default(), size, base_font, base_size);
-    let usable = PAPER_W - 2.0 * MARGIN;
+    let usable = (paper_w - margin_left - margin_right).max(size * 6.0);
     let line_h = size * 1.5 * (doc.spacing as f32 / 100.0);
-    let bottom = PAPER_H - MARGIN - FOOTER;
+    let bottom = (paper_h - margin_top - margin_bottom - FOOTER).max(line_h);
 
     let mut pages: Vec<Page> = Vec::new();
     let mut page = Page::default();
@@ -222,6 +230,12 @@ pub fn build(ctx: &egui::Context, doc: &Doc, size: f32, title: &str) -> Preview 
         title: title.to_string(),
         base_font,
         base_size,
+        paper_w,
+        paper_h,
+        margin_top,
+        margin_bottom,
+        margin_left,
+        margin_right,
     }
 }
 
@@ -239,21 +253,6 @@ impl Preview {
     pub fn line_height(&self) -> f32 {
         self.size * 1.5 * (self.spacing as f32 / 100.0)
     }
-
-    pub fn text(&self) -> String {
-        let mut out = String::new();
-        for (i, page) in self.pages.iter().enumerate() {
-            if i > 0 {
-                out.push('\x0c');
-            }
-            for line in &page.lines {
-                let text: String = line.runs.iter().map(|r| r.text.as_str()).collect();
-                out.push_str(text.trim_end());
-                out.push('\n');
-            }
-        }
-        out
-    }
 }
 
 pub fn draw(
@@ -266,8 +265,10 @@ pub fn draw(
 ) {
     let max_w = area.width() - 100.0;
     let max_h = area.height() - 96.0;
-    let scale = (max_w / PAPER_W).min(max_h / PAPER_H).clamp(0.2, 1.25);
-    let size = Vec2::new(PAPER_W * scale, PAPER_H * scale);
+    let scale = (max_w / preview.paper_w)
+        .min(max_h / preview.paper_h)
+        .clamp(0.2, 1.25);
+    let size = Vec2::new(preview.paper_w * scale, preview.paper_h * scale);
     let center = Pos2::new(area.center().x, area.center().y - 8.0);
     let paper = Rect::from_center_size(center, size);
 
@@ -287,16 +288,16 @@ pub fn draw(
     let clip = painter.with_clip_rect(paper);
     let page = preview.pages.get(page_index.min(preview.pages.len().saturating_sub(1)));
     if let Some(page) = page {
-        let mut y = paper.top() + MARGIN * scale;
+        let mut y = paper.top() + preview.margin_top * scale;
         let line_h = preview.line_height();
-        let usable = PAPER_W - 2.0 * MARGIN;
+        let usable = (preview.paper_w - preview.margin_left - preview.margin_right).max(preview.size * 6.0);
         for line in &page.lines {
             let align_offset = match line.align {
                 Align::Left => 0.0,
                 Align::Center => ((usable - line.indent - line.width) * 0.5).max(0.0),
                 Align::Right => (usable - line.indent - line.width).max(0.0),
             };
-            let mut x = paper.left() + (MARGIN + line.indent + align_offset) * scale;
+            let mut x = paper.left() + (preview.margin_left + line.indent + align_offset) * scale;
             for run in &line.runs {
                 let font_idx = run.style.font.unwrap_or(preview.base_font);
                 let pt = run
@@ -328,8 +329,9 @@ pub fn draw(
             y += line_h * scale;
         }
         // Page number in the quiet area at the foot of the sheet.
+        let num_y = (preview.margin_bottom * 0.42).clamp(16.0, 30.0) * scale;
         clip.text(
-            Pos2::new(paper.center().x, paper.bottom() - 30.0 * scale),
+            Pos2::new(paper.center().x, paper.bottom() - num_y),
             Align2::CENTER_CENTER,
             format!("{}", page_index + 1),
             FontId::new(
