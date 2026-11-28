@@ -2,6 +2,7 @@ mod app;
 mod chrome;
 mod dict;
 mod model;
+mod pdf;
 mod preview;
 mod theme;
 
@@ -10,6 +11,8 @@ use eframe::egui;
 fn main() -> eframe::Result<()> {
     let mut args = std::env::args().skip(1);
     let mut screenshot: Option<std::path::PathBuf> = None;
+    let mut export_pdf: Option<std::path::PathBuf> = None;
+    let mut input_file: Option<std::path::PathBuf> = None;
     let mut show_fonts = false;
     let mut show_preview = false;
     let mut show_codes = false;
@@ -18,12 +21,47 @@ fn main() -> eframe::Result<()> {
             screenshot = args.next().map(std::path::PathBuf::from);
         } else if let Some(rest) = arg.strip_prefix("--screenshot=") {
             screenshot = Some(std::path::PathBuf::from(rest));
+        } else if arg == "--export-pdf" || arg == "--pdf" {
+            export_pdf = args.next().map(std::path::PathBuf::from);
+        } else if let Some(rest) = arg.strip_prefix("--export-pdf=").or_else(|| arg.strip_prefix("--pdf=")) {
+            export_pdf = Some(std::path::PathBuf::from(rest));
         } else if arg == "--show-fonts" {
             show_fonts = true;
         } else if arg == "--show-preview" {
             show_preview = true;
         } else if arg == "--show-codes" {
             show_codes = true;
+        } else if !arg.starts_with('-') && input_file.is_none() {
+            input_file = Some(std::path::PathBuf::from(arg));
+        }
+    }
+
+    if let Some(pdf_path) = export_pdf {
+        let doc = if let Some(input) = input_file {
+            match model::Doc::open(&input) {
+                Ok(d) => d,
+                Err(e) => {
+                    eprintln!("Failed to open {}: {}", input.display(), e);
+                    std::process::exit(1);
+                }
+            }
+        } else {
+            model::Doc::welcome()
+        };
+        let prev = preview::build_for_test(&doc);
+        match pdf::export_pdf(&prev) {
+            Ok(bytes) => {
+                if let Err(e) = std::fs::write(&pdf_path, bytes) {
+                    eprintln!("Failed to write {}: {}", pdf_path.display(), e);
+                    std::process::exit(1);
+                }
+                println!("Exported PDF to {}", pdf_path.display());
+                return Ok(());
+            }
+            Err(e) => {
+                eprintln!("Failed to export PDF: {}", e);
+                std::process::exit(1);
+            }
         }
     }
 

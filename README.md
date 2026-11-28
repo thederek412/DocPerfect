@@ -141,7 +141,7 @@ Set the document folder under File > Setup > Document folder.
 
 Macros, mail merge, tables and columns, footnotes, styles, the equation and
 graphics editors, and printing directly to a printer are not included. Print
-preview and Print to Text File are provided instead of a printer driver.
+preview, Export to PDF, and Print to Text File are provided instead of a printer driver.
 Spelling uses a general-purpose English word list; proper nouns and words in
 all capitals are deliberately not flagged.
 

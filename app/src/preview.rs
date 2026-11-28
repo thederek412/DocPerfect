@@ -7,12 +7,19 @@ use eframe::egui::{self, Align2, Color32, FontId, Pos2, Rect, Stroke, Vec2};
 
 pub const PAPER_W: f32 = 612.0;
 pub const PAPER_H: f32 = 792.0;
-const MARGIN: f32 = 72.0;
+pub const MARGIN: f32 = 72.0;
 const FOOTER: f32 = 34.0;
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Run {
+    pub text: String,
+    pub style: Style,
+    pub width: f32,
+}
 
 #[derive(Clone)]
 pub struct Line {
-    pub runs: Vec<(String, Style)>,
+    pub runs: Vec<Run>,
     pub align: Align,
     pub indent: f32,
     pub width: f32,
@@ -52,23 +59,22 @@ fn measure(ctx: &egui::Context, text: &str, style: Style, size: f32, base_font: 
     })
 }
 
-fn push_run(runs: &mut Vec<(String, Style)>, text: &str, style: Style) {
+fn push_run(runs: &mut Vec<Run>, text: &str, style: Style, width: f32) {
     if text.is_empty() {
         return;
     }
-    if let Some((last, last_style)) = runs.last_mut() {
-        if *last_style == style {
-            last.push_str(text);
+    if let Some(last) = runs.last_mut() {
+        if last.style == style {
+            last.text.push_str(text);
+            last.width += width;
             return;
         }
     }
-    runs.push((text.to_string(), style));
-}
-
-fn runs_width(ctx: &egui::Context, runs: &[(String, Style)], size: f32, base_font: usize, base_size: u8) -> f32 {
-    runs.iter()
-        .map(|(t, s)| measure(ctx, t, *s, size, base_font, base_size))
-        .sum()
+    runs.push(Run {
+        text: text.to_string(),
+        style,
+        width,
+    });
 }
 
 fn start_page(pages: &mut Vec<Page>, page: &mut Page, y: &mut f32) {
@@ -79,7 +85,7 @@ fn start_page(pages: &mut Vec<Page>, page: &mut Page, y: &mut f32) {
 }
 
 fn flush_line(
-    line: &mut Vec<(String, Style)>,
+    line: &mut Vec<Run>,
     width: &mut f32,
     align: Align,
     indent: f32,
@@ -117,26 +123,28 @@ pub fn build(ctx: &egui::Context, doc: &Doc, size: f32, title: &str) -> Preview 
         let avail = (usable - indent_px).max(size * 6.0);
 
         // Split into word tokens, each made of styled runs.
-        let mut tokens: Vec<Vec<(String, Style)>> = Vec::new();
-        let mut cur: Vec<(String, Style)> = Vec::new();
+        let mut tokens: Vec<Vec<Run>> = Vec::new();
+        let mut cur: Vec<Run> = Vec::new();
         for ch in &para.chars {
             if ch.c == ' ' {
                 if !cur.is_empty() {
                     tokens.push(std::mem::take(&mut cur));
                 }
             } else {
-                push_run(&mut cur, &ch.c.to_string(), ch.style);
+                let s = ch.c.to_string();
+                let w = measure(ctx, &s, ch.style, size, base_font, base_size);
+                push_run(&mut cur, &s, ch.style, w);
             }
         }
         if !cur.is_empty() {
             tokens.push(cur);
         }
 
-        let mut line: Vec<(String, Style)> = Vec::new();
+        let mut line: Vec<Run> = Vec::new();
         let mut width = 0.0f32;
 
         for tok in tokens {
-            let tw = runs_width(ctx, &tok, size, base_font, base_size);
+            let tw: f32 = tok.iter().map(|r| r.width).sum();
             let gap = if width > 0.0 { space_w } else { 0.0 };
             if width + gap + tw > avail && width > 0.0 {
                 if y + line_h > bottom {
@@ -154,11 +162,12 @@ pub fn build(ctx: &egui::Context, doc: &Doc, size: f32, title: &str) -> Preview 
             }
             if width == 0.0 && tw > avail {
                 // Very long token: break it by characters.
-                let mut chunk: Vec<(String, Style)> = Vec::new();
+                let mut chunk: Vec<Run> = Vec::new();
                 let mut chunk_w = 0.0f32;
-                for (text, style) in &tok {
-                    for c in text.chars() {
-                        let cw = measure(ctx, &c.to_string(), *style, size, base_font, base_size);
+                for r in tok {
+                    for c in r.text.chars() {
+                        let s = c.to_string();
+                        let cw = measure(ctx, &s, r.style, size, base_font, base_size);
                         if chunk_w + cw > avail && chunk_w > 0.0 {
                             if y + line_h > bottom {
                                 start_page(&mut pages, &mut page, &mut y);
@@ -172,7 +181,7 @@ pub fn build(ctx: &egui::Context, doc: &Doc, size: f32, title: &str) -> Preview 
                             y += line_h;
                             chunk_w = 0.0;
                         }
-                        push_run(&mut chunk, &c.to_string(), *style);
+                        push_run(&mut chunk, &s, r.style, cw);
                         chunk_w += cw;
                     }
                 }
@@ -181,13 +190,13 @@ pub fn build(ctx: &egui::Context, doc: &Doc, size: f32, title: &str) -> Preview 
                 continue;
             }
             if width > 0.0 {
-                push_run(&mut line, " ", Style::default());
+                push_run(&mut line, " ", Style::default(), space_w);
                 width += space_w;
             }
-            for (t, s) in &tok {
-                push_run(&mut line, t, *s);
+            for r in tok {
+                width += r.width;
+                push_run(&mut line, &r.text, r.style, r.width);
             }
-            width += tw;
         }
 
         if y + line_h > bottom && !page.lines.is_empty() {
@@ -216,6 +225,16 @@ pub fn build(ctx: &egui::Context, doc: &Doc, size: f32, title: &str) -> Preview 
     }
 }
 
+pub fn build_for_test(doc: &Doc) -> Preview {
+    let ctx = egui::Context::default();
+    theme::install_fonts(&ctx);
+    let mut prev = None;
+    let _ = ctx.run(Default::default(), |ctx| {
+        prev = Some(build(ctx, doc, 12.0, &doc.name));
+    });
+    prev.expect("preview build")
+}
+
 impl Preview {
     pub fn line_height(&self) -> f32 {
         self.size * 1.5 * (self.spacing as f32 / 100.0)
@@ -228,7 +247,7 @@ impl Preview {
                 out.push('\x0c');
             }
             for line in &page.lines {
-                let text: String = line.runs.iter().map(|(t, _)| t.as_str()).collect();
+                let text: String = line.runs.iter().map(|r| r.text.as_str()).collect();
                 out.push_str(text.trim_end());
                 out.push('\n');
             }
@@ -238,7 +257,7 @@ impl Preview {
 }
 
 pub fn draw(
-    ctx: &egui::Context,
+    _ctx: &egui::Context,
     painter: &egui::Painter,
     preview: &Preview,
     page_index: usize,
@@ -278,29 +297,26 @@ pub fn draw(
                 Align::Right => (usable - line.indent - line.width).max(0.0),
             };
             let mut x = paper.left() + (MARGIN + line.indent + align_offset) * scale;
-            for (text, style) in &line.runs {
-                let font_idx = style.font.unwrap_or(preview.base_font);
-                let pt = style
+            for run in &line.runs {
+                let font_idx = run.style.font.unwrap_or(preview.base_font);
+                let pt = run
+                    .style
                     .size
                     .map(|s| (s as f32 / preview.base_size as f32) * preview.size * scale)
                     .unwrap_or(preview.size * scale);
                 let font = FontId::new(
                     pt,
-                    theme::urw_family(font_idx, *style),
+                    theme::urw_family(font_idx, run.style),
                 );
-                let w = ctx.fonts(|f| {
-                    f.layout_no_wrap(text.clone(), font.clone(), pal.paper_ink)
-                        .size()
-                        .x
-                });
                 clip.text(
                     Pos2::new(x, y),
                     Align2::LEFT_TOP,
-                    text,
+                    &run.text,
                     font.clone(),
                     pal.paper_ink,
                 );
-                if style.underline {
+                let w = run.width * scale;
+                if run.style.underline {
                     let uy = y + preview.size * scale * 1.03;
                     clip.line_segment(
                         [Pos2::new(x, uy), Pos2::new(x + w, uy)],

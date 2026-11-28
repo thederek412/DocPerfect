@@ -25,6 +25,7 @@ pub enum Cmd {
     TextOut,
     Summary,
     PrintPreview,
+    PrintPdf,
     PrintText,
     Setup,
     Exit,
@@ -108,6 +109,7 @@ fn menus() -> Vec<MenuDef> {
                 Row::Sep,
                 item("Document Summary...", "", Cmd::Summary),
                 item("Print Preview...", "Shift+F7", Cmd::PrintPreview),
+                item("Export to PDF...", "", Cmd::PrintPdf),
                 item("Print to Text File...", "", Cmd::PrintText),
                 Row::Sep,
                 item("Setup...", "Shift+F1", Cmd::Setup),
@@ -209,6 +211,7 @@ fn menus() -> Vec<MenuDef> {
             title: "Graphics",
             rows: vec![
                 item("Print Preview...", "Shift+F7", Cmd::PrintPreview),
+                item("Export to PDF...", "", Cmd::PrintPdf),
                 item("Print to Text File...", "", Cmd::PrintText),
                 Row::Sep,
                 item("Page Setup...", "", Cmd::Setup),
@@ -249,6 +252,7 @@ enum PromptKind {
     Find,
     FindBack,
     TextOut,
+    PrintPdf,
     PrintText,
     DocFolder,
 }
@@ -990,6 +994,15 @@ impl App {
             Cmd::TextOut => {
                 let text = self.doc_dir.join("EXPORT.TXT").display().to_string();
                 self.prompt(PromptKind::TextOut, "Text Out to file:", &text);
+            }
+            Cmd::PrintPdf => {
+                let stem = Path::new(&self.doc().name)
+                    .file_stem()
+                    .and_then(|s| s.to_str())
+                    .unwrap_or("DOCUMENT");
+                let default_name = format!("{}.PDF", stem.to_ascii_uppercase());
+                let text = self.doc_dir.join(default_name).display().to_string();
+                self.prompt(PromptKind::PrintPdf, "Export to PDF file:", &text);
             }
             Cmd::PrintText => {
                 let text = self.doc_dir.join("PRINT.TXT").display().to_string();
@@ -1768,7 +1781,7 @@ impl App {
             UiMode::Prompt => self.handle_prompt(&events, ctx),
             UiMode::Files => self.handle_files(&events, ctx),
             UiMode::Help => self.handle_help(&events),
-            UiMode::Preview => self.handle_preview(&events),
+            UiMode::Preview => self.handle_preview(&events, ctx),
             UiMode::Spell => self.handle_spell(&events),
             UiMode::Thesaurus => self.handle_thesaurus(&events),
             UiMode::Setup => self.handle_setup(&events, ctx),
@@ -2428,6 +2441,18 @@ impl App {
                     Err(e) => self.flash(format!("Could not write: {}", e)),
                 }
             }
+            PromptKind::PrintPdf => {
+                let mut path = self.resolve_path(&text);
+                Self::ensure_ext(&mut path, "pdf");
+                let p = preview::build(ctx, self.doc(), 12.0, &self.doc().name);
+                match crate::pdf::export_pdf(&p) {
+                    Ok(bytes) => match std::fs::write(&path, bytes) {
+                        Ok(()) => self.flash(format!("Wrote {}", short_path(&path))),
+                        Err(e) => self.flash(format!("Could not write: {}", e)),
+                    },
+                    Err(e) => self.flash(format!("Could not generate PDF: {}", e)),
+                }
+            }
             PromptKind::PrintText => {
                 let mut path = self.resolve_path(&text);
                 Self::ensure_ext(&mut path, "txt");
@@ -2654,9 +2679,10 @@ impl App {
         }
     }
 
-    fn handle_preview(&mut self, events: &[egui::Event]) {
+    fn handle_preview(&mut self, events: &[egui::Event], ctx: &egui::Context) {
         let mut delta = 0;
         let mut close = false;
+        let mut export_pdf = false;
         for ev in events {
             match ev {
                 egui::Event::Key {
@@ -2664,6 +2690,12 @@ impl App {
                     pressed: true,
                     ..
                 } => close = true,
+                egui::Event::Key {
+                    key: Key::P,
+                    pressed: true,
+                    modifiers,
+                    ..
+                } if !modifiers.ctrl && !modifiers.alt => export_pdf = true,
                 egui::Event::Key {
                     key: Key::PageDown | Key::ArrowDown | Key::ArrowRight,
                     pressed: true,
@@ -2694,6 +2726,10 @@ impl App {
         }
         if close {
             self.overlay = Overlay::None;
+            return;
+        }
+        if export_pdf {
+            self.exec(Cmd::PrintPdf, ctx);
             return;
         }
         if delta != 0 {
@@ -4247,6 +4283,23 @@ impl App {
             left.center(),
             Align2::CENTER_CENTER,
             "Esc close",
+            FontId::new(m.size * 0.75, theme::mono_family(Style::default())),
+            Color32::from_rgb(180, 180, 195),
+        );
+        let right = Rect::from_min_size(
+            Pos2::new(geo.screen.right() - 142.0, geo.screen.top() + 8.0),
+            Vec2::new(132.0, 26.0),
+        );
+        if ui
+            .interact(right, Id::new("preview-pdf"), Sense::click())
+            .clicked()
+        {
+            acts.push(Act::Cmd(Cmd::PrintPdf));
+        }
+        painter.text(
+            right.center(),
+            Align2::CENTER_CENTER,
+            "P Export PDF",
             FontId::new(m.size * 0.75, theme::mono_family(Style::default())),
             Color32::from_rgb(180, 180, 195),
         );

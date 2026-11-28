@@ -150,5 +150,4 @@ the licence files in `assets/fonts/`.
 - A simple table editor, since tables are the most noticeable missing feature
   for everyday documents.
 - Remembering the last few documents on the File menu.
-- Exporting to PDF, which would let the page preview leave the program as a
-  file you can email.
+- PDF export is now implemented (`File > Export to PDF...`, `P` in Print Preview, or CLI `--export-pdf`).
