@@ -683,6 +683,7 @@ impl App {
         screenshot: Option<PathBuf>,
         show_fonts: bool,
         show_preview: bool,
+        show_codes: bool,
     ) -> Self {
         theme::install_fonts(&cc.egui_ctx);
         cc.egui_ctx.set_visuals(egui::Visuals::dark());
@@ -806,6 +807,18 @@ impl App {
             app.active = 0;
             app.docs[0].scroll = 0;
             app.pending_preview = true;
+        }
+        if show_codes {
+            app.show_codes = true;
+            if app.docs[0].char_count() == 0 {
+                let mut d = Doc::welcome();
+                if let Some(helv) = theme::urw_index("Helvetica") {
+                    d.block = Some((Pos { p: 0, c: 0 }, Pos { p: 0, c: 23 }));
+                    d.set_font_on_block(Some(helv));
+                    d.block = None;
+                }
+                app.docs[0] = d;
+            }
         }
         // Start with a clean view of the top of the document.  In the
         // welcome note, put the cursor in the first ordinary paragraph.

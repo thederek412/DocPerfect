@@ -12,6 +12,7 @@ fn main() -> eframe::Result<()> {
     let mut screenshot: Option<std::path::PathBuf> = None;
     let mut show_fonts = false;
     let mut show_preview = false;
+    let mut show_codes = false;
     while let Some(arg) = args.next() {
         if arg == "--screenshot" {
             screenshot = args.next().map(std::path::PathBuf::from);
@@ -21,6 +22,8 @@ fn main() -> eframe::Result<()> {
             show_fonts = true;
         } else if arg == "--show-preview" {
             show_preview = true;
+        } else if arg == "--show-codes" {
+            show_codes = true;
         }
     }
 
@@ -68,6 +71,7 @@ fn main() -> eframe::Result<()> {
                 shot.clone(),
                 show_fonts,
                 show_preview,
+                show_codes,
             )) as Box<dyn eframe::App>)
         }),
     )
