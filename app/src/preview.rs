@@ -6,6 +6,11 @@ use crate::theme::{self, Palette};
 use eframe::egui::{self, Align2, Color32, FontId, Pos2, Rect, Stroke, Vec2};
 
 const FOOTER: f32 = 34.0;
+const LINE_LEADING: f32 = 1.2;
+
+fn line_height_for(size: f32, spacing: u8) -> f32 {
+    size * LINE_LEADING * (spacing as f32 / 100.0)
+}
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Run {
@@ -116,7 +121,7 @@ pub fn build(ctx: &egui::Context, doc: &Doc, size: f32, title: &str) -> Preview 
     let margin_right = doc.margins.right * 72.0;
     let space_w = measure(ctx, " ", Style::default(), size, base_font, base_size);
     let usable = (paper_w - margin_left - margin_right).max(size * 6.0);
-    let line_h = size * 1.5 * (doc.spacing as f32 / 100.0);
+    let line_h = line_height_for(size, doc.spacing);
     let bottom = (paper_h - margin_top - margin_bottom - FOOTER).max(line_h);
 
     let mut pages: Vec<Page> = Vec::new();
@@ -251,7 +256,7 @@ pub fn build_for_test(doc: &Doc) -> Preview {
 
 impl Preview {
     pub fn line_height(&self) -> f32 {
-        self.size * 1.5 * (self.spacing as f32 / 100.0)
+        line_height_for(self.size, self.spacing)
     }
 }
 
