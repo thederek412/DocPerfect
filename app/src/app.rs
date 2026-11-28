@@ -4664,14 +4664,59 @@ fn panel(
     (rect, inner)
 }
 
-fn footer_hint(painter: &egui::Painter, rect: Rect, m: &Metrics, pal: &Palette, text: &str) {
-    painter.text(
-        Pos2::new(rect.center().x, rect.bottom() - 14.0),
-        Align2::CENTER_CENTER,
-        text,
-        FontId::new(m.size * 0.78, theme::mono_family(Style::default())),
-        pal.dim,
+fn footer_hint(
+    painter: &egui::Painter,
+    rect: Rect,
+    m: &Metrics,
+    pal: &Palette,
+    items: &[(&str, &str)],
+) {
+    let build_job = |size: f32| {
+        let key_fmt = egui::TextFormat {
+            font_id: FontId::new(
+                size,
+                theme::mono_family(Style {
+                    bold: true,
+                    ..Style::default()
+                }),
+            ),
+            color: pal.fg,
+            ..Default::default()
+        };
+        let desc_fmt = egui::TextFormat {
+            font_id: FontId::new(size, theme::mono_family(Style::default())),
+            color: pal.dim,
+            ..Default::default()
+        };
+        let mut job = egui::text::LayoutJob::default();
+        for (idx, &(key, desc)) in items.iter().enumerate() {
+            if idx > 0 {
+                job.append("   ", 0.0, desc_fmt.clone());
+            }
+            if !key.is_empty() {
+                job.append(key, 0.0, key_fmt.clone());
+                if !desc.is_empty() {
+                    job.append(" ", 0.0, desc_fmt.clone());
+                }
+            }
+            if !desc.is_empty() {
+                job.append(desc, 0.0, desc_fmt.clone());
+            }
+        }
+        job
+    };
+    let mut size = m.size * 0.78;
+    let mut galley = painter.layout_job(build_job(size));
+    let max_w = (rect.width() - 24.0).max(80.0);
+    if galley.size().x > max_w {
+        size = (size * (max_w / galley.size().x)).max(9.0);
+        galley = painter.layout_job(build_job(size));
+    }
+    let pos = Pos2::new(
+        rect.center().x - galley.size().x * 0.5,
+        rect.bottom() - 14.0 - galley.size().y * 0.5,
     );
+    painter.galley(pos, galley, pal.dim);
 }
 
 fn draw_prompt(
@@ -4915,7 +4960,12 @@ fn draw_files(
         rect,
         m,
         pal,
-        "Enter open/save   Bksp up a folder   F5 refresh   Esc cancel",
+        &[
+            ("Enter", "open/save"),
+            ("Bksp", "up a folder"),
+            ("F5", "refresh"),
+            ("Esc", "cancel"),
+        ],
     );
     let _ = &f.message;
 }
@@ -4988,7 +5038,11 @@ fn draw_help(
         rect,
         m,
         pal,
-        "Left / Right  page      F3  next page      Esc  close",
+        &[
+            ("Left / Right", "page"),
+            ("F3", "next page"),
+            ("Esc", "close"),
+        ],
     );
 }
 
@@ -5287,7 +5341,12 @@ fn draw_thesaurus(
         rect,
         m,
         pal,
-        "Type to look up   Up / Down choose   Enter replace   Esc close",
+        &[
+            ("", "Type to look up"),
+            ("Up / Down", "choose"),
+            ("Enter", "replace"),
+            ("Esc", "close"),
+        ],
     );
     let _ = &t.word_start;
 }
@@ -5374,7 +5433,12 @@ fn draw_setup(
         rect,
         m,
         pal,
-        "Up / Down choose   Left / Right change   Enter opens folder   Esc close",
+        &[
+            ("Up / Down", "choose"),
+            ("Left / Right", "change"),
+            ("Enter", "opens folder"),
+            ("Esc", "close"),
+        ],
     );
 }
 
@@ -5390,8 +5454,8 @@ fn draw_fonts(
 ) {
     let (rect, inner) = panel(painter, geo.screen, m, pal, "Base Font", 920.0, 560.0);
     let row_h = (m.line_h * 0.94).max(19.0);
-    let list_w = (inner.width() * 0.38).clamp(230.0, 320.0);
-    let visible = ((inner.height() - 16.0) / row_h).floor().max(4.0) as usize;
+    let list_w = (inner.width() * 0.40).clamp(240.0, 350.0);
+    let visible = ((inner.height() - 46.0) / row_h).floor().max(4.0) as usize;
     let visible = visible.min(FONT_ROWS).max(4);
     let list_rect = Rect::from_min_size(
         inner.min,
@@ -5404,32 +5468,7 @@ fn draw_fonts(
         egui::StrokeKind::Inside,
     );
     let name_font = FontId::new((m.size * 0.68).max(10.0), theme::mono_family(Style::default()));
-    let head = Rect::from_min_size(list_rect.min, Vec2::new(list_w, row_h));
-    painter.rect_filled(head, 0.0, pal.sel_bg);
-    painter.text(
-        Pos2::new(head.left() + 7.0, head.center().y),
-        Align2::LEFT_CENTER,
-        "Base font",
-        name_font.clone(),
-        pal.sel_fg,
-    );
-    if f.scroll > 0 {
-        painter.text(
-            Pos2::new(head.right() - 7.0, head.center().y),
-            Align2::RIGHT_CENTER,
-            "^",
-            name_font.clone(),
-            pal.sel_fg,
-        );
-    } else if f.scroll + visible < theme::URW_FACES.len() {
-        painter.text(
-            Pos2::new(head.right() - 7.0, head.center().y),
-            Align2::RIGHT_CENTER,
-            "v",
-            name_font.clone(),
-            pal.sel_fg,
-        );
-    }
+    let list_clip = painter.with_clip_rect(list_rect.shrink(1.0));
 
     for row in 0..visible {
         let i = f.scroll + row;
@@ -5438,15 +5477,15 @@ fn draw_fonts(
         }
         let face = &theme::URW_FACES[i];
         let r = Rect::from_min_size(
-            Pos2::new(list_rect.left() + 1.0, head.bottom() + row as f32 * row_h),
+            Pos2::new(list_rect.left() + 1.0, list_rect.top() + 3.0 + row as f32 * row_h),
             Vec2::new(list_w - 2.0, row_h),
         );
         let selected = i == f.sel;
         if selected {
-            painter.rect_filled(r, 0.0, pal.sel_bg);
+            list_clip.rect_filled(r, 0.0, pal.sel_bg);
         }
         let color = if selected { pal.sel_fg } else { pal.fg };
-        painter.text(
+        list_clip.text(
             Pos2::new(r.left() + 7.0, r.center().y),
             Align2::LEFT_CENTER,
             face.wp_name,
@@ -5454,7 +5493,7 @@ fn draw_fonts(
             color,
         );
         if i == doc_font && !selected {
-            painter.circle_filled(
+            list_clip.circle_filled(
                 Pos2::new(r.right() - 8.0, r.center().y),
                 2.5,
                 pal.dim,
@@ -5525,6 +5564,7 @@ let right = Rect::from_min_max(
 
     // A short paragraph laid out with this face's real advances, so the
     // person can see where its own margins break the line.
+    let note_y = right.bottom() - 42.0;
     let body_size = (m.size * 0.66).max(10.0);
     let body = FontId::new(body_size, theme::urw_family(f.sel, Style::default()));
     let ctx = ui.ctx();
@@ -5546,6 +5586,10 @@ let right = Rect::from_min_max(
                 .x
         });
         if w > wrap_w && !line.is_empty() {
+            if ly + body_size * 1.4 > note_y - 6.0 {
+                line.clear();
+                break;
+            }
             painter.text(
                 Pos2::new(right.left(), ly),
                 Align2::LEFT_TOP,
@@ -5559,11 +5603,8 @@ let right = Rect::from_min_max(
         } else {
             line = test;
         }
-        if ly > right.bottom() - 80.0 {
-            break;
-        }
     }
-    if !line.is_empty() && lines_drawn < 8 {
+    if !line.is_empty() && lines_drawn < 8 && ly + body_size * 1.4 <= note_y - 6.0 {
         painter.text(
             Pos2::new(right.left(), ly),
             Align2::LEFT_TOP,
@@ -5575,36 +5616,12 @@ let right = Rect::from_min_max(
 
     let note = "Page lines break at this face's own widths.";
     painter.text(
-        Pos2::new(right.left(), right.bottom() - 70.0),
+        Pos2::new(right.left(), note_y),
         Align2::LEFT_TOP,
         note,
         FontId::new((m.size * 0.58).max(9.0), theme::mono_family(Style::default())),
         pal.dim,
     );
-
-    let apply = Rect::from_min_size(
-        Pos2::new(right.right() - 150.0, right.bottom() - 42.0),
-        Vec2::new(150.0, m.line_h + 6.0),
-    );
-    painter.rect_stroke(
-        apply,
-        0.0,
-        Stroke::new(1.0_f32, pal.bright),
-        egui::StrokeKind::Inside,
-    );
-    painter.text(
-        apply.center(),
-        Align2::CENTER_CENTER,
-        "Enter   Use this font",
-        FontId::new((m.size * 0.64).max(10.0), theme::mono_family(Style::default())),
-        pal.fg,
-    );
-    if ui
-        .interact(apply, Id::new("font-apply"), Sense::click())
-        .clicked()
-    {
-        acts.push(Act::FontApply);
-    }
 
     if f.scroll > 0 {
         let up = Rect::from_min_size(
@@ -5635,7 +5652,13 @@ let right = Rect::from_min_max(
         rect,
         m,
         pal,
-        "Up / Down choose   PgUp / PgDn scroll   Type a letter to search   Enter apply   Esc close",
+        &[
+            ("Up / Down", "choose"),
+            ("PgUp / PgDn", "scroll"),
+            ("", "Type a letter to search"),
+            ("Enter", "apply"),
+            ("Esc", "close"),
+        ],
     );
 }
 
