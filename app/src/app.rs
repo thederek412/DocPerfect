@@ -630,6 +630,12 @@ enum Act {
     ConfirmDiscard,
 }
 
+struct CodeChunk {
+    text: String,
+    is_code: bool,
+    pos: Pos,
+}
+
 pub struct App {
     docs: Vec<Doc>,
     active: usize,
@@ -1363,7 +1369,7 @@ impl App {
     }
 
     fn open_fonts(&mut self) {
-        let sel = self.doc().base_font.min(theme::URW_FACES.len() - 1);
+        let sel = self.doc().font_at_cursor().min(theme::URW_FACES.len() - 1);
         let scroll = sel
             .saturating_sub(FONT_ROWS / 2)
             .min(theme::URW_FACES.len().saturating_sub(FONT_ROWS));
@@ -1375,12 +1381,23 @@ impl App {
             Overlay::Fonts(f) => f.sel.min(theme::URW_FACES.len() - 1),
             _ => return,
         };
-        self.docs[self.active].base_font = index;
-        self.docs[self.active].dirty = true;
-        self.default_font = index;
+        let doc = self.doc_mut();
+        doc.begin_action();
+        if doc.has_block() {
+            doc.set_font_on_block(Some(index));
+            doc.block = None;
+        } else if doc.cursor == Pos::default() {
+            doc.base_font = index;
+            doc.set_font_from_cursor(Some(index));
+        } else {
+            doc.set_font_from_cursor(Some(index));
+        }
+        self.typing.font = Some(index);
         self.overlay = Overlay::None;
         self.save_settings();
-        self.flash(format!("Base font: {}", theme::urw_name(index)));
+        let name = theme::URW_FACES[index].wp_name;
+        self.flash(format!("Font: {}", name));
+        self.after_edit();
     }
 
     fn open_files(&mut self, mode: FileMode) {
@@ -2125,12 +2142,22 @@ impl App {
                 return;
             }
             Key::Backspace => {
+                if self.show_codes && self.doc_mut().delete_code_back() {
+                    self.flash("Code deleted");
+                    self.after_edit();
+                    return;
+                }
                 self.begin_delete();
                 self.doc_mut().backspace();
                 self.after_edit();
                 return;
             }
             Key::Delete => {
+                if self.show_codes && self.doc_mut().delete_code_forward() {
+                    self.flash("Code deleted");
+                    self.after_edit();
+                    return;
+                }
                 self.begin_delete();
                 self.doc_mut().delete_forward();
                 self.after_edit();
@@ -3619,6 +3646,12 @@ impl App {
 
     fn pos_at(&self, pos: Pos2, geo: &Geo, m: &Metrics) -> Pos {
         let doc = self.doc();
+        let h = self.codes_height(geo);
+        if self.show_codes && pos.y >= geo.text.bottom() - h {
+            if let Some(target) = self.code_pos_at(pos, geo, m) {
+                return target;
+            }
+        }
         let row = ((pos.y - geo.text.top() - 2.0) / m.line_h).floor() as i32 + doc.scroll as i32;
         if row < 0 {
             return Pos::default();
@@ -3632,6 +3665,127 @@ impl App {
             p: l.para,
             c: l.start + col,
         }
+    }
+
+    fn collect_code_chunks(&self) -> Vec<CodeChunk> {
+        let doc = self.doc();
+        let mut chunks: Vec<CodeChunk> = Vec::new();
+        chunks.push(CodeChunk {
+            text: format!("[Font:{}]", theme::URW_FACES[doc.base_font].wp_name),
+            is_code: true,
+            pos: Pos::default(),
+        });
+        let mut cur_font = None;
+        let mut cur_style = Style::default();
+        for (pi, p) in doc.paras.iter().enumerate() {
+            if p.page_break {
+                chunks.push(CodeChunk {
+                    text: "[HPg]".to_string(),
+                    is_code: true,
+                    pos: Pos { p: pi, c: 0 },
+                });
+            }
+            match p.align {
+                Align::Center => chunks.push(CodeChunk {
+                    text: "[Center]".to_string(),
+                    is_code: true,
+                    pos: Pos { p: pi, c: 0 },
+                }),
+                Align::Right => chunks.push(CodeChunk {
+                    text: "[Right]".to_string(),
+                    is_code: true,
+                    pos: Pos { p: pi, c: 0 },
+                }),
+                Align::Left => {}
+            }
+            if p.indent > 0 {
+                chunks.push(CodeChunk {
+                    text: format!("[Indent {}]", p.indent),
+                    is_code: true,
+                    pos: Pos { p: pi, c: 0 },
+                });
+            }
+            for (ci, ch) in p.chars.iter().enumerate() {
+                let pos = Pos { p: pi, c: ci };
+                if ch.style.font != cur_font {
+                    let f = ch.style.font.unwrap_or(doc.base_font);
+                    chunks.push(CodeChunk {
+                        text: format!("[Font:{}]", theme::URW_FACES[f].wp_name),
+                        is_code: true,
+                        pos,
+                    });
+                    cur_font = ch.style.font;
+                }
+                if ch.style.bold != cur_style.bold {
+                    chunks.push(CodeChunk {
+                        text: if ch.style.bold { "[Bold On]".into() } else { "[Bold Off]".into() },
+                        is_code: true,
+                        pos,
+                    });
+                }
+                if ch.style.underline != cur_style.underline {
+                    chunks.push(CodeChunk {
+                        text: if ch.style.underline { "[Und On]".into() } else { "[Und Off]".into() },
+                        is_code: true,
+                        pos,
+                    });
+                }
+                if ch.style.italic != cur_style.italic {
+                    chunks.push(CodeChunk {
+                        text: if ch.style.italic { "[Ital On]".into() } else { "[Ital Off]".into() },
+                        is_code: true,
+                        pos,
+                    });
+                }
+                cur_style = ch.style;
+                chunks.push(CodeChunk {
+                    text: ch.c.to_string(),
+                    is_code: false,
+                    pos,
+                });
+            }
+            chunks.push(CodeChunk {
+                text: "[HRt] ".to_string(),
+                is_code: true,
+                pos: Pos { p: pi, c: p.chars.len() },
+            });
+        }
+        chunks
+    }
+
+    fn code_pos_at(&self, pos: Pos2, geo: &Geo, m: &Metrics) -> Option<Pos> {
+        let h = self.codes_height(geo);
+        if h <= 0.0 {
+            return None;
+        }
+        let pane = Rect::from_min_max(
+            Pos2::new(geo.text.left(), geo.text.bottom() - h),
+            Pos2::new(geo.text.left() + geo.content_cols as f32 * m.char_w, geo.text.bottom()),
+        );
+        let max_w = pane.width() - 12.0;
+        let char_w = m.char_w * 0.78;
+        let line_step = m.line_h * 0.95;
+        let mut x = pane.left() + 4.0;
+        let mut y = pane.top() + m.line_h * 1.2;
+        let bottom = pane.bottom() - 4.0;
+
+        let chunks = self.collect_code_chunks();
+        for chunk in chunks {
+            let chunk_w = chunk.text.chars().count() as f32 * char_w;
+            if x + chunk_w > pane.left() + 4.0 + max_w && x > pane.left() + 4.0 {
+                x = pane.left() + 4.0;
+                y += line_step;
+                if y + m.line_h * 0.8 > bottom {
+                    break;
+                }
+            }
+            let rect = Rect::from_min_size(Pos2::new(x, y), Vec2::new(chunk_w, line_step));
+            if rect.contains(pos) {
+                return Some(chunk.pos);
+            }
+            x += chunk_w;
+        }
+        None
     }
 
     fn draw_codes(&self, painter: &egui::Painter, geo: &Geo, m: &Metrics, pal: &Palette) {
@@ -3660,82 +3814,55 @@ impl App {
             FontId::new(m.size * 0.68, theme::mono_family(Style::default())),
             pal.dim,
         );
-        let mut codes = String::new();
-        for p in &doc.paras {
-            if p.page_break {
-                codes.push_str("[HPg]");
-            }
-            match p.align {
-                Align::Center => codes.push_str("[Center]"),
-                Align::Right => codes.push_str("[Right]"),
-                Align::Left => {}
-            }
-            if p.indent > 0 {
-                codes.push_str(&format!("[Indent {}]", p.indent));
-            }
-            let mut cur = Style::default();
-            for ch in &p.chars {
-                if ch.style != cur {
-                    if ch.style.bold != cur.bold {
-                        codes.push_str(if ch.style.bold { "[Bold On]" } else { "[Bold Off]" });
-                    }
-                    if ch.style.underline != cur.underline {
-                        codes.push_str(if ch.style.underline {
-                            "[Und On]"
-                        } else {
-                            "[Und Off]"
-                        });
-                    }
-                    if ch.style.italic != cur.italic {
-                        codes.push_str(if ch.style.italic {
-                            "[Ital On]"
-                        } else {
-                            "[Ital Off]"
-                        });
-                    }
-                    cur = ch.style;
-                }
-                codes.push(ch.c);
-            }
-            codes.push_str("[HRt] ");
-        }
+
+        let chunks = self.collect_code_chunks();
         let max_w = pane.width() - 12.0;
-        let mut line = String::new();
+        let mut x = pane.left() + 4.0;
         let mut y = pane.top() + m.line_h * 1.2;
         let bottom = pane.bottom() - 4.0;
-        for ch in codes.chars() {
-            line.push(ch);
-            let w = painter
-                .layout_no_wrap(line.clone(), font.clone(), pal.fg)
+        let line_step = m.line_h * 0.95;
+
+        for chunk in &chunks {
+            let chunk_w = painter
+                .layout_no_wrap(chunk.text.clone(), font.clone(), pal.fg)
                 .size()
                 .x;
-            if w > max_w {
-                line.pop();
-                if y < bottom {
-                    painter.text(
-                        Pos2::new(pane.left() + 4.0, y),
-                        Align2::LEFT_TOP,
-                        &line,
-                        font.clone(),
-                        pal.fg,
-                    );
-                }
-                line.clear();
-                line.push(ch);
-                y += m.line_h * 0.85;
-                if y >= bottom {
+            if x + chunk_w > pane.left() + 4.0 + max_w && x > pane.left() + 4.0 {
+                x = pane.left() + 4.0;
+                y += line_step;
+                if y + m.line_h * 0.8 > bottom {
                     break;
                 }
             }
-        }
-        if !line.is_empty() && y < bottom {
-            painter.text(
-                Pos2::new(pane.left() + 4.0, y),
-                Align2::LEFT_TOP,
-                &line,
-                font,
-                pal.fg,
-            );
+            let is_cursor = chunk.pos == doc.cursor;
+            if is_cursor {
+                let rect = Rect::from_min_size(Pos2::new(x, y), Vec2::new(chunk_w, m.line_h * 0.85));
+                painter.rect_filled(rect, 0.0, pal.bright);
+                painter.text(
+                    Pos2::new(x, y),
+                    Align2::LEFT_TOP,
+                    &chunk.text,
+                    font.clone(),
+                    pal.bg,
+                );
+            } else if chunk.is_code {
+                painter.text(
+                    Pos2::new(x, y),
+                    Align2::LEFT_TOP,
+                    &chunk.text,
+                    font.clone(),
+                    pal.bright,
+                );
+            } else {
+                painter.text(
+                    Pos2::new(x, y),
+                    Align2::LEFT_TOP,
+                    &chunk.text,
+                    font.clone(),
+                    pal.fg,
+                );
+            }
+            x += chunk_w;
         }
     }
 

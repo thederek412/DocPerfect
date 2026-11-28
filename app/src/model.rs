@@ -9,6 +9,9 @@ pub struct Style {
     pub bold: bool,
     pub underline: bool,
     pub italic: bool,
+    /// Explicit font override index into `theme::URW_FACES`. If `None`,
+    /// inherits the document's `base_font`.
+    pub font: Option<usize>,
 }
 
 impl Style {
@@ -178,6 +181,23 @@ impl Doc {
                     Some('R') => p.align = Align::Right,
                     Some('L') => p.align = Align::Left,
                     Some('P') => p.page_break = true,
+                    Some('F') => {
+                        if it.peek() == Some(&'{') {
+                            it.next();
+                            let mut name = String::new();
+                            while let Some(ch) = it.next() {
+                                if ch == '}' {
+                                    break;
+                                }
+                                name.push(ch);
+                            }
+                            if name.is_empty() {
+                                style.font = None;
+                            } else {
+                                style.font = crate::theme::urw_index(&name);
+                            }
+                        }
+                    }
                     Some('>') => {
                         let mut num = String::new();
                         while let Some(digit) = it.peek().copied() {
@@ -230,6 +250,13 @@ impl Doc {
             let mut cur = Style::default();
             for ch in &p.chars {
                 if ch.style != cur {
+                    if ch.style.font != cur.font {
+                        if let Some(f) = ch.style.font {
+                            line.push_str(&format!("\\F{{{}}}", crate::theme::urw_name(f)));
+                        } else {
+                            line.push_str("\\F{}");
+                        }
+                    }
                     if ch.style.bold != cur.bold {
                         line.push_str(if ch.style.bold { "\\B" } else { "\\b" });
                     }
@@ -759,6 +786,204 @@ impl Doc {
         }
     }
 
+    pub fn font_at_cursor(&self) -> usize {
+        self.style_at_cursor().font.unwrap_or(self.base_font)
+    }
+
+    pub fn set_font_on_block(&mut self, font: Option<usize>) {
+        if let Some((a, b)) = self.selection() {
+            for p in a.p..=b.p.min(self.paras.len().saturating_sub(1)) {
+                let para = &mut self.paras[p];
+                let start = if p == a.p {
+                    a.c.min(para.chars.len())
+                } else {
+                    0
+                };
+                let end = if p == b.p {
+                    b.c.min(para.chars.len())
+                } else {
+                    para.chars.len()
+                };
+                for ch in &mut para.chars[start..end] {
+                    ch.style.font = font;
+                }
+            }
+            self.dirty = true;
+        }
+    }
+
+    pub fn set_font_from_cursor(&mut self, font: Option<usize>) {
+        if self.cursor.p == 0 && self.cursor.c == 0 {
+            if let Some(f) = font {
+                self.base_font = f;
+            }
+        }
+        let p = self.cursor.p;
+        let c = self.cursor.c;
+        if p < self.paras.len() {
+            let start = c.min(self.paras[p].chars.len());
+            for ch in &mut self.paras[p].chars[start..] {
+                ch.style.font = font;
+            }
+            for next_p in (p + 1)..self.paras.len() {
+                for ch in &mut self.paras[next_p].chars {
+                    ch.style.font = font;
+                }
+            }
+            self.dirty = true;
+        }
+    }
+
+    /// Checks if a formatting code exists immediately to the left of the cursor,
+    /// and if so, deletes it and returns true.
+    pub fn delete_code_back(&mut self) -> bool {
+        let p = self.cursor.p;
+        let c = self.cursor.c;
+        if p >= self.paras.len() {
+            return false;
+        }
+        if c > 0 {
+            let prev_style = self.paras[p].chars[c - 1].style;
+            if c < self.paras[p].chars.len() {
+                let cur_style = self.paras[p].chars[c].style;
+                if cur_style.font != prev_style.font {
+                    let target_font = cur_style.font;
+                    for ch in &mut self.paras[p].chars[c..] {
+                        if ch.style.font == target_font {
+                            ch.style.font = prev_style.font;
+                        } else {
+                            break;
+                        }
+                    }
+                    self.dirty = true;
+                    return true;
+                }
+                if cur_style.bold != prev_style.bold {
+                    let target = cur_style.bold;
+                    for ch in &mut self.paras[p].chars[c..] {
+                        if ch.style.bold == target {
+                            ch.style.bold = prev_style.bold;
+                        } else {
+                            break;
+                        }
+                    }
+                    self.dirty = true;
+                    return true;
+                }
+                if cur_style.underline != prev_style.underline {
+                    let target = cur_style.underline;
+                    for ch in &mut self.paras[p].chars[c..] {
+                        if ch.style.underline == target {
+                            ch.style.underline = prev_style.underline;
+                        } else {
+                            break;
+                        }
+                    }
+                    self.dirty = true;
+                    return true;
+                }
+                if cur_style.italic != prev_style.italic {
+                    let target = cur_style.italic;
+                    for ch in &mut self.paras[p].chars[c..] {
+                        if ch.style.italic == target {
+                            ch.style.italic = prev_style.italic;
+                        } else {
+                            break;
+                        }
+                    }
+                    self.dirty = true;
+                    return true;
+                }
+            }
+        } else if p > 0 {
+            let prev_p = p - 1;
+            let prev_font = self.paras[prev_p].chars.last().and_then(|c| c.style.font);
+            let cur_font = self.paras[p].chars.first().and_then(|c| c.style.font);
+            if cur_font != prev_font {
+                for ch in &mut self.paras[p].chars {
+                    ch.style.font = prev_font;
+                }
+                self.dirty = true;
+                return true;
+            }
+        }
+        false
+    }
+
+    /// Checks if a formatting code exists immediately to the right of the cursor,
+    /// and if so, deletes it and returns true.
+    pub fn delete_code_forward(&mut self) -> bool {
+        let p = self.cursor.p;
+        let c = self.cursor.c;
+        if p >= self.paras.len() {
+            return false;
+        }
+        if c == 0 && p == 0 {
+            if self.base_font != crate::theme::DEFAULT_FONT {
+                self.base_font = crate::theme::DEFAULT_FONT;
+                self.dirty = true;
+                return true;
+            }
+        }
+        if c < self.paras[p].chars.len() {
+            let cur_style = self.paras[p].chars[c].style;
+            let next_style = if c + 1 < self.paras[p].chars.len() {
+                self.paras[p].chars[c + 1].style
+            } else {
+                cur_style
+            };
+            if next_style.font != cur_style.font {
+                let target_font = next_style.font;
+                for ch in &mut self.paras[p].chars[(c + 1)..] {
+                    if ch.style.font == target_font {
+                        ch.style.font = cur_style.font;
+                    } else {
+                        break;
+                    }
+                }
+                self.dirty = true;
+                return true;
+            }
+            if next_style.bold != cur_style.bold {
+                let target = next_style.bold;
+                for ch in &mut self.paras[p].chars[(c + 1)..] {
+                    if ch.style.bold == target {
+                        ch.style.bold = cur_style.bold;
+                    } else {
+                        break;
+                    }
+                }
+                self.dirty = true;
+                return true;
+            }
+            if next_style.underline != cur_style.underline {
+                let target = next_style.underline;
+                for ch in &mut self.paras[p].chars[(c + 1)..] {
+                    if ch.style.underline == target {
+                        ch.style.underline = cur_style.underline;
+                    } else {
+                        break;
+                    }
+                }
+                self.dirty = true;
+                return true;
+            }
+            if next_style.italic != cur_style.italic {
+                let target = next_style.italic;
+                for ch in &mut self.paras[p].chars[(c + 1)..] {
+                    if ch.style.italic == target {
+                        ch.style.italic = cur_style.italic;
+                    } else {
+                        break;
+                    }
+                }
+                self.dirty = true;
+                return true;
+            }
+        }
+        false
+    }
+
     // ----- stats ------------------------------------------------------
 
     pub fn word_count(&self) -> usize {
@@ -887,5 +1112,37 @@ mod tests {
         d.overwrite_text("r", Style::default());
         assert_eq!(d.paras[0].text(), "remember");
         assert_eq!(d.cursor.c, 1);
+    }
+
+    #[test]
+    fn inline_font_markup_round_trip() {
+        let d = Doc::from_markup("T.WPD", "Hello \\F{Helvetica}world\\F{} again\n");
+        assert_eq!(d.paras[0].text(), "Hello world again");
+        let helv_idx = crate::theme::urw_index("Helvetica").unwrap();
+        assert_eq!(d.paras[0].chars[6].style.font, Some(helv_idx));
+        assert_eq!(d.paras[0].chars[12].style.font, None);
+        let markup = d.to_markup();
+        assert!(markup.contains("\\F{Helvetica}"));
+        let back = Doc::from_markup("T.WPD", &markup);
+        assert_eq!(back.paras[0].chars[6].style.font, Some(helv_idx));
+        assert_eq!(back.paras[0].chars[12].style.font, None);
+    }
+
+    #[test]
+    fn block_font_change_and_deletion() {
+        let mut d = Doc::from_plain("T", "The quick brown fox\n");
+        let helv_idx = crate::theme::urw_index("Helvetica").unwrap();
+        d.block = Some((Pos { p: 0, c: 4 }, Pos { p: 0, c: 9 }));
+        d.set_font_on_block(Some(helv_idx));
+        assert_eq!(d.paras[0].chars[3].style.font, None);
+        assert_eq!(d.paras[0].chars[4].style.font, Some(helv_idx));
+        assert_eq!(d.paras[0].chars[8].style.font, Some(helv_idx));
+        assert_eq!(d.paras[0].chars[9].style.font, None);
+
+        // Position cursor at position 4 (where Helvetica code is) and backspace
+        d.cursor = Pos { p: 0, c: 4 };
+        assert!(d.delete_code_back() || d.delete_code_forward());
+        // Font code deleted, reverts to preceding font (None)
+        assert_eq!(d.paras[0].chars[4].style.font, None);
     }
 }

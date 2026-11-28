@@ -40,9 +40,15 @@ Press Ctrl+F8, or choose Font > Base Font, to see the 35 faces. The list uses
 the names the installed WordPerfect shows, such as `Times Roman`, `Helvetica
 Bold` and `URW Gothic Book`, with the PostScript name (`Times-Roman`,
 `Helvetica-Bold`, `AvantGarde-Book`) shown beside the sample. Type a letter to
-jump to the first matching face. Applying a face makes it the document's base
-font; bold and italic use the matching family variation when one exists. The
-choice is saved in the document header and is used by Print Preview and Print
+jump to the first matching face.
+
+Applying a face sets the font at the cursor, or formats a selected block if one
+is selected. Font changes appear directly as `[Font:<Name>]` codes in Reveal
+Codes (`Alt+F3`). You can click on codes in Reveal Codes, change them, or delete
+them with Backspace or Delete to revert to the preceding font. The initial face
+is saved in the document header and inline face changes are preserved in the
+markup; bold and italic use the matching family variation when one exists. Each
+section is measured and wrapped in its active face during Print Preview and Print
 to Text File.
 
 The editing screen stays on the terminal's fixed character cells, as the

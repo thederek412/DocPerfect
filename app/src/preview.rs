@@ -35,10 +35,11 @@ fn measure(ctx: &egui::Context, text: &str, style: Style, size: f32, base_font: 
     if text.is_empty() {
         return 0.0;
     }
+    let font_idx = style.font.unwrap_or(base_font);
     ctx.fonts(|f| {
         f.layout_no_wrap(
             text.to_owned(),
-            FontId::new(size, theme::urw_family(base_font, style)),
+            FontId::new(size, theme::urw_family(font_idx, style)),
             Color32::WHITE,
         )
         .size()
@@ -271,9 +272,10 @@ pub fn draw(
             };
             let mut x = paper.left() + (MARGIN + line.indent + align_offset) * scale;
             for (text, style) in &line.runs {
+                let font_idx = style.font.unwrap_or(preview.base_font);
                 let font = FontId::new(
                     preview.size * scale,
-                    theme::urw_family(preview.base_font, *style),
+                    theme::urw_family(font_idx, *style),
                 );
                 let w = ctx.fonts(|f| {
                     f.layout_no_wrap(text.clone(), font.clone(), pal.paper_ink)
