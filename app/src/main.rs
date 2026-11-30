@@ -4,6 +4,7 @@ mod dict;
 mod model;
 mod pdf;
 mod preview;
+mod printing;
 mod theme;
 
 use eframe::egui;
@@ -18,6 +19,9 @@ fn main() -> eframe::Result<()> {
     let mut show_codes = false;
     let mut show_about = false;
     let mut show_page_setup = false;
+    let mut show_print = false;
+    let mut show_spell = false;
+    let mut show_table = false;
     while let Some(arg) = args.next() {
         if arg == "--screenshot" {
             screenshot = args.next().map(std::path::PathBuf::from);
@@ -37,6 +41,12 @@ fn main() -> eframe::Result<()> {
             show_about = true;
         } else if arg == "--show-page-setup" {
             show_page_setup = true;
+        } else if arg == "--show-print" {
+            show_print = true;
+        } else if arg == "--show-spell" {
+            show_spell = true;
+        } else if arg == "--show-table" {
+            show_table = true;
         } else if !arg.starts_with('-') && input_file.is_none() {
             input_file = Some(std::path::PathBuf::from(arg));
         }
@@ -118,6 +128,10 @@ fn main() -> eframe::Result<()> {
                 show_codes,
                 show_about,
                 show_page_setup,
+                show_print,
+                show_spell,
+                show_table,
+                input_file,
             )) as Box<dyn eframe::App>)
         }),
     )

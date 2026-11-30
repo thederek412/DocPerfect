@@ -3,7 +3,7 @@
 
 use crate::chrome;
 use crate::dict::{self, Dictionary, Miss};
-use crate::model::{Align, Doc, Pos, Style};
+use crate::model::{Align, Ch, Doc, Pos, Style, Table};
 use crate::preview::{self, Preview};
 use crate::theme::{self, Palette, PALETTES};
 use eframe::egui::{
@@ -25,6 +25,7 @@ pub enum Cmd {
     TextOut,
     Summary,
     PrintPreview,
+    Print,
     PrintPdf,
     PageSetup,
     Setup,
@@ -33,23 +34,32 @@ pub enum Cmd {
     Redo,
     SelectBlock,
     SelectAll,
+    SelectSentence,
+    SelectParagraph,
+    UpperCase,
+    LowerCase,
     Copy,
     Cut,
     Paste,
     EraseBlock,
     Reveal,
     Find,
+    FindBack,
     FindNext,
+    FindPrev,
     Replace,
     Center,
     FlushRight,
     AlignLeft,
+    JustifyFull,
     PageBreak,
     Spacing(u8),
     Date,
     Time,
     WordCount,
     Spell,
+    SpellAll,
+    ToggleMarks,
     Thesaurus,
     SwitchDoc,
     Bold,
@@ -65,8 +75,11 @@ pub enum Cmd {
     Smaller,
     Top,
     Bottom,
+    GoToPage,
     WordLeft,
     WordRight,
+    TableCreate,
+    TableEdit,
 }
 
 struct MenuItem {
@@ -106,6 +119,7 @@ fn menus() -> Vec<MenuDef> {
                 item("Text Out...", "", Cmd::TextOut),
                 Row::Sep,
                 item("Document Summary...", "", Cmd::Summary),
+                item("Print...", "Ctrl+P", Cmd::Print),
                 item("Print Preview...", "Shift+F7", Cmd::PrintPreview),
                 item("Export to PDF...", "", Cmd::PrintPdf),
                 item("Page Setup...", "", Cmd::PageSetup),
@@ -122,25 +136,39 @@ fn menus() -> Vec<MenuDef> {
                 Row::Sep,
                 item("Select Block", "Alt+F4", Cmd::SelectBlock),
                 item("Select All", "Ctrl+A", Cmd::SelectAll),
+                item("Select Sentence", "", Cmd::SelectSentence),
+                item("Select Paragraph", "", Cmd::SelectParagraph),
+                Row::Sep,
+                item("Convert Case to Upper", "", Cmd::UpperCase),
+                item("Convert Case to Lower", "", Cmd::LowerCase),
                 Row::Sep,
                 item("Copy", "Ctrl+C", Cmd::Copy),
                 item("Cut", "Ctrl+X", Cmd::Cut),
                 item("Paste", "Ctrl+V", Cmd::Paste),
                 item("Erase Block", "Del", Cmd::EraseBlock),
                 Row::Sep,
-                item("Find...", "F2", Cmd::Find),
-                item("Find Next", "F2", Cmd::FindNext),
-                item("Replace...", "Alt+F2", Cmd::Replace),
-                Row::Sep,
                 item("Reveal Codes", "Alt+F3", Cmd::Reveal),
+            ],
+        },
+        MenuDef {
+            title: "Search",
+            rows: vec![
+                item("Forward Search...", "F2", Cmd::Find),
+                item("Backward Search...", "Shift+F2", Cmd::FindBack),
+                item("Next", "F2", Cmd::FindNext),
+                item("Previous", "Shift+F2", Cmd::FindPrev),
+                Row::Sep,
+                item("Replace...", "Alt+F2", Cmd::Replace),
                 Row::Sep,
                 item("Go to Beginning", "Ctrl+Home", Cmd::Top),
                 item("Go to End", "Ctrl+End", Cmd::Bottom),
+                item("Go to Page...", "", Cmd::GoToPage),
             ],
         },
         MenuDef {
             title: "Layout",
             rows: vec![
+                item("Justify Full", "", Cmd::JustifyFull),
                 item("Center", "Shift+F6", Cmd::Center),
                 item("Flush Right", "Alt+F6", Cmd::FlushRight),
                 item("Align Left", "", Cmd::AlignLeft),
@@ -153,6 +181,9 @@ fn menus() -> Vec<MenuDef> {
                 Row::Sep,
                 item("Larger Text", "", Cmd::Larger),
                 item("Smaller Text", "", Cmd::Smaller),
+                Row::Sep,
+                item("Create Table...", "Alt+F7", Cmd::TableCreate),
+                item("Table Edit...", "Ctrl+F7", Cmd::TableEdit),
             ],
         },
         MenuDef {
@@ -170,6 +201,8 @@ fn menus() -> Vec<MenuDef> {
             title: "Tools",
             rows: vec![
                 item("Spell Check...", "Ctrl+F2", Cmd::Spell),
+                item("Spell Check Whole Document", "", Cmd::SpellAll),
+                item("Mark Misspellings As You Type", "", Cmd::ToggleMarks),
                 item("Thesaurus...", "Alt+F1", Cmd::Thesaurus),
                 Row::Sep,
                 item("Switch Document", "Shift+F3", Cmd::SwitchDoc),
@@ -195,6 +228,7 @@ fn menus() -> Vec<MenuDef> {
         MenuDef {
             title: "Graphics",
             rows: vec![
+                item("Print...", "Ctrl+P", Cmd::Print),
                 item("Print Preview...", "Shift+F7", Cmd::PrintPreview),
                 item("Export to PDF...", "", Cmd::PrintPdf),
                 Row::Sep,
@@ -238,6 +272,7 @@ enum PromptKind {
     TextOut,
     PrintPdf,
     DocFolder,
+    GoToPage,
 }
 
 #[derive(Clone)]
@@ -267,15 +302,35 @@ struct SpellState {
     total: usize,
 }
 
+/// One word's correction list, opened from the word under the cursor or by
+/// right-clicking a marked word. The popup can be driven entirely from the
+/// keyboard: number keys replace, Enter changes, I ignores, A adds.
+struct FixState {
+    miss: Miss,
+    sugg: Vec<String>,
+    sel: usize,
+}
+
 struct ThState {
     query: String,
     results: Vec<String>,
     sel: usize,
     edited: bool,
     word_para: usize,
+    word_row: usize,
+    word_col: usize,
     word_start: usize,
     word_end: usize,
     original: String,
+}
+
+#[derive(Clone, Copy)]
+struct TableCreateState {
+    cols: usize,
+    rows: usize,
+    borders: bool,
+    header_rule: bool,
+    sel: usize,
 }
 
 struct ReplaceState {
@@ -288,9 +343,72 @@ struct ReplaceState {
 struct FontState {
     sel: usize,
     scroll: usize,
+    query: String,
+    size: u8,
+    orig_size: u8,
 }
 
-const FONT_ROWS: usize = 14;
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum PrintFocus {
+    List,
+    Copies,
+    Pages,
+}
+
+struct PrintState {
+    printers: Vec<crate::printing::Printer>,
+    /// Index into `printers`; one past the end means Save as PDF file.
+    sel: usize,
+    scroll: usize,
+    copies: String,
+    pages: String,
+    focus: PrintFocus,
+    message: String,
+    message_error: bool,
+    total_pages: usize,
+    /// Return here when the dialog was opened from Print Preview.
+    origin_preview: Option<usize>,
+    loading: bool,
+}
+
+/// How many rows one PageUp/PageDown moves. The chooser recalculates the
+/// number of rows that actually fit when it draws.
+const FONT_VISIBLE: usize = 9;
+
+/// The point sizes offered beside the face preview.
+const FONT_SIZES: [u8; 9] = [9, 10, 11, 12, 14, 16, 18, 24, 36];
+
+/// Faces whose names or attributes contain every word typed in the search
+/// box. Matching "bold narrow" finds the Helvetica Narrow bold faces.
+fn filtered_fonts(query: &str) -> Vec<usize> {
+    let words: Vec<String> = query
+        .split_whitespace()
+        .map(|w| w.to_ascii_lowercase())
+        .collect();
+    (0..theme::URW_FACES.len())
+        .filter(|&i| {
+            if words.is_empty() {
+                return true;
+            }
+            let face = &theme::URW_FACES[i];
+            let hay = format!(
+                "{} {} {} {} {}",
+                face.wp_name,
+                face.ps_name,
+                face.family,
+                if face.mono { "fixed pitch monospace" } else { "proportional" },
+                match (face.bold, face.italic) {
+                    (true, true) => "bold italic",
+                    (true, false) => "bold",
+                    (false, true) => "italic",
+                    (false, false) => "roman regular book",
+                }
+            )
+            .to_ascii_lowercase();
+            words.iter().all(|w| hay.contains(w))
+        })
+        .collect()
+}
 
 enum Overlay {
     None,
@@ -298,7 +416,9 @@ enum Overlay {
     Files(FileState),
     Help(usize),
     Preview(usize),
+    Print(PrintState),
     Spell(SpellState),
+    SpellFix(FixState),
     Thesaurus(ThState),
     PageSetup(usize),
     Setup(usize),
@@ -306,6 +426,8 @@ enum Overlay {
     About,
     Replace(ReplaceState),
     Fonts(FontState),
+    TableCreate(TableCreateState),
+    TableEdit(usize),
     ConfirmExit(usize),
 }
 
@@ -317,7 +439,9 @@ enum UiMode {
     Files,
     Help,
     Preview,
+    Print,
     Spell,
+    SpellFix,
     Thesaurus,
     PageSetup,
     Setup,
@@ -325,6 +449,8 @@ enum UiMode {
     About,
     Replace,
     Fonts,
+    TableCreate,
+    TableEdit,
     ConfirmExit,
 }
 
@@ -332,64 +458,136 @@ enum UiMode {
 // Layout helpers
 // ---------------------------------------------------------------------------
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum VLineKind {
+    Text { start: usize, end: usize },
+    TableTop,
+    TableRow { row: usize, sub: usize },
+    TableSep { row: usize, header: bool },
+    TableBottom,
+}
+
 #[derive(Clone, Copy)]
 struct VLine {
     para: usize,
-    start: usize,
-    end: usize,
+    kind: VLineKind,
+}
+
+fn table_col_chars(table: &Table, content_cols: usize) -> Vec<usize> {
+    let n = table.cols.max(1);
+    let borders = n + 1;
+    let avail = content_cols.saturating_sub(borders).max(n);
+    let w_sum: f32 = table
+        .col_widths
+        .iter()
+        .map(|&w| w as f32)
+        .sum::<f32>()
+        .max(1.0);
+    let mut out: Vec<usize> = (0..n)
+        .map(|c| {
+            let wt = table.col_widths.get(c).copied().unwrap_or(100) as f32;
+            ((avail as f32 * (wt / w_sum)).floor() as usize).max(1)
+        })
+        .collect();
+    let total: usize = out.iter().sum();
+    if total < avail {
+        let mut rem = avail - total;
+        let mut idx = 0;
+        while rem > 0 {
+            out[idx % n] += 1;
+            idx += 1;
+            rem -= 1;
+        }
+    } else if total > avail {
+        let mut over = total - avail;
+        while over > 0 {
+            if let Some((idx, _)) = out
+                .iter()
+                .enumerate()
+                .filter(|(_, &w)| w > 1)
+                .max_by_key(|(_, &w)| w)
+            {
+                out[idx] -= 1;
+                over -= 1;
+            } else {
+                break;
+            }
+        }
+    }
+    out
+}
+
+fn cell_pad(col_w: usize) -> usize {
+    if col_w >= 6 { 1 } else { 0 }
+}
+
+/// Returns `(start_col, cell_w, inner_w)` for each column inside the table grid.
+fn table_col_offsets(col_chars: &[usize]) -> Vec<(usize, usize, usize)> {
+    let mut out = Vec::with_capacity(col_chars.len());
+    let mut col_x = 1usize; // skip left outer border
+    for &w in col_chars {
+        let pad = cell_pad(w);
+        let inner = w.saturating_sub(pad * 2).max(1);
+        out.push((col_x, w, inner));
+        col_x += w + 1; // +1 for the divider border
+    }
+    out
 }
 
 fn layout_doc(doc: &Doc, cols: usize) -> Vec<VLine> {
     let mut out = Vec::new();
-    let cols = cols.max(12);
     for (pi, p) in doc.paras.iter().enumerate() {
-        let indent = p.indent as usize;
-        let avail = cols.saturating_sub(indent + 1).max(12);
-        if p.chars.is_empty() {
+        if let Some(table) = &p.table {
+            let col_chars = table_col_chars(table, cols);
+            let offsets = table_col_offsets(&col_chars);
             out.push(VLine {
                 para: pi,
-                start: 0,
-                end: 0,
+                kind: VLineKind::TableTop,
             });
-            continue;
-        }
-        let len = p.chars.len();
-        let mut start = 0;
-        while start < len {
-            let mut end = (start + avail).min(len);
-            if end < len {
-                let mut space = None;
-                for k in (start..end).rev() {
-                    if p.chars[k].c == ' ' {
-                        space = Some(k);
-                        break;
-                    }
+            for (ri, row) in table.rows.iter().enumerate() {
+                let max_sub = row
+                    .iter()
+                    .enumerate()
+                    .map(|(ci, cell)| {
+                        let inner_w = offsets.get(ci).map(|o| o.2).unwrap_or(4);
+                        crate::model::wrap_cell_ranges(&cell.chars, inner_w).len()
+                    })
+                    .max()
+                    .unwrap_or(1)
+                    .max(1);
+                for sub in 0..max_sub {
+                    out.push(VLine {
+                        para: pi,
+                        kind: VLineKind::TableRow { row: ri, sub },
+                    });
                 }
-                if let Some(k) = space {
-                    if k > start {
-                        end = k;
-                    }
-                }
-                if end <= start {
-                    end = (start + 1).min(len);
+                if ri + 1 < table.rows.len() {
+                    out.push(VLine {
+                        para: pi,
+                        kind: VLineKind::TableSep {
+                            row: ri,
+                            header: table.header_rule && ri == 0,
+                        },
+                    });
                 }
             }
             out.push(VLine {
                 para: pi,
-                start,
-                end,
+                kind: VLineKind::TableBottom,
             });
-            if end >= len {
-                break;
+        } else {
+            for (start, end) in crate::model::wrap_ranges(&p.chars, p.indent, cols) {
+                out.push(VLine {
+                    para: pi,
+                    kind: VLineKind::Text { start, end },
+                });
             }
-            start = if p.chars[end].c == ' ' { end + 1 } else { end };
         }
     }
     if out.is_empty() {
         out.push(VLine {
             para: 0,
-            start: 0,
-            end: 0,
+            kind: VLineKind::Text { start: 0, end: 0 },
         });
     }
     out
@@ -417,23 +615,73 @@ fn paint_cells(
     }
 }
 
-fn line_for_pos(lines: &[VLine], pos: Pos) -> usize {
+fn subline_for_cell_offset(ranges: &[(usize, usize)], c: usize) -> usize {
+    let mut fallback = 0usize;
+    for (sub, &(start, end)) in ranges.iter().enumerate() {
+        fallback = sub;
+        if c >= start && c < end {
+            return sub;
+        }
+        if c == end {
+            if let Some(&(next_s, _)) = ranges.get(sub + 1) {
+                if next_s == c {
+                    continue;
+                }
+            }
+            return sub;
+        }
+    }
+    fallback
+}
+
+fn line_for_pos(doc: &Doc, lines: &[VLine], cols: usize, pos: Pos) -> usize {
+    if let Some(table) = doc.paras.get(pos.p).and_then(|p| p.table.as_ref()) {
+        let col_chars = table_col_chars(table, cols);
+        let offsets = table_col_offsets(&col_chars);
+        let r = pos.row.min(table.rows.len().saturating_sub(1));
+        let col = pos.col.min(table.cols.saturating_sub(1));
+        let inner_w = offsets.get(col).map(|o| o.2).unwrap_or(4);
+        let ranges = crate::model::wrap_cell_ranges(&table.rows[r][col].chars, inner_w);
+        let target_sub = subline_for_cell_offset(&ranges, pos.c);
+        let mut fallback = 0usize;
+        for (i, l) in lines.iter().enumerate() {
+            if l.para != pos.p {
+                continue;
+            }
+            if let VLineKind::TableRow { row, sub } = l.kind {
+                if row == r {
+                    fallback = i;
+                    if sub == target_sub {
+                        return i;
+                    }
+                }
+            }
+        }
+        return fallback;
+    }
+
     let mut fallback = 0;
     for (i, l) in lines.iter().enumerate() {
         if l.para != pos.p {
             continue;
         }
         fallback = i;
-        if pos.c >= l.start && pos.c < l.end {
-            return i;
-        }
-        if pos.c == l.end {
-            if let Some(next) = lines.get(i + 1) {
-                if next.para == pos.p && next.start == pos.c {
-                    continue;
-                }
+        if let VLineKind::Text { start, end } = l.kind {
+            if pos.c >= start && pos.c < end {
+                return i;
             }
-            return i;
+            if pos.c == end {
+                if let Some(next) = lines.get(i + 1) {
+                    if next.para == pos.p {
+                        if let VLineKind::Text { start: ns, .. } = next.kind {
+                            if ns == pos.c {
+                                continue;
+                            }
+                        }
+                    }
+                }
+                return i;
+            }
         }
     }
     fallback
@@ -541,20 +789,37 @@ fn make_palette(idx: usize) -> Palette {
     PALETTES[idx.min(PALETTES.len() - 1)]
 }
 
+/// Read the remembered colour scheme. New settings store the palette name;
+/// older ones stored an index in the previous order (Terminal first, Blue
+/// second). Both the old default and the old Blue choice now mean the
+/// WordPerfect blue screen the person asked for.
+fn theme_from_setting(value: &str) -> Option<usize> {
+    let value = value.trim();
+    if let Ok(old) = value.parse::<usize>() {
+        return Some(match old {
+            0 | 1 => theme::DEFAULT_THEME,
+            n => n.min(PALETTES.len() - 1),
+        });
+    }
+    PALETTES
+        .iter()
+        .position(|palette| palette.name.eq_ignore_ascii_case(value))
+}
+
 fn current_word(doc: &Doc, pos: Pos) -> (usize, usize, String) {
-    let p = &doc.paras[pos.p];
-    let mut start = pos.c.min(p.chars.len());
-    if start > 0 && (start == p.chars.len() || !p.chars[start].c.is_alphabetic()) {
+    let chars = doc.chars_at(pos);
+    let mut start = pos.c.min(chars.len());
+    if start > 0 && (start == chars.len() || !crate::dict::is_word_char(chars[start].c)) {
         start -= 1;
     }
-    while start > 0 && p.chars[start - 1].c.is_alphabetic() {
+    while start > 0 && crate::dict::is_word_char(chars[start - 1].c) {
         start -= 1;
     }
     let mut end = start;
-    while end < p.chars.len() && p.chars[end].c.is_alphabetic() {
+    while end < chars.len() && crate::dict::is_word_char(chars[end].c) {
         end += 1;
     }
-    let word: String = p.chars[start..end].iter().map(|c| c.c).collect();
+    let word: String = chars[start..end].iter().map(|c| c.c).collect();
     (start, end, word)
 }
 
@@ -581,6 +846,8 @@ struct Geo {
     bar_h: f32,
     text: Rect,
     text_left: f32,
+    /// Left edge of the writing block (which may be centred on a large page).
+    text_x: f32,
     content_cols: usize,
     rows: usize,
     status_y: f32,
@@ -594,6 +861,8 @@ enum Act {
     MenuSel(usize),
     Pointer(Pos, bool),
     DragStart(Pos),
+    /// Right-clicking a marked word opens its correction list.
+    FixAt(Pos),
     Scroll(i32),
     FileSelect(usize),
     FileActivate,
@@ -602,6 +871,13 @@ enum Act {
     OverlayClose,
     HelpPage(i32),
     PreviewPage(i32),
+    PrintSelect(usize),
+    PrintFocus(PrintFocus),
+    PrintCopies(i32),
+    PrintNow,
+    PrintClose,
+    PrintFromPreview(usize),
+    PreviewZoom(u8),
     PageSetupAdjust(usize, i32),
     SetupAdjust(i32),
     SetupFolder,
@@ -609,6 +885,7 @@ enum Act {
     SpellChange,
     SpellIgnore,
     SpellAdd,
+    FixPick(usize),
     ThSelect(usize),
     ThApply,
     ReplaceOne,
@@ -616,6 +893,11 @@ enum Act {
     FontSelect(usize),
     FontApply,
     FontScroll(i32),
+    FontSize(u8),
+    FontClear,
+    TableCreateAdjust(usize, i32),
+    TableCreateConfirm,
+    TableEditAct(usize, i32),
     ConfirmSave,
     ConfirmDiscard,
 }
@@ -640,6 +922,12 @@ pub struct App {
     default_font: usize,
     show_legend: bool,
     show_codes: bool,
+    /// Dashed underline under unknown words while typing.
+    mark_spelling: bool,
+    /// Words the person ignored for this session, in lower case.
+    ignored: std::collections::HashSet<String>,
+    /// Open the correction list at the cursor once the layout is known.
+    pending_fix: bool,
     status: String,
     status_until: f64,
     time: f64,
@@ -649,11 +937,22 @@ pub struct App {
     dict: Dictionary,
     preview: Option<Preview>,
     pending_preview: bool,
+    /// Print preview view: 0 = full page, 1 = actual size, 2 = fit width.
+    preview_zoom: u8,
+    preview_scroll: f32,
+    preview_scroll_max: f32,
+    /// The PDF prompt was opened from the preview, so export exactly the
+    /// page layout the person is looking at.
+    pdf_from_preview: bool,
+    pending_print: bool,
+    print_probe: Option<std::sync::mpsc::Receiver<Vec<crate::printing::Printer>>>,
+    last_printer: String,
     last_search: String,
     esc_at: Option<f64>,
     f3_at: f64,
     f3_count: u32,
     lines: Vec<VLine>,
+    content_cols: usize,
     rows: usize,
     goal_col: Option<usize>,
     sel_anchor: Option<Pos>,
@@ -676,27 +975,38 @@ impl App {
         show_codes: bool,
         show_about: bool,
         show_page_setup: bool,
+        show_print: bool,
+        show_spell: bool,
+        show_table: bool,
+        open_file: Option<PathBuf>,
     ) -> Self {
         theme::install_fonts(&cc.egui_ctx);
         cc.egui_ctx.set_visuals(egui::Visuals::dark());
 
         let cfg_dir = config_dir();
         let _ = std::fs::create_dir_all(&cfg_dir);
-        let mut theme_idx = 0usize;
+        let mut theme_idx = theme::DEFAULT_THEME;
         let mut font_size = 24.0f32;
         let default_font = theme::DEFAULT_FONT;
         let mut show_legend = false;
+        let mut mark_spelling = true;
         let mut doc_dir = None;
+        let mut last_printer = String::new();
 
         if screenshot.is_none() {
             if let Ok(text) = std::fs::read_to_string(cfg_dir.join("settings.txt")) {
                 for line in text.lines() {
                     if let Some((k, v)) = line.split_once('=') {
                         match k.trim() {
-                            "theme" => theme_idx = v.trim().parse().unwrap_or(0),
+                            "theme" => {
+                                theme_idx =
+                                    theme_from_setting(v).unwrap_or(theme::DEFAULT_THEME)
+                            }
                             "font" => font_size = v.trim().parse().unwrap_or(24.0),
                             "legend" => show_legend = v.trim() != "0",
+                            "spellmarks" => mark_spelling = v.trim() != "0",
                             "docdir" => doc_dir = Some(PathBuf::from(v.trim())),
+                            "printer" => last_printer = v.trim().to_string(),
                             _ => {}
                         }
                     }
@@ -706,7 +1016,7 @@ impl App {
         theme_idx = theme_idx.min(PALETTES.len() - 1);
         font_size = font_size.clamp(12.0, 32.0);
 
-        let doc_dir = doc_dir.unwrap_or_else(|| {
+        let mut doc_dir = doc_dir.unwrap_or_else(|| {
             let docs = home_dir().join("Documents");
             if docs.is_dir() {
                 docs
@@ -735,6 +1045,21 @@ impl App {
             docs.push(d);
         }
 
+        if let Some(path) = &open_file {
+            match Doc::open(path) {
+                Ok(mut d) => {
+                    d.scroll = 0;
+                    doc_dir = path
+                        .parent()
+                        .map(|p| p.to_path_buf())
+                        .unwrap_or_else(|| doc_dir.clone());
+                    docs = vec![d];
+                    recovered = false;
+                }
+                Err(_) => {}
+            }
+        }
+
         let mut app = Self {
             docs,
             active: 0,
@@ -749,6 +1074,9 @@ impl App {
             default_font,
             show_legend,
             show_codes: false,
+            mark_spelling,
+            ignored: std::collections::HashSet::new(),
+            pending_fix: false,
             status: String::new(),
             status_until: 0.0,
             time: 0.0,
@@ -758,11 +1086,19 @@ impl App {
             dict,
             preview: None,
             pending_preview: false,
+            preview_zoom: 1,
+            preview_scroll: 0.0,
+            preview_scroll_max: 0.0,
+            pdf_from_preview: false,
+            pending_print: false,
+            print_probe: None,
+            last_printer,
             last_search: String::new(),
             esc_at: None,
             f3_at: -10.0,
             f3_count: 0,
             lines: Vec::new(),
+            content_cols: 78,
             rows: 20,
             goal_col: None,
             sel_anchor: None,
@@ -780,20 +1116,78 @@ impl App {
             app.font_size = 24.0;
             app.default_font = theme::DEFAULT_FONT;
             app.show_legend = false;
-            app.docs = vec![Doc::new("DOC1.WPD")];
-            app.docs[0].base_font = theme::DEFAULT_FONT;
-            app.docs[0].cursor = Pos::default();
-            app.docs[0].scroll = 0;
+            if open_file.is_none() {
+                app.docs = vec![Doc::new("DOC1.WPD")];
+                app.docs[0].base_font = theme::DEFAULT_FONT;
+                app.docs[0].cursor = Pos::default();
+                app.docs[0].scroll = 0;
+            }
+        }
+        if show_table {
+            let mut d = Doc::from_plain(
+                "TABLE.WPD",
+                "Quarterly Department Summary\n\nAll figures reflect standard departmental allocations.",
+            );
+            d.base_font = theme::DEFAULT_FONT;
+            d.cursor = Pos::new(1, 0);
+            d.insert_table(3, 4, true, true);
+            let bold = Style {
+                bold: true,
+                ..Style::default()
+            };
+            d.insert_text("Item", bold);
+            d.table_next_cell_or_add_row();
+            d.set_align(Align::Right);
+            d.insert_text("Units", bold);
+            d.table_next_cell_or_add_row();
+            d.set_align(Align::Right);
+            d.insert_text("Total", bold);
+            d.table_next_cell_or_add_row();
+            d.insert_text("Terminals", Style::default());
+            d.table_next_cell_or_add_row();
+            d.set_align(Align::Right);
+            d.insert_text("12", Style::default());
+            d.table_next_cell_or_add_row();
+            d.set_align(Align::Right);
+            d.insert_text("$4,800", Style::default());
+            d.table_next_cell_or_add_row();
+            d.insert_text("Printers", Style::default());
+            d.table_next_cell_or_add_row();
+            d.set_align(Align::Right);
+            d.insert_text("4", Style::default());
+            d.table_next_cell_or_add_row();
+            d.set_align(Align::Right);
+            d.insert_text("$1,920", Style::default());
+            d.table_next_cell_or_add_row();
+            d.insert_text("Paper Boxes", Style::default());
+            d.table_next_cell_or_add_row();
+            d.set_align(Align::Right);
+            d.insert_text("30", Style::default());
+            d.table_next_cell_or_add_row();
+            d.set_align(Align::Right);
+            d.insert_text("$750", Style::default());
+            d.cursor = Pos::cell(1, 1, 1, 0);
+            d.dirty = false;
+            app.docs = vec![d];
+            app.active = 0;
         }
         if show_fonts {
+            // A useful inspection view: start with the list at its top and
+            // preview the classic sans face. Normal startup keeps the
+            // document's own font.
+            if let Some(helv) = theme::urw_index("Helvetica-Bold") {
+                app.docs[0].base_font = helv;
+            }
             app.open_fonts();
         }
         if show_preview {
-            let mut d = Doc::welcome();
-            d.base_font =
-                theme::urw_index("Palatino-Roman").unwrap_or(theme::DEFAULT_FONT);
-            app.docs = vec![d];
-            app.active = 0;
+            if !show_table && open_file.is_none() {
+                let mut d = Doc::welcome();
+                d.base_font =
+                    theme::urw_index("Palatino-Roman").unwrap_or(theme::DEFAULT_FONT);
+                app.docs = vec![d];
+                app.active = 0;
+            }
             app.docs[0].scroll = 0;
             app.pending_preview = true;
         }
@@ -802,7 +1196,7 @@ impl App {
             if app.docs[0].char_count() == 0 {
                 let mut d = Doc::welcome();
                 if let Some(helv) = theme::urw_index("Helvetica") {
-                    d.block = Some((Pos { p: 0, c: 0 }, Pos { p: 0, c: 23 }));
+                    d.block = Some((Pos::new(0, 0), Pos::new(0, 23)));
                     d.set_font_on_block(Some(helv));
                     d.block = None;
                 }
@@ -814,6 +1208,29 @@ impl App {
         }
         if show_page_setup {
             app.overlay = Overlay::PageSetup(0);
+        }
+        if show_print {
+            app.pending_print = true;
+        }
+        if show_spell {
+            let mut d = Doc::from_plain(
+                "SPELLING.WPD",
+                "Good spelling matters in every letter.\n\n\
+                 This sentance shows how DocPerfect marks a word it does not know. \
+                 Put the cursor in the marked word and press Ctrl+F2, then press the \
+                 number beside the right spelling.\n\n\
+                 No mouse is needed: the number keys, Enter, I and A do the work.",
+            );
+            d.base_font = theme::DEFAULT_FONT;
+            d.dirty = false;
+            app.docs = vec![d];
+            app.active = 0;
+            app.docs[0].scroll = 0;
+            let misses = dict::find_misspellings(&app.docs[0], &app.dict);
+            if let Some(m) = misses.iter().find(|m| m.word == "sentance") {
+                app.docs[0].cursor = Pos::cell(m.p, m.row, m.col, m.start);
+                app.pending_fix = true;
+            }
         }
         // Start with a clean view of the top of the document.  In the
         // welcome note, put the cursor in the first ordinary paragraph.
@@ -856,7 +1273,9 @@ impl App {
             Overlay::Files(_) => UiMode::Files,
             Overlay::Help(_) => UiMode::Help,
             Overlay::Preview(_) => UiMode::Preview,
+            Overlay::Print(_) => UiMode::Print,
             Overlay::Spell(_) => UiMode::Spell,
+            Overlay::SpellFix(_) => UiMode::SpellFix,
             Overlay::Thesaurus(_) => UiMode::Thesaurus,
             Overlay::PageSetup(_) => UiMode::PageSetup,
             Overlay::Setup(_) => UiMode::Setup,
@@ -864,6 +1283,8 @@ impl App {
             Overlay::About => UiMode::About,
             Overlay::Replace(_) => UiMode::Replace,
             Overlay::Fonts(_) => UiMode::Fonts,
+            Overlay::TableCreate(_) => UiMode::TableCreate,
+            Overlay::TableEdit(_) => UiMode::TableEdit,
             Overlay::ConfirmExit(_) => UiMode::ConfirmExit,
         }
     }
@@ -901,11 +1322,18 @@ impl App {
         } else {
             0.0
         };
-        let grid_left = screen.left() + chrome::PAD;
+        let grid_base = screen.left() + chrome::PAD;
         let grid_top = screen.top() + chrome::PAD;
         let cols_by_width = (((screen.width() - chrome::PAD * 2.0) / m.char_w).floor() as usize)
             .max(20);
-        let content_cols = cols_by_width;
+        // Keep the terminal screen's line length within what the paper can hold.
+        // The printed page wraps separately, in the chosen face; this column
+        // count only shapes the character-mode writing view.
+        let content_cols = cols_by_width.min(self.doc().page_columns()).max(20);
+        // When a large base size leaves the text block much narrower than the
+        // window, centre it like a sheet instead of hugging the left edge.
+        let spare = (screen.width() - chrome::PAD * 2.0 - content_cols as f32 * m.char_w).max(0.0);
+        let grid_left = grid_base + if spare > 3.0 * m.char_w { spare * 0.5 } else { 0.0 };
         let avail_h = (screen.height() - chrome::PAD * 2.0 - legend_h).max(m.line_h * 3.0);
         let rows = ((avail_h / m.line_h).floor() as usize).max(3);
         let grid_h = rows as f32 * m.line_h;
@@ -918,7 +1346,8 @@ impl App {
             screen,
             bar_h,
             text,
-            text_left: grid_left,
+            text_left: grid_base,
+            text_x: grid_left,
             content_cols,
             rows: rows.saturating_sub(2),
             status_y: bottom - status_h,
@@ -927,15 +1356,56 @@ impl App {
         }
     }
 
+    /// The printed page containing a line on screen, estimated from the
+    /// character-mode rows. The preview lays the page out in the printed face,
+    /// so its boundaries can differ by a line; opening the preview uses the
+    /// exact page map from that layout.
+    fn printed_page_info(&self, up_to: usize) -> (usize, usize) {
+        if self.lines.is_empty() {
+            return (1, 0);
+        }
+        let doc = self.doc();
+        let cap = crate::preview::page_capacity(doc).max(1);
+        let up_to = up_to.min(self.lines.len() - 1);
+        let mut page = 1usize;
+        let mut first = 0usize;
+        let mut filled = 0usize;
+        for i in 0..=up_to {
+            let l = self.lines[i];
+            let at_para_start = match l.kind {
+                VLineKind::Text { start, .. } => start == 0,
+                VLineKind::TableTop => true,
+                _ => false,
+            };
+            let hard = i > 0 && doc.paras[l.para].page_break && at_para_start;
+            if i > 0 && (hard || filled >= cap) {
+                page += 1;
+                first = i;
+                filled = 0;
+            }
+            filled += 1;
+        }
+        (page, first)
+    }
+
+    fn printed_page_count(&self) -> usize {
+        if self.lines.is_empty() {
+            return 1;
+        }
+        self.printed_page_info(self.lines.len() - 1).0
+    }
+
     // ----- persistence -------------------------------------------------
 
     fn save_settings(&self) {
         let text = format!(
-            "theme={}\nfont={}\nlegend={}\ndocdir={}\n",
-            self.theme_idx,
+            "theme={}\nfont={}\nlegend={}\nspellmarks={}\ndocdir={}\nprinter={}\n",
+            self.pal().name,
             self.font_size,
             if self.show_legend { 1 } else { 0 },
-            self.doc_dir.display()
+            if self.mark_spelling { 1 } else { 0 },
+            self.doc_dir.display(),
+            self.last_printer
         );
         let _ = std::fs::write(self.cfg_dir.join("settings.txt"), text);
     }
@@ -986,6 +1456,7 @@ impl App {
                 let text = self.doc_dir.join("EXPORT.TXT").display().to_string();
                 self.prompt(PromptKind::TextOut, "Text Out to file:", &text);
             }
+            Cmd::Print => self.open_print(ctx, None),
             Cmd::PrintPdf => {
                 let stem = Path::new(&self.doc().name)
                     .file_stem()
@@ -1018,6 +1489,28 @@ impl App {
             Cmd::SelectAll => {
                 self.doc_mut().select_all();
                 self.sel_anchor = Some(Pos::default());
+            }
+            Cmd::SelectSentence => {
+                self.doc_mut().select_sentence();
+                if let Some((a, _)) = self.doc().selection() {
+                    self.sel_anchor = Some(a);
+                }
+                self.flash("Sentence blocked");
+            }
+            Cmd::SelectParagraph => {
+                self.doc_mut().select_paragraph();
+                if let Some((a, _)) = self.doc().selection() {
+                    self.sel_anchor = Some(a);
+                }
+                self.flash("Paragraph blocked");
+            }
+            Cmd::UpperCase => {
+                self.doc_mut().convert_case(true);
+                self.flash("Converted to upper case");
+            }
+            Cmd::LowerCase => {
+                self.doc_mut().convert_case(false);
+                self.flash("Converted to lower case");
             }
             Cmd::Copy => self.copy_block(ctx),
             Cmd::Cut => {
@@ -1055,6 +1548,10 @@ impl App {
                 let last = self.last_search.clone();
                 self.prompt(PromptKind::Find, "Find:", &last);
             }
+            Cmd::FindBack => {
+                let last = self.last_search.clone();
+                self.prompt(PromptKind::FindBack, "Find backward:", &last);
+            }
             Cmd::FindNext => {
                 if self.last_search.is_empty() {
                     self.prompt(PromptKind::Find, "Find:", "");
@@ -1063,10 +1560,22 @@ impl App {
                     self.find_from(&needle, false);
                 }
             }
+            Cmd::FindPrev => {
+                if self.last_search.is_empty() {
+                    self.prompt(PromptKind::FindBack, "Find backward:", "");
+                } else {
+                    let needle = self.last_search.clone();
+                    self.find_from(&needle, true);
+                }
+            }
             Cmd::Replace => self.open_replace(),
             Cmd::Center => self.set_align(Align::Center),
             Cmd::FlushRight => self.set_align(Align::Right),
             Cmd::AlignLeft => self.set_align(Align::Left),
+            Cmd::JustifyFull => {
+                self.set_align(Align::Full);
+                self.flash("Full justification - see Print Preview");
+            }
             Cmd::PageBreak => {
                 self.doc_mut().begin_action();
                 self.doc_mut().insert_page_break();
@@ -1098,7 +1607,17 @@ impl App {
                 let chars = self.doc().char_count();
                 self.flash(format!("{} words, {} characters", words, chars));
             }
-            Cmd::Spell => self.open_spell(),
+            Cmd::Spell => self.open_fix_at_cursor(),
+            Cmd::SpellAll => self.open_spell(),
+            Cmd::ToggleMarks => {
+                self.mark_spelling = !self.mark_spelling;
+                self.save_settings();
+                self.flash(if self.mark_spelling {
+                    "Misspelling marks are on"
+                } else {
+                    "Misspelling marks are off"
+                });
+            }
             Cmd::Thesaurus => self.open_thesaurus(),
             Cmd::SwitchDoc => {
                 if self.docs.len() > 1 {
@@ -1148,11 +1667,12 @@ impl App {
                 self.doc_mut().scroll = 0;
             }
             Cmd::Bottom => {
-                let end = Pos {
-                    p: self.doc().paras.len() - 1,
-                    c: self.doc().paras[self.doc().paras.len() - 1].chars.len(),
-                };
+                let end = self.doc().end_pos();
                 self.set_cursor(end, false);
+            }
+            Cmd::GoToPage => {
+                let pages = preview::build(ctx, self.doc(), &self.doc().name).pages.len().max(1);
+                self.prompt(PromptKind::GoToPage, &format!("Go to page (1-{}):", pages), "");
             }
             Cmd::WordLeft => {
                 let mut d = self.docs[self.active].clone_for_move();
@@ -1165,6 +1685,26 @@ impl App {
                 d.word_right(false);
                 let target = d.cursor;
                 self.set_cursor(target, false);
+            }
+            Cmd::TableCreate => {
+                if self.doc().is_in_table() {
+                    self.overlay = Overlay::TableEdit(0);
+                } else {
+                    self.overlay = Overlay::TableCreate(TableCreateState {
+                        cols: 3,
+                        rows: 3,
+                        borders: true,
+                        header_rule: true,
+                        sel: 0,
+                    });
+                }
+            }
+            Cmd::TableEdit => {
+                if self.doc().is_in_table() {
+                    self.overlay = Overlay::TableEdit(0);
+                } else {
+                    self.flash("Place the cursor inside a table first");
+                }
             }
         }
     }
@@ -1233,36 +1773,22 @@ impl App {
         if has_block {
             doc.begin_action();
             if let Some((a, b)) = doc.selection() {
-                let mut first = Style::default();
-                if let Some(c) = doc.paras[a.p].chars.get(a.c) {
-                    first = c.style;
-                }
+                let first = doc.chars_at(a).get(a.c).map(|c| c.style).unwrap_or_default();
                 let mut new_style = first;
                 match which {
                     0 => new_style.bold = !first.bold,
                     1 => new_style.underline = !first.underline,
                     _ => new_style.italic = !first.italic,
                 }
-                for p in a.p..=b.p.min(doc.paras.len().saturating_sub(1)) {
-                    let para = &mut doc.paras[p];
-                    let start = if p == a.p {
-                        a.c.min(para.chars.len())
-                    } else {
-                        0
-                    };
-                    let end = if p == b.p {
-                        b.c.min(para.chars.len())
-                    } else {
-                        para.chars.len()
-                    };
-                    for ch in &mut para.chars[start..end] {
+                doc.for_each_block_slice_mut(a, b, |slice| {
+                    for ch in slice {
                         match which {
                             0 => ch.style.bold = new_style.bold,
                             1 => ch.style.underline = new_style.underline,
                             _ => ch.style.italic = new_style.italic,
                         }
                     }
-                }
+                });
             }
         } else {
             match which {
@@ -1423,40 +1949,310 @@ impl App {
     }
 
     fn open_preview(&mut self, ctx: &egui::Context) {
-        let p = preview::build(ctx, self.doc(), 12.0, &self.doc().name);
+        let p = preview::build(ctx, self.doc(), &self.doc().name);
+        // Open on the printed page that holds the cursor, even where the
+        // page's own wrapping differs from the typing screen.
+        let page = p.page_for_pos(self.doc().cursor);
         self.preview = Some(p);
-        self.overlay = Overlay::Preview(0);
+        self.preview_zoom = 1;
+        self.preview_scroll = 0.0;
+        self.preview_scroll_max = 0.0;
+        self.overlay = Overlay::Preview(page);
+    }
+
+    fn printer_choice(&self, printers: &[crate::printing::Printer]) -> usize {
+        if !self.last_printer.is_empty() {
+            printers.iter().position(|p| p.name == self.last_printer)
+        } else {
+            None
+        }
+        .or_else(|| printers.iter().position(|p| p.is_default))
+        .unwrap_or(printers.len())
+    }
+
+    fn open_print(&mut self, ctx: &egui::Context, origin_preview: Option<usize>) {
+        let name = self.doc().name.clone();
+        let total_pages = if origin_preview.is_some() {
+            self.preview
+                .as_ref()
+                .map(|p| p.pages.len())
+                .unwrap_or(1)
+        } else {
+            preview::build(ctx, self.doc(), &name)
+                .pages
+                .len()
+                .max(1)
+        };
+
+        // A screenshot is taken after only a moment, so give it the finished
+        // list instead of the moment-while-looking state.
+        if self.screenshot.is_some() {
+            let printers = crate::printing::list_printers();
+            let sel = self.printer_choice(&printers);
+            let message = if printers.is_empty() {
+                "No printer was found. Save as PDF file still works.".to_string()
+            } else {
+                String::new()
+            };
+            self.overlay = Overlay::Print(PrintState {
+                printers,
+                sel,
+                scroll: 0,
+                copies: "1".to_string(),
+                pages: String::new(),
+                focus: PrintFocus::List,
+                message,
+                message_error: false,
+                total_pages,
+                origin_preview,
+                loading: false,
+            });
+            return;
+        }
+
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = tx.send(crate::printing::list_printers());
+        });
+        self.print_probe = Some(rx);
+        self.overlay = Overlay::Print(PrintState {
+            printers: Vec::new(),
+            sel: 0,
+            scroll: 0,
+            copies: "1".to_string(),
+            pages: String::new(),
+            focus: PrintFocus::List,
+            message: "Looking for printers...".to_string(),
+            message_error: false,
+            total_pages,
+            origin_preview,
+            loading: true,
+        });
+    }
+
+    fn poll_print_probe(&mut self, ctx: &egui::Context) {
+        let Some(rx) = &self.print_probe else {
+            return;
+        };
+        match rx.try_recv() {
+            Ok(printers) => {
+                self.print_probe = None;
+                let sel = self.printer_choice(&printers);
+                if let Overlay::Print(st) = &mut self.overlay {
+                    st.loading = false;
+                    st.sel = sel;
+                    st.printers = printers;
+                    if st.printers.is_empty() {
+                        st.message =
+                            "No printer was found. Save as PDF file still works.".to_string();
+                        st.message_error = false;
+                    } else {
+                        st.message.clear();
+                    }
+                }
+            }
+            Err(std::sync::mpsc::TryRecvError::Empty) => {
+                ctx.request_repaint_after(Duration::from_millis(80));
+            }
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                self.print_probe = None;
+                if let Overlay::Print(st) = &mut self.overlay {
+                    st.loading = false;
+                    if st.printers.is_empty() {
+                        st.message =
+                            "No printer was found. Save as PDF file still works.".to_string();
+                    }
+                }
+            }
+        }
+    }
+
+    fn print_message(&mut self, message: impl Into<String>) {
+        if let Overlay::Print(st) = &mut self.overlay {
+            st.message = message.into();
+            st.message_error = true;
+        }
+    }
+
+    fn close_print(&mut self) {
+        self.print_probe = None;
+        let origin = if let Overlay::Print(st) = &self.overlay {
+            st.origin_preview
+        } else {
+            None
+        };
+        self.overlay = match origin {
+            Some(page) => Overlay::Preview(page),
+            None => Overlay::None,
+        };
+    }
+
+    fn print_now(&mut self, ctx: &egui::Context) {
+        let (printer, copies_text, pages_text, total, origin, loading) = match &self.overlay {
+            Overlay::Print(st) => (
+                st.printers.get(st.sel).map(|p| p.name.clone()),
+                st.copies.clone(),
+                st.pages.clone(),
+                st.total_pages,
+                st.origin_preview,
+                st.loading,
+            ),
+            _ => return,
+        };
+        if loading {
+            self.print_message("Still looking for printers. One moment...");
+            return;
+        }
+
+        // The last row is the always-available Save as PDF file choice.
+        let Some(printer) = printer else {
+            let from_preview = origin.is_some();
+            self.overlay = match origin {
+                Some(page) => Overlay::Preview(page),
+                None => Overlay::None,
+            };
+            self.pdf_from_preview = from_preview;
+            self.exec(Cmd::PrintPdf, ctx);
+            return;
+        };
+
+        let copies: u16 = match copies_text.trim().parse::<u16>() {
+            Ok(n) if (1..=99).contains(&n) => n,
+            _ => {
+                self.print_message("Copies must be a number from 1 to 99");
+                return;
+            }
+        };
+        let selection = match crate::printing::page_numbers(&pages_text, total) {
+            Ok(selection) => selection,
+            Err(message) => {
+                self.print_message(message);
+                return;
+            }
+        };
+
+        let p = if origin.is_some() {
+            self.preview.clone()
+        } else {
+            Some(preview::build(
+                ctx,
+                self.doc(),
+                &self.doc().name,
+            ))
+        };
+        let Some(p) = p else {
+            self.print_message("The preview is no longer available. Open it again.");
+            return;
+        };
+        let indices: Option<Vec<usize>> = selection
+            .as_ref()
+            .map(|numbers| numbers.iter().map(|n| n - 1).collect());
+        let exported = if let Some(indices) = &indices {
+            crate::pdf::export_pdf_selection(&p, Some(indices))
+        } else {
+            crate::pdf::export_pdf(&p)
+        };
+        let bytes = match exported {
+            Ok(bytes) => bytes,
+            Err(e) => {
+                self.print_message(format!("Could not prepare the pages: {e}"));
+                return;
+            }
+        };
+
+        let job_path = self.cfg_dir.join("print-job.pdf");
+        if let Err(e) = std::fs::write(&job_path, &bytes) {
+            self.print_message(format!("Could not prepare the print job: {e}"));
+            return;
+        }
+
+        let title = Path::new(&self.doc().name)
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .unwrap_or("Document")
+            .to_string();
+        match crate::printing::print_pdf(&job_path, &printer, copies, &title) {
+            Ok(_) => {
+                let sheets = indices
+                    .as_ref()
+                    .map(|v| v.len())
+                    .unwrap_or_else(|| p.pages.len())
+                    .max(1);
+                let pages = format!("{sheets} page{}", if sheets == 1 { "" } else { "s" });
+                let copies = if copies > 1 {
+                    format!(", {copies} copies")
+                } else {
+                    String::new()
+                };
+                self.last_printer = printer.clone();
+                self.save_settings();
+                self.close_print();
+                self.flash(format!("Sent {pages}{copies} to {printer}"));
+            }
+            Err(e) => self.print_message(e),
+        }
     }
 
     fn open_fonts(&mut self) {
         let sel = self.doc().font_at_cursor().min(theme::URW_FACES.len() - 1);
-        let scroll = sel
-            .saturating_sub(FONT_ROWS / 2)
-            .min(theme::URW_FACES.len().saturating_sub(FONT_ROWS));
-        self.overlay = Overlay::Fonts(FontState { sel, scroll });
+        let size = self.doc().size_at_cursor();
+        self.overlay = Overlay::Fonts(FontState {
+            sel,
+            scroll: 0,
+            query: String::new(),
+            size,
+            orig_size: size,
+        });
     }
 
-    fn apply_font(&mut self) {
-        let index = match &self.overlay {
-            Overlay::Fonts(f) => f.sel.min(theme::URW_FACES.len() - 1),
+    fn apply_font(&mut self, close: bool) {
+        let (index, size, size_changed) = match &self.overlay {
+            Overlay::Fonts(f) => (
+                f.sel.min(theme::URW_FACES.len() - 1),
+                f.size,
+                f.size != f.orig_size,
+            ),
             _ => return,
         };
         let doc = self.doc_mut();
         doc.begin_action();
         if doc.has_block() {
             doc.set_font_on_block(Some(index));
-            doc.block = None;
+            if size_changed {
+                doc.set_size_on_block(Some(size));
+            }
+            // Keep the block alive while the chooser stays open, so a face
+            // click followed by a size click formats the same block.  Closing
+            // the chooser ends the block as Apply used to.
+            if close {
+                doc.block = None;
+            }
         } else if doc.cursor == Pos::default() {
             doc.base_font = index;
+            if size_changed {
+                doc.base_size = size;
+                doc.set_size_from_cursor(Some(size));
+            }
             doc.set_font_from_cursor(Some(index));
         } else {
             doc.set_font_from_cursor(Some(index));
+            if size_changed {
+                doc.set_size_from_cursor(Some(size));
+            }
         }
         self.typing.font = Some(index);
-        self.overlay = Overlay::None;
+        self.typing.size = Some(size);
+        if close {
+            self.overlay = Overlay::None;
+        } else if let Overlay::Fonts(f) = &mut self.overlay {
+            // A click applies the face at once but leaves the chooser open so
+            // a point size can follow.  The applied size becomes the new
+            // starting point for the next click.
+            f.orig_size = size;
+        }
         self.save_settings();
         let name = theme::URW_FACES[index].wp_name;
-        self.flash(format!("Font: {}", name));
+        self.flash(format!("Font: {}  {}pt", name, size));
         self.after_edit();
     }
 
@@ -1480,8 +2276,16 @@ impl App {
         self.overlay = Overlay::Files(st);
     }
 
+    /// Unknown words, minus the ones the person ignored for this session.
+    fn misspellings(&self) -> Vec<Miss> {
+        dict::find_misspellings(self.doc(), &self.dict)
+            .into_iter()
+            .filter(|m| !self.ignored.contains(&m.word.to_lowercase()))
+            .collect()
+    }
+
     fn open_spell(&mut self) {
-        let list = dict::find_misspellings(self.doc(), &self.dict);
+        let list = self.misspellings();
         let total = list.len();
         if list.is_empty() {
             self.flash("Spell check complete: no unknown words found");
@@ -1499,6 +2303,36 @@ impl App {
         });
     }
 
+    /// Ctrl+F2 fixes the marked word under the cursor; with the cursor
+    /// anywhere else it runs the whole-document check as before.
+    fn open_fix_at_cursor(&mut self) {
+        let pos = self.doc().cursor;
+        self.open_fix_at(pos);
+    }
+
+    fn open_fix_at(&mut self, pos: Pos) {
+        let (start, end, word) = current_word(self.doc(), pos);
+        let trimmed = word.trim_matches('\'');
+        let ignored = self.ignored.contains(&trimmed.to_lowercase());
+        if trimmed.is_empty() || ignored || !dict::flags(&self.dict, trimmed) {
+            self.open_spell();
+            return;
+        }
+        let sugg = self.dict.suggest(trimmed);
+        self.overlay = Overlay::SpellFix(FixState {
+            miss: Miss {
+                p: pos.p,
+                row: pos.row,
+                col: pos.col,
+                start,
+                end,
+                word: trimmed.to_string(),
+            },
+            sugg,
+            sel: 0,
+        });
+    }
+
     fn open_thesaurus(&mut self) {
         let pos = self.doc().cursor;
         let (start, end, word) = current_word(self.doc(), pos);
@@ -1513,6 +2347,8 @@ impl App {
             sel: 0,
             edited: false,
             word_para: pos.p,
+            word_row: pos.row,
+            word_col: pos.col,
             word_start: start,
             word_end: end,
             original: word,
@@ -1559,8 +2395,7 @@ impl App {
         }
         let from = self.doc().cursor;
         if let Some((a, b)) = find_in_doc(self.doc(), &find, from, false, true) {
-            let style = self.doc().paras[a.p]
-                .chars
+            let style = self.doc().chars_at(a)
                 .get(a.c)
                 .map(|c| c.style)
                 .unwrap_or_default();
@@ -1593,8 +2428,7 @@ impl App {
             let Some((a, b)) = find_in_doc(self.doc(), &find, search, false, false) else {
                 break;
             };
-            let style = self.doc().paras[a.p]
-                .chars
+            let style = self.doc().chars_at(a)
                 .get(a.c)
                 .map(|c| c.style)
                 .unwrap_or_default();
@@ -1617,7 +2451,7 @@ impl App {
     // ----- spell / thesaurus actions -----------------------------------
 
     fn spell_refresh(&mut self) {
-        let list = dict::find_misspellings(self.doc(), &self.dict);
+        let list = self.misspellings();
         let finished = {
             let Overlay::Spell(st) = &mut self.overlay else {
                 return;
@@ -1652,33 +2486,69 @@ impl App {
                 .unwrap_or_else(|| m.word.clone());
             (m, sug)
         };
-        let style = self.doc().paras[miss.p]
-            .chars
+        self.replace_miss(&miss, &replacement);
+        if let Overlay::Spell(st) = &mut self.overlay {
+            st.total += 1;
+        }
+        self.spell_refresh();
+    }
+
+    fn replace_miss(&mut self, miss: &Miss, replacement: &str) {
+        let start_pos = Pos::cell(miss.p, miss.row, miss.col, miss.start);
+        let style = self.doc().chars_at(start_pos)
             .get(miss.start)
             .map(|c| c.style)
             .unwrap_or_default();
         let d = self.doc_mut();
         d.begin_action();
         d.block = Some((
-            Pos {
-                p: miss.p,
-                c: miss.start,
-            },
-            Pos {
-                p: miss.p,
-                c: miss.end,
-            },
+            start_pos,
+            Pos::cell(miss.p, miss.row, miss.col, miss.end),
         ));
         d.delete_block();
-        d.cursor = Pos {
-            p: miss.p,
-            c: miss.start,
+        d.cursor = start_pos;
+        d.insert_text(replacement, style);
+    }
+
+    fn fix_change(&mut self, pick: Option<usize>) {
+        let (miss, replacement) = {
+            let Overlay::SpellFix(st) = &self.overlay else {
+                return;
+            };
+            let idx = pick.unwrap_or(st.sel);
+            let Some(sugg) = st.sugg.get(idx).cloned() else {
+                return;
+            };
+            (st.miss.clone(), sugg)
         };
-        d.insert_text(&replacement, style);
-        if let Overlay::Spell(st) = &mut self.overlay {
-            st.total += 1;
+        self.overlay = Overlay::None;
+        self.replace_miss(&miss, &replacement);
+        self.flash(format!("Changed \"{}\" to \"{}\"", miss.word, replacement));
+    }
+
+    fn fix_ignore(&mut self) {
+        let word = if let Overlay::SpellFix(st) = &self.overlay {
+            st.miss.word.to_lowercase()
+        } else {
+            return;
+        };
+        self.ignored.insert(word.clone());
+        self.overlay = Overlay::None;
+        self.flash(format!("Ignoring \"{}\" for this session", word));
+    }
+
+    fn fix_add(&mut self) {
+        let word = if let Overlay::SpellFix(st) = &self.overlay {
+            st.miss.word.clone()
+        } else {
+            return;
+        };
+        if word.is_empty() {
+            return;
         }
-        self.spell_refresh();
+        self.dict.add(&word);
+        self.overlay = Overlay::None;
+        self.flash(format!("\"{}\" added to your dictionary", word));
     }
 
     fn spell_ignore(&mut self) {
@@ -1706,37 +2576,28 @@ impl App {
     }
 
     fn thesaurus_apply(&mut self) {
-        let (replacement, word_para, word_start, word_end) = {
+        let (replacement, word_para, word_row, word_col, word_start, word_end) = {
             let Overlay::Thesaurus(t) = &self.overlay else {
                 return;
             };
             let Some(word) = t.results.get(t.sel).cloned() else {
                 return;
             };
-            (word, t.word_para, t.word_start, t.word_end)
+            (word, t.word_para, t.word_row, t.word_col, t.word_start, t.word_end)
         };
-        let style = self.doc().paras[word_para]
-            .chars
+        let start_pos = Pos::cell(word_para, word_row, word_col, word_start);
+        let style = self.doc().chars_at(start_pos)
             .get(word_start)
             .map(|c| c.style)
             .unwrap_or_default();
         let d = self.doc_mut();
         d.begin_action();
         d.block = Some((
-            Pos {
-                p: word_para,
-                c: word_start,
-            },
-            Pos {
-                p: word_para,
-                c: word_end,
-            },
+            start_pos,
+            Pos::cell(word_para, word_row, word_col, word_end),
         ));
         d.delete_block();
-        d.cursor = Pos {
-            p: word_para,
-            c: word_start,
-        };
+        d.cursor = start_pos;
         d.insert_text(&replacement, style);
         self.overlay = Overlay::None;
         self.flash(format!("Replaced with '{}'", replacement));
@@ -1769,13 +2630,17 @@ impl App {
             UiMode::Files => self.handle_files(&events, ctx),
             UiMode::Help => self.handle_help(&events),
             UiMode::Preview => self.handle_preview(&events, ctx),
+            UiMode::Print => self.handle_print(&events, ctx),
             UiMode::Spell => self.handle_spell(&events),
+            UiMode::SpellFix => self.handle_fix(&events),
             UiMode::Thesaurus => self.handle_thesaurus(&events),
             UiMode::PageSetup => self.handle_page_setup(&events),
             UiMode::Setup => self.handle_setup(&events, ctx),
             UiMode::Summary | UiMode::About => self.handle_simple(&events),
             UiMode::Replace => self.handle_replace(&events),
             UiMode::Fonts => self.handle_fonts(&events),
+            UiMode::TableCreate => self.handle_table_create(&events),
+            UiMode::TableEdit => self.handle_table_edit(&events),
             UiMode::ConfirmExit => self.handle_confirm(&events, ctx),
         }
     }
@@ -1970,7 +2835,9 @@ impl App {
                 return;
             }
             Key::F2 => {
-                if shift {
+                if ctrl {
+                    self.exec(Cmd::Spell, ctx);
+                } else if shift {
                     self.prompt(
                         PromptKind::FindBack,
                         "Find backward:",
@@ -2037,7 +2904,13 @@ impl App {
                 return;
             }
             Key::F7 => {
-                if shift {
+                if alt || ctrl {
+                    if self.doc().is_in_table() {
+                        self.exec(Cmd::TableEdit, ctx);
+                    } else {
+                        self.exec(Cmd::TableCreate, ctx);
+                    }
+                } else if shift {
                     self.exec(Cmd::PrintPreview, ctx);
                 } else {
                     self.exec(Cmd::Exit, ctx);
@@ -2106,11 +2979,7 @@ impl App {
                     return;
                 }
                 Key::P => {
-                    self.exec(Cmd::PrintPreview, ctx);
-                    return;
-                }
-                Key::F2 => {
-                    self.exec(Cmd::Spell, ctx);
+                    self.exec(Cmd::Print, ctx);
                     return;
                 }
                 Key::F8 => {
@@ -2208,6 +3077,31 @@ impl App {
                 return;
             }
             Key::Tab => {
+                if self.doc().is_in_table() {
+                    if shift {
+                        self.doc_mut().table_prev_cell();
+                        self.sel_anchor = None;
+                    } else {
+                        let at_last = {
+                            let d = self.doc();
+                            d.current_table()
+                                .map(|t| {
+                                    d.cursor.row + 1 >= t.rows.len()
+                                        && d.cursor.col + 1 >= t.cols
+                                })
+                                .unwrap_or(false)
+                        };
+                        if at_last {
+                            self.doc_mut().begin_action();
+                        }
+                        if self.doc_mut().table_next_cell_or_add_row() {
+                            self.flash("Row added");
+                        }
+                        self.sel_anchor = None;
+                    }
+                    self.after_edit();
+                    return;
+                }
                 let style = self.typing;
                 self.doc_mut().begin_typing();
                 self.doc_mut().insert_text("\t", style);
@@ -2273,22 +3167,52 @@ impl App {
                 return;
             }
             Key::Home => {
-                let line = line_for_pos(&self.lines, self.doc().cursor);
-                let l = self.lines[line];
-                let p = Pos {
-                    p: l.para,
-                    c: l.start,
+                let p = {
+                    let doc = self.doc();
+                    let cur = doc.cursor;
+                    if let Some(table) = doc.paras.get(cur.p).and_then(|p| p.table.as_ref()) {
+                        let col_chars = table_col_chars(table, self.content_cols);
+                        let offsets = table_col_offsets(&col_chars);
+                        let inner_w = offsets.get(cur.col).map(|o| o.2).unwrap_or(4);
+                        let ranges = crate::model::wrap_cell_ranges(doc.chars_at(cur), inner_w);
+                        let sub = subline_for_cell_offset(&ranges, cur.c);
+                        let start = ranges.get(sub).map(|r| r.0).unwrap_or(0);
+                        Pos::cell(cur.p, cur.row, cur.col, start)
+                    } else {
+                        let line = line_for_pos(doc, &self.lines, self.content_cols, cur);
+                        let l = self.lines[line];
+                        let start = match l.kind {
+                            VLineKind::Text { start, .. } => start,
+                            _ => 0,
+                        };
+                        Pos::new(l.para, start)
+                    }
                 };
                 let extend = shift;
                 self.set_cursor(p, extend);
                 return;
             }
             Key::End => {
-                let line = line_for_pos(&self.lines, self.doc().cursor);
-                let l = self.lines[line];
-                let p = Pos {
-                    p: l.para,
-                    c: l.end,
+                let p = {
+                    let doc = self.doc();
+                    let cur = doc.cursor;
+                    if let Some(table) = doc.paras.get(cur.p).and_then(|p| p.table.as_ref()) {
+                        let col_chars = table_col_chars(table, self.content_cols);
+                        let offsets = table_col_offsets(&col_chars);
+                        let inner_w = offsets.get(cur.col).map(|o| o.2).unwrap_or(4);
+                        let ranges = crate::model::wrap_cell_ranges(doc.chars_at(cur), inner_w);
+                        let sub = subline_for_cell_offset(&ranges, cur.c);
+                        let end = ranges.get(sub).map(|r| r.1).unwrap_or(0);
+                        Pos::cell(cur.p, cur.row, cur.col, end)
+                    } else {
+                        let line = line_for_pos(doc, &self.lines, self.content_cols, cur);
+                        let l = self.lines[line];
+                        let end = match l.kind {
+                            VLineKind::Text { end, .. } => end,
+                            _ => doc.paras[l.para].chars.len(),
+                        };
+                        Pos::new(l.para, end)
+                    }
                 };
                 let extend = shift;
                 self.set_cursor(p, extend);
@@ -2310,30 +3234,146 @@ impl App {
 
     fn vertical_move(&mut self, dir: i32, extend: bool) {
         let cur = self.doc().cursor;
-        let line = line_for_pos(&self.lines, cur);
-        let col = self
-            .goal_col
-            .unwrap_or_else(|| cur.c.saturating_sub(self.lines[line].start));
+        let line = line_for_pos(self.doc(), &self.lines, self.content_cols, cur);
+        if self.doc().is_in_table() {
+            let table = self.doc().current_table().unwrap();
+            let col_chars = table_col_chars(table, self.content_cols);
+            let offsets = table_col_offsets(&col_chars);
+            let (cell_x, _, inner_w) = offsets.get(cur.col).copied().unwrap_or((1, 4, 4));
+            let ranges = crate::model::wrap_cell_ranges(self.doc().chars_at(cur), inner_w);
+            let sub = subline_for_cell_offset(&ranges, cur.c);
+            let sub_start = ranges.get(sub).map(|r| r.0).unwrap_or(0);
+            let cell_col = self
+                .goal_col
+                .unwrap_or_else(|| cur.c.saturating_sub(sub_start));
+            let next_sub = sub as i32 + dir;
+            if next_sub >= 0 && (next_sub as usize) < ranges.len() {
+                let (ns, ne) = ranges[next_sub as usize];
+                let c = (ns + cell_col).min(ne).max(ns);
+                self.set_cursor(Pos::cell(cur.p, cur.row, cur.col, c), extend);
+                self.goal_col = Some(cell_col);
+                return;
+            }
+            let next_row = cur.row as i32 + dir;
+            if next_row >= 0 && (next_row as usize) < table.rows.len() {
+                let nr = next_row as usize;
+                let nranges = crate::model::wrap_cell_ranges(&table.rows[nr][cur.col].chars, inner_w);
+                let target_sub = if dir > 0 { 0 } else { nranges.len().saturating_sub(1) };
+                let (ns, ne) = nranges[target_sub];
+                let c = (ns + cell_col).min(ne).max(ns);
+                self.set_cursor(Pos::cell(cur.p, nr, cur.col, c), extend);
+                self.goal_col = Some(cell_col);
+                return;
+            }
+            // Exit the table into the adjacent paragraph or table.
+            let screen_col = cell_x + cell_pad(col_chars.get(cur.col).copied().unwrap_or(4)) + cell_col;
+            let mut idx = line as i32 + dir;
+            while idx >= 0 && (idx as usize) < self.lines.len() {
+                let l = self.lines[idx as usize];
+                if l.para != cur.p {
+                    if let Some(pos) = self.pos_in_line(l, screen_col, dir) {
+                        self.set_cursor(pos, extend);
+                        return;
+                    }
+                }
+                idx += dir;
+            }
+            return;
+        }
+
+        let col = self.goal_col.unwrap_or_else(|| {
+            if let VLineKind::Text { start, .. } = self.lines[line].kind {
+                cur.c.saturating_sub(start)
+            } else {
+                0
+            }
+        });
         let target = line as i32 + dir;
         if target < 0 || target as usize >= self.lines.len() {
             return;
         }
         let l = self.lines[target as usize];
-        let c = (l.start + col).min(l.end).max(l.start);
-        self.goal_col = Some(col);
-        self.set_cursor(Pos { p: l.para, c }, extend);
-        self.goal_col = Some(col);
+        if let VLineKind::Text { start, end } = l.kind {
+            let c = (start + col).min(end).max(start);
+            self.set_cursor(Pos::new(l.para, c), extend);
+            self.goal_col = Some(col);
+            return;
+        }
+        // Stepping from a normal paragraph into a table.
+        let screen_col = self.doc().paras[cur.p].indent as usize + col;
+        let mut idx = target;
+        while idx >= 0 && (idx as usize) < self.lines.len() {
+            let candidate = self.lines[idx as usize];
+            if candidate.para != l.para {
+                break;
+            }
+            if let Some(pos) = self.pos_in_line(candidate, screen_col, dir) {
+                self.set_cursor(pos, extend);
+                return;
+            }
+            idx += dir;
+        }
+    }
+
+    fn pos_in_line(&self, l: VLine, screen_col: usize, dir: i32) -> Option<Pos> {
+        let doc = self.doc();
+        match l.kind {
+            VLineKind::Text { start, end } => {
+                let indent = doc.paras[l.para].indent as usize;
+                let rel = screen_col.saturating_sub(indent);
+                Some(Pos::new(l.para, (start + rel).min(end).max(start)))
+            }
+            VLineKind::TableRow { row, sub } => {
+                let table = doc.paras[l.para].table.as_ref()?;
+                let col_chars = table_col_chars(table, self.content_cols);
+                let offsets = table_col_offsets(&col_chars);
+                let mut chosen_col = offsets.len().saturating_sub(1);
+                for (ci, &(cx, cw, _)) in offsets.iter().enumerate() {
+                    if screen_col < cx + cw + 1 {
+                        chosen_col = ci;
+                        break;
+                    }
+                }
+                let (cx, cw, inner_w) = offsets[chosen_col];
+                let ranges = crate::model::wrap_cell_ranges(&table.rows[row][chosen_col].chars, inner_w);
+                let target_sub = if dir > 0 {
+                    sub.min(ranges.len().saturating_sub(1))
+                } else {
+                    ranges.len().saturating_sub(1)
+                };
+                let (ns, ne) = ranges[target_sub];
+                let rel = screen_col.saturating_sub(cx + cell_pad(cw));
+                Some(Pos::cell(l.para, row, chosen_col, (ns + rel).min(ne).max(ns)))
+            }
+            _ => None,
+        }
     }
 
     fn page_move(&mut self, dir: i32, extend: bool) {
         let cur = self.doc().cursor;
-        let line = line_for_pos(&self.lines, cur);
-        let col = cur.c.saturating_sub(self.lines[line].start);
+        let line = line_for_pos(self.doc(), &self.lines, self.content_cols, cur);
+        let col = match self.lines[line].kind {
+            VLineKind::Text { start, .. } => cur.c.saturating_sub(start),
+            _ => 0,
+        };
         let step = self.rows.saturating_sub(2).max(1) as i32;
-        let target = (line as i32 + dir * step).clamp(0, self.lines.len() as i32 - 1);
-        let l = self.lines[target as usize];
-        let c = (l.start + col).min(l.end);
-        self.set_cursor(Pos { p: l.para, c }, extend);
+        let mut target = (line as i32 + dir * step).clamp(0, self.lines.len() as i32 - 1) as usize;
+        // If we landed on a table border line, nudge to an editable line.
+        while target + 1 < self.lines.len()
+            && !matches!(
+                self.lines[target].kind,
+                VLineKind::Text { .. } | VLineKind::TableRow { .. }
+            )
+        {
+            target += 1;
+        }
+        let l = self.lines[target];
+        let pos = match l.kind {
+            VLineKind::Text { start, end } => Pos::new(l.para, (start + col).min(end)),
+            VLineKind::TableRow { row, .. } => Pos::cell(l.para, row, 0, 0),
+            _ => Pos::new(l.para, 0),
+        };
+        self.set_cursor(pos, extend);
     }
 
     fn cancel(&mut self) {
@@ -2385,6 +3425,7 @@ impl App {
         }
         if cancel {
             self.pending_quit = false;
+            self.pdf_from_preview = false;
             self.overlay = Overlay::None;
             return;
         }
@@ -2444,7 +3485,17 @@ impl App {
             PromptKind::PrintPdf => {
                 let mut path = self.resolve_path(&text);
                 Self::ensure_ext(&mut path, "pdf");
-                let p = preview::build(ctx, self.doc(), 12.0, &self.doc().name);
+                let p = if self.pdf_from_preview {
+                    self.preview.clone()
+                } else {
+                    Some(preview::build(
+                        ctx,
+                        self.doc(),
+                        &self.doc().name,
+                    ))
+                };
+                self.pdf_from_preview = false;
+                let Some(p) = p else { return };
                 match crate::pdf::export_pdf(&p) {
                     Ok(bytes) => match std::fs::write(&path, bytes) {
                         Ok(()) => self.flash(format!("Wrote {}", short_path(&path))),
@@ -2461,6 +3512,22 @@ impl App {
                     self.flash(format!("Document folder: {}", short_path(&self.doc_dir)));
                 } else {
                     self.flash("That folder does not exist");
+                }
+            }
+            PromptKind::GoToPage => {
+                if let Ok(page) = text.parse::<usize>() {
+                    let p = preview::build(ctx, self.doc(), &self.doc().name);
+                    let pages = p.pages.len().max(1);
+                    let page = page.clamp(1, pages);
+                    let pos = p
+                        .pages
+                        .get(page - 1)
+                        .and_then(|pg| pg.first_pos())
+                        .unwrap_or_default();
+                    let idx = line_for_pos(self.doc(), &self.lines, self.content_cols, pos);
+                    self.set_cursor(pos, false);
+                    self.doc_mut().scroll = idx;
+                    self.flash(format!("Page {}", page));
                 }
             }
         }
@@ -2670,10 +3737,143 @@ impl App {
         }
     }
 
+    fn handle_print(&mut self, events: &[egui::Event], ctx: &egui::Context) {
+        const VISIBLE: usize = 5;
+        let mut do_print = false;
+        let mut close = false;
+        let mut move_sel = 0i32;
+        let mut copies_delta = 0i32;
+        let mut tab = 0i32;
+        let mut typed = String::new();
+        let mut backspace = false;
+
+        if let Overlay::Print(st) = &mut self.overlay {
+            for ev in events {
+                match ev {
+                    egui::Event::Key {
+                        key: Key::Escape,
+                        pressed: true,
+                        ..
+                    } => close = true,
+                    egui::Event::Key {
+                        key: Key::Enter,
+                        pressed: true,
+                        ..
+                    } => do_print = true,
+                    egui::Event::Key {
+                        key: Key::Tab,
+                        pressed: true,
+                        modifiers,
+                        ..
+                    } => tab = if modifiers.shift { -1 } else { 1 },
+                    egui::Event::Key {
+                        key: Key::ArrowUp,
+                        pressed: true,
+                        ..
+                    } if st.focus == PrintFocus::List => move_sel = -1,
+                    egui::Event::Key {
+                        key: Key::ArrowDown,
+                        pressed: true,
+                        ..
+                    } if st.focus == PrintFocus::List => move_sel = 1,
+                    egui::Event::Key {
+                        key: Key::ArrowLeft,
+                        pressed: true,
+                        ..
+                    } if st.focus == PrintFocus::Copies => copies_delta = -1,
+                    egui::Event::Key {
+                        key: Key::ArrowRight,
+                        pressed: true,
+                        ..
+                    } if st.focus == PrintFocus::Copies => copies_delta = 1,
+                    egui::Event::Key {
+                        key: Key::Backspace,
+                        pressed: true,
+                        ..
+                    } => backspace = true,
+                    egui::Event::Text(text) => typed.push_str(text),
+                    _ => {}
+                }
+            }
+
+            if tab != 0 {
+                st.focus = match (st.focus, tab > 0) {
+                    (PrintFocus::List, true) => PrintFocus::Copies,
+                    (PrintFocus::Copies, true) => PrintFocus::Pages,
+                    (PrintFocus::Pages, true) => PrintFocus::List,
+                    (PrintFocus::List, false) => PrintFocus::Pages,
+                    (PrintFocus::Copies, false) => PrintFocus::List,
+                    (PrintFocus::Pages, false) => PrintFocus::Copies,
+                };
+            }
+
+            if move_sel != 0 {
+                let last = st.printers.len();
+                let next = (st.sel as i32 + move_sel).clamp(0, last as i32) as usize;
+                st.sel = next;
+                if st.sel < st.scroll {
+                    st.scroll = st.sel;
+                } else if st.sel >= st.scroll + VISIBLE {
+                    st.scroll = st.sel + 1 - VISIBLE;
+                }
+            }
+
+            if copies_delta != 0 {
+                let current = st.copies.trim().parse::<i32>().unwrap_or(1);
+                st.copies = (current + copies_delta).clamp(1, 99).to_string();
+            }
+
+            if backspace {
+                match st.focus {
+                    PrintFocus::Copies => {
+                        st.copies.pop();
+                    }
+                    PrintFocus::Pages => {
+                        st.pages.pop();
+                    }
+                    PrintFocus::List => {}
+                }
+            }
+
+            for c in typed.chars() {
+                match st.focus {
+                    PrintFocus::Copies => {
+                        if c.is_ascii_digit() && st.copies.len() < 2 {
+                            st.copies.push(c);
+                        }
+                    }
+                    PrintFocus::Pages => {
+                        if (c.is_ascii_digit() || c == ',' || c == '-' || c == ' ')
+                            && st.pages.len() < 20
+                        {
+                            st.pages.push(c);
+                        }
+                    }
+                    PrintFocus::List => {}
+                }
+            }
+        }
+
+        if close {
+            self.close_print();
+            return;
+        }
+        if do_print {
+            self.print_now(ctx);
+        }
+    }
+
     fn handle_preview(&mut self, events: &[egui::Event], ctx: &egui::Context) {
         let mut delta = 0;
+        let mut scroll_by = 0.0f32;
+        let mut set_zoom: Option<u8> = None;
         let mut close = false;
         let mut export_pdf = false;
+        let mut print = false;
+        let mut page_now = 0usize;
+        if let Overlay::Preview(page) = &self.overlay {
+            page_now = *page;
+        }
         for ev in events {
             match ev {
                 egui::Event::Key {
@@ -2686,23 +3886,55 @@ impl App {
                     pressed: true,
                     modifiers,
                     ..
+                } if !modifiers.ctrl && !modifiers.alt => print = true,
+                egui::Event::Key {
+                    key: Key::E,
+                    pressed: true,
+                    modifiers,
+                    ..
                 } if !modifiers.ctrl && !modifiers.alt => export_pdf = true,
                 egui::Event::Key {
-                    key: Key::PageDown | Key::ArrowDown | Key::ArrowRight,
+                    key: Key::PageDown | Key::ArrowRight,
                     pressed: true,
                     ..
                 } => delta += 1,
                 egui::Event::Key {
-                    key: Key::PageUp | Key::ArrowUp | Key::ArrowLeft,
+                    key: Key::PageUp | Key::ArrowLeft,
                     pressed: true,
                     ..
                 } => delta -= 1,
+                egui::Event::Key {
+                    key: Key::ArrowDown,
+                    pressed: true,
+                    ..
+                } => scroll_by += 46.0,
+                egui::Event::Key {
+                    key: Key::ArrowUp,
+                    pressed: true,
+                    ..
+                } => scroll_by -= 46.0,
+                egui::Event::Key {
+                    key: Key::Num1,
+                    pressed: true,
+                    ..
+                } => set_zoom = Some(0),
+                egui::Event::Key {
+                    key: Key::Num2,
+                    pressed: true,
+                    ..
+                } => set_zoom = Some(1),
+                egui::Event::Key {
+                    key: Key::Num3,
+                    pressed: true,
+                    ..
+                } => set_zoom = Some(2),
                 egui::Event::Key {
                     key: Key::Home,
                     pressed: true,
                     ..
                 } => {
                     self.overlay = Overlay::Preview(0);
+                    self.preview_scroll = 0.0;
                 }
                 egui::Event::Key {
                     key: Key::End,
@@ -2711,6 +3943,7 @@ impl App {
                 } => {
                     let n = self.preview.as_ref().map(|p| p.pages.len()).unwrap_or(1);
                     self.overlay = Overlay::Preview(n.saturating_sub(1));
+                    self.preview_scroll = 0.0;
                 }
                 _ => {}
             }
@@ -2719,15 +3952,34 @@ impl App {
             self.overlay = Overlay::None;
             return;
         }
+        if print {
+            self.open_print(ctx, Some(page_now));
+            return;
+        }
         if export_pdf {
+            self.pdf_from_preview = true;
             self.exec(Cmd::PrintPdf, ctx);
             return;
+        }
+        if let Some(mode) = set_zoom {
+            self.preview_zoom = mode;
+            self.preview_scroll = 0.0;
+            self.preview_scroll_max = 0.0;
+        }
+        let wheel = ctx.input(|i| i.raw_scroll_delta.y);
+        if wheel != 0.0 {
+            scroll_by -= wheel;
+        }
+        if scroll_by != 0.0 && self.preview_zoom > 0 {
+            self.preview_scroll =
+                (self.preview_scroll + scroll_by).clamp(0.0, self.preview_scroll_max);
         }
         if delta != 0 {
             if let Overlay::Preview(page) = &self.overlay {
                 let n = self.preview.as_ref().map(|p| p.pages.len()).unwrap_or(1) as i32;
                 let p = (*page as i32 + delta).clamp(0, n - 1) as usize;
                 self.overlay = Overlay::Preview(p);
+                self.preview_scroll = 0.0;
             }
         }
     }
@@ -2737,6 +3989,7 @@ impl App {
         let mut ignore = false;
         let mut add = false;
         let mut close = false;
+        let mut pick: Option<usize> = None;
         if let Overlay::Spell(st) = &mut self.overlay {
             for ev in events {
                 match ev {
@@ -2768,23 +4021,110 @@ impl App {
                             st.sel = (st.sel + st.sugg.len() - 1) % st.sugg.len();
                         }
                     }
-                    egui::Event::Text(t) => match t.to_lowercase().as_str() {
-                        "i" => ignore = true,
-                        "a" => add = true,
-                        _ => {}
-                    },
+                    egui::Event::Text(t) => {
+                        let low = t.to_lowercase();
+                        if low == "i" {
+                            ignore = true;
+                        } else if low == "a" {
+                            add = true;
+                        } else if let Some(d) = low.chars().next().and_then(|c| c.to_digit(10)) {
+                            if d >= 1 {
+                                pick = Some(d as usize - 1);
+                            }
+                        }
+                    }
                     _ => {}
                 }
             }
         }
         if close {
             self.overlay = Overlay::None;
+        } else if let Some(i) = pick {
+            let valid = if let Overlay::Spell(st) = &mut self.overlay {
+                if i < st.sugg.len() {
+                    st.sel = i;
+                    true
+                } else {
+                    false
+                }
+            } else {
+                false
+            };
+            if valid {
+                self.spell_change();
+            }
         } else if change {
             self.spell_change();
         } else if ignore {
             self.spell_ignore();
         } else if add {
             self.spell_add();
+        }
+    }
+
+    fn handle_fix(&mut self, events: &[egui::Event]) {
+        let mut change = false;
+        let mut ignore = false;
+        let mut add = false;
+        let mut close = false;
+        let mut pick: Option<usize> = None;
+        if let Overlay::SpellFix(st) = &mut self.overlay {
+            for ev in events {
+                match ev {
+                    egui::Event::Key {
+                        key: Key::Escape,
+                        pressed: true,
+                        ..
+                    } => close = true,
+                    egui::Event::Key {
+                        key: Key::Enter,
+                        pressed: true,
+                        ..
+                    } => change = true,
+                    egui::Event::Key {
+                        key: Key::ArrowDown | Key::Tab,
+                        pressed: true,
+                        ..
+                    } => {
+                        if !st.sugg.is_empty() {
+                            st.sel = (st.sel + 1) % st.sugg.len();
+                        }
+                    }
+                    egui::Event::Key {
+                        key: Key::ArrowUp,
+                        pressed: true,
+                        ..
+                    } => {
+                        if !st.sugg.is_empty() {
+                            st.sel = (st.sel + st.sugg.len() - 1) % st.sugg.len();
+                        }
+                    }
+                    egui::Event::Text(t) => {
+                        let low = t.to_lowercase();
+                        if low == "i" {
+                            ignore = true;
+                        } else if low == "a" {
+                            add = true;
+                        } else if let Some(d) = low.chars().next().and_then(|c| c.to_digit(10)) {
+                            if d >= 1 {
+                                pick = Some(d as usize - 1);
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+        if close {
+            self.overlay = Overlay::None;
+        } else if let Some(i) = pick {
+            self.fix_change(Some(i));
+        } else if change {
+            self.fix_change(None);
+        } else if ignore {
+            self.fix_ignore();
+        } else if add {
+            self.fix_add();
         }
     }
 
@@ -2898,6 +4238,237 @@ impl App {
         }
         if delta != 0 {
             self.adjust_page_setup(delta);
+        }
+    }
+
+    fn handle_table_create(&mut self, events: &[egui::Event]) {
+        let mut close = false;
+        let mut confirm = false;
+        let mut delta = 0i32;
+        if let Overlay::TableCreate(st) = &mut self.overlay {
+            for ev in events {
+                match ev {
+                    egui::Event::Key {
+                        key: Key::Escape,
+                        pressed: true,
+                        ..
+                    } => close = true,
+                    egui::Event::Key {
+                        key: Key::Enter,
+                        pressed: true,
+                        ..
+                    } => confirm = true,
+                    egui::Event::Key {
+                        key: Key::ArrowUp,
+                        pressed: true,
+                        ..
+                    } => st.sel = st.sel.saturating_sub(1),
+                    egui::Event::Key {
+                        key: Key::ArrowDown | Key::Tab,
+                        pressed: true,
+                        ..
+                    } => st.sel = (st.sel + 1).min(3),
+                    egui::Event::Key {
+                        key: Key::ArrowLeft | Key::Minus,
+                        pressed: true,
+                        ..
+                    } => delta = -1,
+                    egui::Event::Key {
+                        key: Key::ArrowRight | Key::Equals | Key::Plus | Key::Space,
+                        pressed: true,
+                        ..
+                    } => delta = 1,
+                    _ => {}
+                }
+            }
+            if delta != 0 {
+                let sel = st.sel;
+                adjust_table_create(st, sel, delta);
+            }
+        }
+        if close {
+            self.overlay = Overlay::None;
+        } else if confirm {
+            self.confirm_table_create();
+        }
+    }
+
+    fn confirm_table_create(&mut self) {
+        let Overlay::TableCreate(st) = self.overlay else {
+            return;
+        };
+        self.overlay = Overlay::None;
+        self.doc_mut().begin_action();
+        if self.doc_mut().insert_table(st.cols, st.rows, st.borders, st.header_rule) {
+            self.sel_anchor = None;
+            self.after_edit();
+            self.flash(format!("Created {}x{} table", st.rows, st.cols));
+        } else {
+            self.flash("Already inside a table");
+        }
+    }
+
+    fn handle_table_edit(&mut self, events: &[egui::Event]) {
+        let mut close = false;
+        let mut activate = false;
+        let mut delta = 0i32;
+        if let Overlay::TableEdit(sel) = &mut self.overlay {
+            for ev in events {
+                match ev {
+                    egui::Event::Key {
+                        key: Key::Escape,
+                        pressed: true,
+                        ..
+                    } => close = true,
+                    egui::Event::Key {
+                        key: Key::ArrowUp,
+                        pressed: true,
+                        ..
+                    } => *sel = sel.saturating_sub(1),
+                    egui::Event::Key {
+                        key: Key::ArrowDown,
+                        pressed: true,
+                        ..
+                    } => *sel = (*sel + 1).min(10),
+                    egui::Event::Key {
+                        key: Key::ArrowLeft | Key::Minus,
+                        pressed: true,
+                        ..
+                    } => delta = -1,
+                    egui::Event::Key {
+                        key: Key::ArrowRight | Key::Equals | Key::Plus,
+                        pressed: true,
+                        ..
+                    } => delta = 1,
+                    egui::Event::Key {
+                        key: Key::Enter | Key::Space,
+                        pressed: true,
+                        ..
+                    } => activate = true,
+                    _ => {}
+                }
+            }
+        }
+        if close {
+            self.overlay = Overlay::None;
+            return;
+        }
+        if let Overlay::TableEdit(sel) = self.overlay {
+            if delta != 0 {
+                self.exec_table_edit(sel, delta);
+            } else if activate {
+                self.exec_table_edit(sel, 0);
+            }
+        }
+    }
+
+    fn exec_table_edit(&mut self, sel: usize, delta: i32) {
+        match sel {
+            0 => {
+                if delta == 0 {
+                    self.doc_mut().begin_action();
+                    let ok = self.doc_mut().table_insert_row(false);
+                    self.overlay = Overlay::None;
+                    self.flash(if ok { "Row inserted above" } else { "Row limit reached" });
+                }
+            }
+            1 => {
+                if delta == 0 {
+                    self.doc_mut().begin_action();
+                    let ok = self.doc_mut().table_insert_row(true);
+                    self.overlay = Overlay::None;
+                    self.flash(if ok { "Row inserted below" } else { "Row limit reached" });
+                }
+            }
+            2 => {
+                if delta == 0 {
+                    self.doc_mut().begin_action();
+                    let ok = self.doc_mut().table_delete_row();
+                    self.overlay = Overlay::None;
+                    self.flash(if ok { "Row deleted" } else { "Cannot delete the last row" });
+                }
+            }
+            3 => {
+                if delta == 0 {
+                    self.doc_mut().begin_action();
+                    let ok = self.doc_mut().table_insert_col(false);
+                    self.overlay = Overlay::None;
+                    self.flash(if ok { "Column inserted left" } else { "Column limit reached" });
+                }
+            }
+            4 => {
+                if delta == 0 {
+                    self.doc_mut().begin_action();
+                    let ok = self.doc_mut().table_insert_col(true);
+                    self.overlay = Overlay::None;
+                    self.flash(if ok { "Column inserted right" } else { "Column limit reached" });
+                }
+            }
+            5 => {
+                if delta == 0 {
+                    self.doc_mut().begin_action();
+                    let ok = self.doc_mut().table_delete_col();
+                    self.overlay = Overlay::None;
+                    self.flash(if ok { "Column deleted" } else { "Cannot delete the last column" });
+                }
+            }
+            6 => {
+                let step = if delta == 0 { 1 } else { delta };
+                self.doc_mut().begin_action();
+                self.doc_mut().table_adjust_col_width(step);
+            }
+            7 => {
+                if delta == 0 {
+                    self.doc_mut().begin_action();
+                    self.doc_mut().table_equalize_cols();
+                    self.overlay = Overlay::None;
+                    self.flash("Columns equalized");
+                }
+            }
+            8 => {
+                let step = if delta == 0 { 1 } else { delta };
+                let cur = {
+                    let d = self.doc();
+                    d.current_table()
+                        .map(|t| t.rows[d.cursor.row][d.cursor.col].align)
+                        .unwrap_or(Align::Left)
+                };
+                let order = [Align::Left, Align::Center, Align::Right];
+                let idx = order.iter().position(|&a| a == cur).unwrap_or(0) as i32;
+                let next = order[(idx + step).rem_euclid(3) as usize];
+                self.doc_mut().begin_action();
+                self.doc_mut().set_align(next);
+            }
+            9 => {
+                let step = if delta == 0 { 1 } else { delta };
+                let (b, h) = self
+                    .doc()
+                    .current_table()
+                    .map(|t| (t.borders, t.header_rule))
+                    .unwrap_or((true, true));
+                let cur = match (b, h) {
+                    (true, true) => 0i32,
+                    (true, false) => 1,
+                    _ => 2,
+                };
+                let next = (cur + step).rem_euclid(3);
+                let (nb, nh) = match next {
+                    0 => (true, true),
+                    1 => (true, false),
+                    _ => (false, false),
+                };
+                self.doc_mut().begin_action();
+                self.doc_mut().table_set_borders(nb, nh);
+            }
+            10 => {
+                if delta == 0 {
+                    self.doc_mut().begin_action();
+                    self.doc_mut().table_delete();
+                    self.overlay = Overlay::None;
+                    self.flash("Table deleted");
+                }
+            }
+            _ => {}
         }
     }
 
@@ -3025,7 +4596,7 @@ impl App {
         let mut apply = false;
         let mut close = false;
         if let Overlay::Fonts(f) = &mut self.overlay {
-            let n = theme::URW_FACES.len();
+            let mut query_changed = false;
             for ev in events {
                 match ev {
                     egui::Event::Key {
@@ -3042,60 +4613,131 @@ impl App {
                         key: Key::ArrowDown,
                         pressed: true,
                         ..
-                    } => f.sel = (f.sel + 1).min(n - 1),
+                    } => {
+                        let list = filtered_fonts(&f.query);
+                        if let Some(pos) = list.iter().position(|&i| i == f.sel) {
+                            if pos + 1 < list.len() {
+                                f.sel = list[pos + 1];
+                            }
+                        } else if let Some(&first) = list.first() {
+                            f.sel = first;
+                        }
+                    }
                     egui::Event::Key {
                         key: Key::ArrowUp,
                         pressed: true,
                         ..
-                    } => f.sel = f.sel.saturating_sub(1),
+                    } => {
+                        let list = filtered_fonts(&f.query);
+                        if let Some(pos) = list.iter().position(|&i| i == f.sel) {
+                            if pos > 0 {
+                                f.sel = list[pos - 1];
+                            }
+                        } else if let Some(&first) = list.first() {
+                            f.sel = first;
+                        }
+                    }
                     egui::Event::Key {
                         key: Key::PageDown,
                         pressed: true,
                         ..
-                    } => f.sel = (f.sel + FONT_ROWS).min(n - 1),
+                    } => {
+                        let list = filtered_fonts(&f.query);
+                        let pos = list.iter().position(|&i| i == f.sel).unwrap_or(0);
+                        if !list.is_empty() {
+                            f.sel = list[(pos + FONT_VISIBLE).min(list.len() - 1)];
+                        }
+                    }
                     egui::Event::Key {
                         key: Key::PageUp,
                         pressed: true,
                         ..
-                    } => f.sel = f.sel.saturating_sub(FONT_ROWS),
+                    } => {
+                        let list = filtered_fonts(&f.query);
+                        let pos = list.iter().position(|&i| i == f.sel).unwrap_or(0);
+                        if !list.is_empty() {
+                            f.sel = list[pos.saturating_sub(FONT_VISIBLE)];
+                        }
+                    }
                     egui::Event::Key {
                         key: Key::Home,
                         pressed: true,
                         ..
-                    } => f.sel = 0,
+                    } => {
+                        if let Some(&first) = filtered_fonts(&f.query).first() {
+                            f.sel = first;
+                        }
+                    }
                     egui::Event::Key {
                         key: Key::End,
                         pressed: true,
                         ..
-                    } => f.sel = n - 1,
+                    } => {
+                        if let Some(&last) = filtered_fonts(&f.query).last() {
+                            f.sel = last;
+                        }
+                    }
+                    egui::Event::Key {
+                        key: Key::Backspace,
+                        pressed: true,
+                        ..
+                    } => {
+                        if f.query.pop().is_some() {
+                            query_changed = true;
+                        }
+                    }
                     egui::Event::Text(t) => {
-                        if let Some(c) = t.chars().next() {
-                            if let Some(i) = theme::URW_FACES.iter().position(|face| {
-                                face.wp_name
-                                    .chars()
-                                    .next()
-                                    .unwrap_or(' ')
-                                    .eq_ignore_ascii_case(&c)
-                            }) {
-                                f.sel = i;
+                        for c in t.chars() {
+                            if !c.is_control() {
+                                f.query.push(c);
+                                query_changed = true;
+                            }
+                        }
+                    }
+                    egui::Event::Paste(t) => {
+                        for c in t.chars() {
+                            if !c.is_control() {
+                                f.query.push(c);
+                                query_changed = true;
                             }
                         }
                     }
                     _ => {}
                 }
             }
-            if f.sel < f.scroll {
-                f.scroll = f.sel;
+            let list = filtered_fonts(&f.query);
+            if query_changed {
+                f.scroll = 0;
+                if let Some(&first) = list.first() {
+                    f.sel = first;
+                }
             }
-            if f.sel >= f.scroll + FONT_ROWS {
-                f.scroll = f.sel + 1 - FONT_ROWS;
+            if list.is_empty() {
+                f.scroll = 0;
+            } else {
+                if !list.contains(&f.sel) {
+                    f.sel = list[0];
+                }
+                let pos = list.iter().position(|&i| i == f.sel).unwrap_or(0);
+                if pos < f.scroll {
+                    f.scroll = pos;
+                }
+                if pos >= f.scroll + FONT_VISIBLE {
+                    f.scroll = pos + 1 - FONT_VISIBLE;
+                }
+                f.scroll = f.scroll.min(list.len().saturating_sub(FONT_VISIBLE));
             }
-            f.scroll = f.scroll.min(n.saturating_sub(FONT_ROWS));
         }
         if close {
             self.overlay = Overlay::None;
         } else if apply {
-            self.apply_font();
+            let has_match = match &self.overlay {
+                Overlay::Fonts(f) => !filtered_fonts(&f.query).is_empty(),
+                _ => false,
+            };
+            if has_match {
+                self.apply_font(true);
+            }
         }
     }
 
@@ -3254,6 +4896,10 @@ impl App {
                     d.cursor = pos;
                     d.block = None;
                 }
+                Act::FixAt(pos) => {
+                    self.doc_mut().cursor = pos;
+                    self.open_fix_at(pos);
+                }
                 Act::Scroll(steps) => {
                     let max = self.lines.len().saturating_sub(1);
                     let d = self.doc_mut();
@@ -3288,22 +4934,67 @@ impl App {
                     }
                 }
                 Act::OverlayClose => self.overlay = Overlay::None,
+                Act::PrintClose => self.close_print(),
+                Act::PrintSelect(i) => {
+                    if let Overlay::Print(st) = &mut self.overlay {
+                        st.sel = i.min(st.printers.len());
+                        st.focus = PrintFocus::List;
+                    }
+                }
+                Act::PrintFocus(focus) => {
+                    if let Overlay::Print(st) = &mut self.overlay {
+                        st.focus = focus;
+                    }
+                }
+                Act::PrintCopies(delta) => {
+                    if let Overlay::Print(st) = &mut self.overlay {
+                        let current = st.copies.trim().parse::<i32>().unwrap_or(1);
+                        st.copies = (current + delta).clamp(1, 99).to_string();
+                    }
+                }
+                Act::PrintNow => self.print_now(ctx),
+                Act::PrintFromPreview(page) => self.open_print(ctx, Some(page)),
                 Act::FontSelect(i) => {
                     if let Overlay::Fonts(f) = &mut self.overlay {
                         f.sel = i.min(theme::URW_FACES.len() - 1);
-                        if f.sel < f.scroll {
-                            f.scroll = f.sel;
-                        }
-                        if f.sel >= f.scroll + FONT_ROWS {
-                            f.scroll = f.sel + 1 - FONT_ROWS;
+                        let list = filtered_fonts(&f.query);
+                        if let Some(pos) = list.iter().position(|&x| x == f.sel) {
+                            if pos < f.scroll || pos >= f.scroll + FONT_VISIBLE {
+                                f.scroll = pos
+                                    .saturating_sub(FONT_VISIBLE / 2)
+                                    .min(list.len().saturating_sub(FONT_VISIBLE));
+                            }
                         }
                     }
+                    // Clicking a face is the whole gesture: use it now and
+                    // leave the chooser open for an optional point size.
+                    self.apply_font(false);
                 }
-                Act::FontApply => self.apply_font(),
+                Act::FontApply => self.apply_font(true),
                 Act::FontScroll(delta) => {
                     if let Overlay::Fonts(f) = &mut self.overlay {
-                        let max = theme::URW_FACES.len().saturating_sub(FONT_ROWS);
+                        let max = filtered_fonts(&f.query)
+                            .len()
+                            .saturating_sub(FONT_VISIBLE);
                         f.scroll = (f.scroll as i32 + delta).clamp(0, max as i32) as usize;
+                    }
+                }
+                Act::FontSize(size) => {
+                    if let Overlay::Fonts(f) = &mut self.overlay {
+                        f.size = size.clamp(4, 96);
+                    }
+                    self.apply_font(false);
+                }
+                Act::FontClear => {
+                    if let Overlay::Fonts(f) = &mut self.overlay {
+                        f.query.clear();
+                        f.scroll = 0;
+                        let list = filtered_fonts("");
+                        if !list.contains(&f.sel) {
+                            if let Some(&first) = list.first() {
+                                f.sel = first;
+                            }
+                        }
                     }
                 }
                 Act::HelpPage(delta) => {
@@ -3318,13 +5009,32 @@ impl App {
                         let n = self.preview.as_ref().map(|p| p.pages.len()).unwrap_or(1) as i32;
                         let p = (*page as i32 + delta).clamp(0, n - 1) as usize;
                         self.overlay = Overlay::Preview(p);
+                        self.preview_scroll = 0.0;
                     }
+                }
+                Act::PreviewZoom(mode) => {
+                    self.preview_zoom = mode.min(2);
+                    self.preview_scroll = 0.0;
+                    self.preview_scroll_max = 0.0;
                 }
                 Act::PageSetupAdjust(row, delta) => {
                     if let Overlay::PageSetup(sel) = &mut self.overlay {
                         *sel = row.min(5);
                     }
                     self.adjust_page_setup(delta);
+                }
+                Act::TableCreateAdjust(row, delta) => {
+                    if let Overlay::TableCreate(st) = &mut self.overlay {
+                        st.sel = row.min(3);
+                        adjust_table_create(st, row, delta);
+                    }
+                }
+                Act::TableCreateConfirm => self.confirm_table_create(),
+                Act::TableEditAct(row, delta) => {
+                    if let Overlay::TableEdit(sel) = &mut self.overlay {
+                        *sel = row.min(10);
+                    }
+                    self.exec_table_edit(row, delta);
                 }
                 Act::SetupAdjust(delta) => {
                     if let Overlay::Setup(sel) = &self.overlay {
@@ -3352,6 +5062,7 @@ impl App {
                 Act::SpellChange => self.spell_change(),
                 Act::SpellIgnore => self.spell_ignore(),
                 Act::SpellAdd => self.spell_add(),
+                Act::FixPick(i) => self.fix_change(Some(i)),
                 Act::ThSelect(i) => {
                     if let Overlay::Thesaurus(t) = &mut self.overlay {
                         t.sel = i;
@@ -3387,12 +5098,17 @@ impl App {
                 self.draw_chrome(ui, &painter, screen);
                 painter.rect_filled(geo.screen, 0.0, pal.bg);
                 self.draw_bar(ui, &painter, geo, m, &pal, &mut acts);
-                if self.mode() != UiMode::Preview {
+                let preview_behind_print = matches!(
+                    &self.overlay,
+                    Overlay::Print(st) if st.origin_preview.is_some()
+                );
+                if self.mode() != UiMode::Preview && !preview_behind_print {
                     self.draw_text(ui, &painter, geo, m, &pal, &mut acts);
                     let modal = matches!(
                         self.overlay,
                         Overlay::Files(_)
                             | Overlay::Help(_)
+                            | Overlay::Print(_)
                             | Overlay::Spell(_)
                             | Overlay::Thesaurus(_)
                             | Overlay::PageSetup(_)
@@ -3401,6 +5117,8 @@ impl App {
                             | Overlay::About
                             | Overlay::Replace(_)
                             | Overlay::Fonts(_)
+                            | Overlay::TableCreate(_)
+                            | Overlay::TableEdit(_)
                             | Overlay::ConfirmExit(_)
                     );
                     if !modal {
@@ -3417,6 +5135,9 @@ impl App {
                         Overlay::Help(page) => {
                             draw_help(ui, &painter, geo, m, &pal, *page, &mut acts)
                         }
+                        Overlay::Print(st) => {
+                            draw_print(ui, &painter, geo, m, &pal, st, &mut acts)
+                        }
                         Overlay::Spell(st) => draw_spell(
                             ui,
                             &painter,
@@ -3427,6 +5148,19 @@ impl App {
                             self.doc(),
                             &mut acts,
                         ),
+                        Overlay::SpellFix(st) => {
+                            let anchor = self.word_anchor(geo, m, &st.miss);
+                            draw_spell_fix(
+                                ui,
+                                &painter,
+                                geo,
+                                m,
+                                &pal,
+                                st,
+                                anchor,
+                                &mut acts,
+                            )
+                        }
                         Overlay::Thesaurus(t) => draw_thesaurus(
                             ui, &painter, geo, m, &pal, t, &mut acts,
                         ),
@@ -3454,7 +5188,8 @@ impl App {
                             &mut acts,
                         ),
                         Overlay::Summary => {
-                            draw_summary(ui, &painter, geo, m, &pal, self.doc(), &mut acts)
+                            let pages = self.printed_page_count();
+                            draw_summary(ui, &painter, geo, m, &pal, self.doc(), pages, &mut acts)
                         }
                         Overlay::About => {
                             draw_about(ui, &painter, geo, m, &pal, &mut acts)
@@ -3472,6 +5207,19 @@ impl App {
                             self.doc().base_font,
                             &mut acts,
                         ),
+                        Overlay::TableCreate(st) => {
+                            draw_table_create(ui, &painter, geo, m, &pal, st, &mut acts)
+                        }
+                        Overlay::TableEdit(sel) => draw_table_edit(
+                            ui,
+                            &painter,
+                            geo,
+                            m,
+                            &pal,
+                            *sel,
+                            self.doc(),
+                            &mut acts,
+                        ),
                         Overlay::ConfirmExit(_) => {
                             draw_confirm(ui, &painter, geo, m, &pal, self.doc(), &mut acts)
                         }
@@ -3479,6 +5227,9 @@ impl App {
                     }
                 } else {
                     self.draw_preview(ui, &painter, geo, m, &pal, &mut acts);
+                    if let Overlay::Print(st) = &self.overlay {
+                        draw_print(ui, &painter, geo, m, &pal, st, &mut acts);
+                    }
                 }
             });
         self.apply_acts(acts, ctx);
@@ -3554,6 +5305,20 @@ impl App {
         }
     }
 
+    /// Gap between menu names. It is one character cell at the normal window
+    /// size and tightens on a narrow window so all nine menus, including
+    /// "Help", stay on screen.
+    fn menu_gap(&self, geo: &Geo, m: &Metrics) -> f32 {
+        let total: f32 = self
+            .menus
+            .iter()
+            .map(|menu| menu.title.chars().count() as f32 * m.char_w)
+            .sum();
+        let slots = self.menus.len().max(1) as f32;
+        let available = (geo.screen.right() - geo.text_left - 6.0).max(total);
+        ((available - total) / slots).clamp(0.0, m.char_w)
+    }
+
     fn draw_bar(
         &self,
         ui: &mut egui::Ui,
@@ -3569,9 +5334,10 @@ impl App {
         );
         painter.rect_filled(bar, 0.0, pal.bg);
         let font = FontId::new(m.glyph, theme::mono_family(Style::default()));
+        let gap = self.menu_gap(geo, m);
         let mut x = geo.text_left;
         for (i, menu) in self.menus.iter().enumerate() {
-            let w = (menu.title.chars().count() as f32 + 1.0) * m.char_w;
+            let w = menu.title.chars().count() as f32 * m.char_w + gap;
             let r = Rect::from_min_size(
                 Pos2::new(x, bar.top()),
                 Vec2::new(w, bar.height()),
@@ -3601,27 +5367,87 @@ impl App {
             }
             x += w;
         }
+        // On a narrow window the menus reach the right edge; drop the
+        // shortcut hint rather than printing it over "Help".
         let prompt = "(Esc,\"=\")";
-        paint_cells(
-            painter,
-            bar.right() - 14.0 - prompt.chars().count() as f32 * m.char_w,
-            bar.top() + m.text_dy,
-            prompt,
-            &font,
-            pal.fg,
-            m.char_w,
-        );
+        let prompt_x =
+            bar.right() - 14.0 - prompt.chars().count() as f32 * m.char_w;
+        if prompt_x > x + m.char_w {
+            paint_cells(
+                painter,
+                prompt_x,
+                bar.top() + m.text_dy,
+                prompt,
+                &font,
+                pal.fg,
+                m.char_w,
+            );
+        }
     }
 
-    fn line_x(&self, l: &VLine, geo: &Geo, m: &Metrics, doc: &Doc) -> f32 {
-        let p = &doc.paras[l.para];
-        let width = l.end - l.start;
+    fn line_x(&self, para: usize, start: usize, end: usize, geo: &Geo, m: &Metrics, doc: &Doc) -> f32 {
+        let p = &doc.paras[para];
+        let width = end.saturating_sub(start);
         let offset = match p.align {
-            Align::Left => 0.0,
+            Align::Left | Align::Full => 0.0,
             Align::Center => (geo.content_cols as f32 - p.indent as f32 - width as f32).max(0.0) / 2.0,
             Align::Right => (geo.content_cols as f32 - p.indent as f32 - width as f32).max(0.0),
         };
-        geo.text_left + (p.indent as f32 + offset) * m.char_w
+        geo.text_x + (p.indent as f32 + offset) * m.char_w
+    }
+
+    /// Screen position of the first character of a marked word, so the
+    /// correction list can sit just under it.
+    fn word_anchor(&self, geo: &Geo, m: &Metrics, miss: &Miss) -> Pos2 {
+        let doc = self.doc();
+        if let Some(table) = doc.paras.get(miss.p).and_then(|p| p.table.as_ref()) {
+            let col_chars = table_col_chars(table, geo.content_cols);
+            let offsets = table_col_offsets(&col_chars);
+            let col = miss.col.min(table.cols.saturating_sub(1));
+            let row = miss.row.min(table.rows.len().saturating_sub(1));
+            let (cx, cw, inner_w) = offsets.get(col).copied().unwrap_or((1, 4, 4));
+            let cell = &table.rows[row][col];
+            let ranges = crate::model::wrap_cell_ranges(&cell.chars, inner_w);
+            let target_sub = subline_for_cell_offset(&ranges, miss.start);
+            let (sub_start, sub_end) = ranges.get(target_sub).copied().unwrap_or((0, 0));
+            let align_off = cell_align_offset(cell.align, inner_w, sub_end - sub_start);
+            let x = geo.text_x
+                + (cx + cell_pad(cw) + align_off + miss.start.saturating_sub(sub_start)) as f32
+                    * m.char_w;
+            for (i, l) in self.lines.iter().enumerate() {
+                if l.para == miss.p {
+                    if let VLineKind::TableRow { row: lr, sub: ls } = l.kind {
+                        if lr == row && ls == target_sub {
+                            let y = geo.text.top() + (i as f32 - doc.scroll as f32) * m.line_h;
+                            return Pos2::new(x, y);
+                        }
+                    }
+                }
+            }
+            return geo.text.left_top();
+        }
+        let mut chosen: Option<(usize, usize, usize)> = None;
+        for (i, l) in self.lines.iter().enumerate() {
+            if l.para != miss.p {
+                continue;
+            }
+            if let VLineKind::Text { start, end } = l.kind {
+                if chosen.is_none() {
+                    chosen = Some((i, start, end));
+                }
+                if miss.start >= start && miss.start < end {
+                    chosen = Some((i, start, end));
+                    break;
+                }
+            }
+        }
+        let Some((i, start, end)) = chosen else {
+            return geo.text.left_top();
+        };
+        let x = self.line_x(miss.p, start, end, geo, m, doc)
+            + (miss.start.saturating_sub(start)) as f32 * m.char_w;
+        let y = geo.text.top() + (i as f32 - doc.scroll as f32) * m.line_h;
+        Pos2::new(x, y)
     }
 
     fn codes_height(&self, geo: &Geo) -> f32 {
@@ -3629,6 +5455,72 @@ impl App {
             (geo.text.height() * 0.36).clamp(90.0, 280.0)
         } else {
             0.0
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn draw_styled_span(
+        &self,
+        painter: &egui::Painter,
+        chars: &[Ch],
+        start: usize,
+        end: usize,
+        x0: f32,
+        y: f32,
+        sel_lo: Option<(usize, usize)>,
+        m: &Metrics,
+        pal: &Palette,
+    ) {
+        if let Some((lo, hi)) = sel_lo {
+            let rx = x0 + (lo - start) as f32 * m.char_w;
+            painter.rect_filled(
+                Rect::from_min_size(
+                    Pos2::new(rx, y + 1.0),
+                    Vec2::new((hi - lo) as f32 * m.char_w, m.line_h - 2.0),
+                ),
+                0.0,
+                pal.sel_bg,
+            );
+        }
+
+        let mut x = x0;
+        let mut idx = start;
+        while idx < end {
+            let selected = sel_lo
+                .map(|(lo, hi)| idx >= lo && idx < hi)
+                .unwrap_or(false);
+            let style = chars[idx].style;
+            let mut j = idx + 1;
+            while j < end {
+                let s2 = chars[j].style;
+                let sel2 = sel_lo.map(|(lo, hi)| j >= lo && j < hi).unwrap_or(false);
+                if s2 != style || sel2 != selected {
+                    break;
+                }
+                j += 1;
+            }
+            let text: String = chars[idx..j].iter().map(|c| c.c).collect();
+            let font = FontId::new(m.glyph, theme::mono_family(style));
+            let color = if selected { pal.sel_fg } else { pal.fg };
+            paint_cells(painter, x, y + m.text_dy, &text, &font, color, m.char_w);
+            if style.underline {
+                painter.line_segment(
+                    [
+                        Pos2::new(x, y + m.line_h * 0.86),
+                        Pos2::new(
+                            x + (j - idx) as f32 * m.char_w,
+                            y + m.line_h * 0.86,
+                        ),
+                    ],
+                    Stroke::new((m.size * 0.06).max(0.8), color),
+                );
+            }
+            x += (j - idx) as f32 * m.char_w;
+            idx = j;
+        }
+
+        if self.mark_spelling {
+            self.draw_marks_range(painter, chars, start, end, x0, y, m, pal);
         }
     }
 
@@ -3643,7 +5535,7 @@ impl App {
     ) {
         let doc = self.doc();
         let sel = doc.selection();
-        let cursor_line = line_for_pos(&self.lines, doc.cursor);
+        let cursor_line = line_for_pos(doc, &self.lines, geo.content_cols, doc.cursor);
         let top = geo.text.top();
         let bottom = geo.text.bottom() - self.codes_height(geo);
 
@@ -3664,11 +5556,15 @@ impl App {
             let row_bottom = y + m.line_h;
             if row_bottom > top && y < bottom {
                 let p = &doc.paras[l.para];
-                let x0 = self.line_x(l, geo, m, doc);
-                if p.page_break && l.start == 0 {
+                let is_para_start = match l.kind {
+                    VLineKind::Text { start, .. } => start == 0,
+                    VLineKind::TableTop => true,
+                    _ => false,
+                };
+                if p.page_break && is_para_start {
                     let ly = y + 1.0;
-                    let mut px = geo.text_left;
-                    let end = geo.text_left + geo.content_cols as f32 * m.char_w;
+                    let mut px = geo.text_x;
+                    let end = geo.text_x + geo.content_cols as f32 * m.char_w;
                     while px < end {
                         painter.line_segment(
                             [Pos2::new(px, ly), Pos2::new((px + 3.0).min(end), ly)],
@@ -3677,7 +5573,7 @@ impl App {
                         px += 6.0;
                     }
                     painter.text(
-                        Pos2::new(geo.text_left - 8.0, y + m.line_h * 0.5),
+                        Pos2::new(geo.text_x - 8.0, y + m.line_h * 0.5),
                         Align2::RIGHT_CENTER,
                         "HPg",
                         FontId::new(m.size * 0.72, theme::mono_family(Style::default())),
@@ -3685,94 +5581,228 @@ impl App {
                     );
                 }
 
-                // selection extent on this visual line
-                let mut sel_lo = None;
-                if let Some((a, b)) = sel {
-                    if l.para >= a.p && l.para <= b.p {
-                        let lo = if l.para == a.p { a.c.max(l.start) } else { l.start };
-                        let hi = if l.para == b.p { b.c.min(l.end) } else { l.end };
-                        if lo < hi {
-                            sel_lo = Some((lo, hi));
+                match l.kind {
+                    VLineKind::Text { start, end } => {
+                        let x0 = self.line_x(l.para, start, end, geo, m, doc);
+                        let sel_lo = sel.and_then(|(a, b)| {
+                            if l.para >= a.p && l.para <= b.p {
+                                let lo = if l.para == a.p { a.c.max(start) } else { start };
+                                let hi = if l.para == b.p { b.c.min(end) } else { end };
+                                (lo < hi).then_some((lo, hi))
+                            } else {
+                                None
+                            }
+                        });
+                        self.draw_styled_span(
+                            painter, &p.chars, start, end, x0, y, sel_lo, m, pal,
+                        );
+                        if i == cursor_line {
+                            let show =
+                                self.screenshot.is_some() || (self.time * 1.7).fract() < 0.62;
+                            if show {
+                                let cc = doc.cursor.c.min(end).max(start);
+                                let cx = x0 + (cc - start) as f32 * m.char_w;
+                                painter.rect_filled(
+                                    Rect::from_min_size(
+                                        Pos2::new(cx, y),
+                                        Vec2::new(m.char_w, m.line_h),
+                                    ),
+                                    0.0,
+                                    pal.fg,
+                                );
+                                if cc < end {
+                                    let ch = p.chars[cc];
+                                    painter.text(
+                                        Pos2::new(cx, y + m.text_dy),
+                                        Align2::LEFT_TOP,
+                                        ch.c.to_string(),
+                                        FontId::new(m.glyph, theme::mono_family(ch.style)),
+                                        pal.bg,
+                                    );
+                                }
+                            }
                         }
                     }
-                }
-                if let Some((lo, hi)) = sel_lo {
-                    let rx = x0 + (lo - l.start) as f32 * m.char_w;
-                    painter.rect_filled(
-                        Rect::from_min_size(
-                            Pos2::new(rx, y + 1.0),
-                            Vec2::new((hi - lo) as f32 * m.char_w, m.line_h - 2.0),
-                        ),
-                        0.0,
-                        pal.sel_bg,
-                    );
-                }
-
-                let mut x = x0;
-                let mut idx = l.start;
-                while idx < l.end {
-                    let selected = sel_lo
-                        .map(|(lo, hi)| idx >= lo && idx < hi)
-                        .unwrap_or(false);
-                    let style = doc.paras[l.para].chars[idx].style;
-                    let mut j = idx + 1;
-                    while j < l.end {
-                        let s2 = doc.paras[l.para].chars[j].style;
-                        let sel2 = sel_lo.map(|(lo, hi)| j >= lo && j < hi).unwrap_or(false);
-                        if s2 != style || sel2 != selected {
-                            break;
+                    VLineKind::TableTop
+                    | VLineKind::TableSep { .. }
+                    | VLineKind::TableBottom => {
+                        if let Some(table) = &p.table {
+                            let col_chars = table_col_chars(table, geo.content_cols);
+                            let borders_x = table_border_xs(&col_chars, geo.text_x, m.char_w);
+                            let x_left = *borders_x.first().unwrap_or(&geo.text_x);
+                            let x_right = *borders_x.last().unwrap_or(&geo.text_x);
+                            let y_mid = y + m.line_h * 0.5;
+                            let stroke = if table.borders {
+                                Stroke::new(1.0_f32, pal.fg)
+                            } else {
+                                Stroke::new(1.0_f32, pal.dim)
+                            };
+                            match l.kind {
+                                VLineKind::TableTop => {
+                                    draw_table_h_line(
+                                        painter,
+                                        x_left,
+                                        x_right,
+                                        y_mid,
+                                        stroke,
+                                        !table.borders,
+                                    );
+                                    for &bx in &borders_x {
+                                        draw_table_v_line(
+                                            painter,
+                                            bx,
+                                            y_mid,
+                                            row_bottom,
+                                            stroke,
+                                            !table.borders,
+                                        );
+                                    }
+                                }
+                                VLineKind::TableBottom => {
+                                    draw_table_h_line(
+                                        painter,
+                                        x_left,
+                                        x_right,
+                                        y_mid,
+                                        stroke,
+                                        !table.borders,
+                                    );
+                                    for &bx in &borders_x {
+                                        draw_table_v_line(
+                                            painter,
+                                            bx,
+                                            y,
+                                            y_mid,
+                                            stroke,
+                                            !table.borders,
+                                        );
+                                    }
+                                }
+                                VLineKind::TableSep { header, .. } => {
+                                    if header && table.borders {
+                                        draw_table_h_line(
+                                            painter,
+                                            x_left,
+                                            x_right,
+                                            y_mid - 1.5,
+                                            stroke,
+                                            false,
+                                        );
+                                        draw_table_h_line(
+                                            painter,
+                                            x_left,
+                                            x_right,
+                                            y_mid + 1.5,
+                                            stroke,
+                                            false,
+                                        );
+                                    } else {
+                                        draw_table_h_line(
+                                            painter,
+                                            x_left,
+                                            x_right,
+                                            y_mid,
+                                            stroke,
+                                            !table.borders,
+                                        );
+                                    }
+                                    for &bx in &borders_x {
+                                        draw_table_v_line(
+                                            painter,
+                                            bx,
+                                            y,
+                                            row_bottom,
+                                            stroke,
+                                            !table.borders,
+                                        );
+                                    }
+                                }
+                                _ => {}
+                            }
                         }
-                        j += 1;
                     }
-                    let text: String = doc.paras[l.para].chars[idx..j]
-                        .iter()
-                        .map(|c| c.c)
-                        .collect();
-                    let font = FontId::new(m.glyph, theme::mono_family(style));
-                    let color = if selected { pal.sel_fg } else { pal.fg };
-                    paint_cells(painter, x, y + m.text_dy, &text, &font, color, m.char_w);
-                    if style.underline {
-                        painter.line_segment(
-                            [
-                                Pos2::new(x, y + m.line_h * 0.86),
-                                Pos2::new(
-                                    x + (j - idx) as f32 * m.char_w,
-                                    y + m.line_h * 0.86,
-                                ),
-                            ],
-                            Stroke::new((m.size * 0.06).max(0.8), color),
-                        );
-                    }
-                    if self.show_codes && j < l.end {
-                        let _ = &doc.paras[l.para].chars[j];
-                    }
-                    x += (j - idx) as f32 * m.char_w;
-                    idx = j;
-                }
-
-                // cursor
-                if i == cursor_line {
-                    let show = self.screenshot.is_some() || (self.time * 1.7).fract() < 0.62;
-                    if show {
-                        let cc = doc.cursor.c.min(l.end).max(l.start);
-                        let cx = x0 + (cc - l.start) as f32 * m.char_w;
-                        painter.rect_filled(
-                            Rect::from_min_size(
-                                Pos2::new(cx, y),
-                                Vec2::new(m.char_w, m.line_h),
-                            ),
-                            0.0,
-                            pal.fg,
-                        );
-                        if cc < l.end {
-                            let ch = doc.paras[l.para].chars[cc];
-                            painter.text(
-                                Pos2::new(cx, y + m.text_dy),
-                                Align2::LEFT_TOP,
-                                ch.c.to_string(),
-                                FontId::new(m.glyph, theme::mono_family(ch.style)),
-                                pal.bg,
-                            );
+                    VLineKind::TableRow { row, sub } => {
+                        if let Some(table) = &p.table {
+                            let col_chars = table_col_chars(table, geo.content_cols);
+                            let offsets = table_col_offsets(&col_chars);
+                            let borders_x = table_border_xs(&col_chars, geo.text_x, m.char_w);
+                            let stroke = if table.borders {
+                                Stroke::new(1.0_f32, pal.fg)
+                            } else {
+                                Stroke::new(1.0_f32, pal.dim)
+                            };
+                            for &bx in &borders_x {
+                                draw_table_v_line(
+                                    painter,
+                                    bx,
+                                    y,
+                                    row_bottom,
+                                    stroke,
+                                    !table.borders,
+                                );
+                            }
+                            if let Some(cells) = table.rows.get(row) {
+                                for (ci, cell) in cells.iter().enumerate() {
+                                    let (cx_col, cw, inner_w) =
+                                        offsets.get(ci).copied().unwrap_or((1, 4, 4));
+                                    let ranges =
+                                        crate::model::wrap_cell_ranges(&cell.chars, inner_w);
+                                    let pad = cell_pad(cw);
+                                    if let Some(&(start, end)) = ranges.get(sub) {
+                                        let align_off =
+                                            cell_align_offset(cell.align, inner_w, end - start);
+                                        let x0 = geo.text_x
+                                            + (cx_col + pad + align_off) as f32 * m.char_w;
+                                        let sel_lo = sel.and_then(|(a, b)| {
+                                            cell_sel_range(l.para, row, ci, start, end, a, b)
+                                        });
+                                        self.draw_styled_span(
+                                            painter,
+                                            &cell.chars,
+                                            start,
+                                            end,
+                                            x0,
+                                            y,
+                                            sel_lo,
+                                            m,
+                                            pal,
+                                        );
+                                        if i == cursor_line
+                                            && doc.cursor.p == l.para
+                                            && doc.cursor.row == row
+                                            && doc.cursor.col == ci
+                                        {
+                                            let show = self.screenshot.is_some()
+                                                || (self.time * 1.7).fract() < 0.62;
+                                            if show {
+                                                let cc = doc.cursor.c.min(end).max(start);
+                                                let cur_x = x0 + (cc - start) as f32 * m.char_w;
+                                                painter.rect_filled(
+                                                    Rect::from_min_size(
+                                                        Pos2::new(cur_x, y),
+                                                        Vec2::new(m.char_w, m.line_h),
+                                                    ),
+                                                    0.0,
+                                                    pal.fg,
+                                                );
+                                                if cc < end {
+                                                    let ch = cell.chars[cc];
+                                                    painter.text(
+                                                        Pos2::new(cur_x, y + m.text_dy),
+                                                        Align2::LEFT_TOP,
+                                                        ch.c.to_string(),
+                                                        FontId::new(
+                                                            m.glyph,
+                                                            theme::mono_family(ch.style),
+                                                        ),
+                                                        pal.bg,
+                                                    );
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
                         }
                     }
                 }
@@ -3791,7 +5821,19 @@ impl App {
             if resp.clicked() {
                 if let Some(pos) = resp.interact_pointer_pos() {
                     let p = self.pos_at(pos, geo, m);
-                    acts.push(Act::Pointer(p, false));
+                    let (_, _, word) = current_word(doc, p);
+                    let trimmed = word.trim_matches('\'');
+                    if self.mark_spelling
+                        && !trimmed.is_empty()
+                        && !self.ignored.contains(&trimmed.to_lowercase())
+                        && dict::flags(&self.dict, trimmed)
+                    {
+                        // A plain left click on a marked word opens its
+                        // correction list; no right-click anywhere.
+                        acts.push(Act::FixAt(p));
+                    } else {
+                        acts.push(Act::Pointer(p, false));
+                    }
                 }
             } else if resp.drag_started() {
                 if let Some(pos) = resp.interact_pointer_pos() {
@@ -3807,6 +5849,20 @@ impl App {
                     acts.push(Act::Pointer(p, true));
                 }
             }
+            if resp.secondary_clicked() {
+                if let Some(pos) = resp.interact_pointer_pos() {
+                    let p = self.pos_at(pos, geo, m);
+                    let (_, _, word) = current_word(doc, p);
+                    let trimmed = word.trim_matches('\'');
+                    if self.mark_spelling
+                        && !trimmed.is_empty()
+                        && !self.ignored.contains(&trimmed.to_lowercase())
+                        && dict::flags(&self.dict, trimmed)
+                    {
+                        acts.push(Act::FixAt(p));
+                    }
+                }
+            }
         }
 
         if interactive {
@@ -3814,6 +5870,52 @@ impl App {
             if scroll.abs() > 0.1 {
                 let steps = ((scroll.abs() / m.line_h).round() as i32).max(1);
                 acts.push(Act::Scroll(if scroll > 0.0 { steps } else { -steps }));
+            }
+        }
+    }
+
+    /// A dashed underline under each word the dictionary does not know.
+    /// Dashes keep the mark distinct from real underlining, and the colour
+    /// keeps it visible on every palette.
+    #[allow(clippy::too_many_arguments)]
+    fn draw_marks_range(
+        &self,
+        painter: &egui::Painter,
+        chars: &[Ch],
+        range_start: usize,
+        range_end: usize,
+        x0: f32,
+        y: f32,
+        m: &Metrics,
+        pal: &Palette,
+    ) {
+        let mut k = range_start;
+        while k < range_end {
+            if !dict::is_word_char(chars[k].c) {
+                k += 1;
+                continue;
+            }
+            let start = k;
+            while k < range_end && dict::is_word_char(chars[k].c) {
+                k += 1;
+            }
+            let word: String = chars[start..k].iter().map(|c| c.c).collect();
+            let trimmed = word.trim_matches('\'');
+            if trimmed.is_empty()
+                || self.ignored.contains(&trimmed.to_lowercase())
+                || !dict::flags(&self.dict, trimmed)
+            {
+                continue;
+            }
+            let x1 = x0 + (start - range_start) as f32 * m.char_w;
+            let x2 = x0 + (k - range_start) as f32 * m.char_w;
+            let yy = y + m.line_h * 0.93;
+            let stroke = Stroke::new((m.size * 0.07).max(1.2), pal.mark);
+            let mut px = x1;
+            while px < x2 {
+                let end = (px + 4.0).min(x2);
+                painter.line_segment([Pos2::new(px, yy), Pos2::new(end, yy)], stroke);
+                px += 7.0;
             }
         }
     }
@@ -3832,12 +5934,55 @@ impl App {
         }
         let row = (row as usize).min(self.lines.len().saturating_sub(1));
         let l = self.lines[row];
-        let x0 = self.line_x(&l, geo, m, doc);
-        let col = ((pos.x - x0) / m.char_w).round() as i32;
-        let col = col.clamp(0, (l.end - l.start) as i32) as usize;
-        Pos {
-            p: l.para,
-            c: l.start + col,
+        match l.kind {
+            VLineKind::Text { start, end } => {
+                let x0 = self.line_x(l.para, start, end, geo, m, doc);
+                let col = ((pos.x - x0) / m.char_w).round() as i32;
+                let col = col.clamp(0, (end - start) as i32) as usize;
+                Pos::new(l.para, start + col)
+            }
+            VLineKind::TableRow { row: tr, sub } => {
+                let Some(table) = &doc.paras[l.para].table else {
+                    return Pos::new(l.para, 0);
+                };
+                let col_chars = table_col_chars(table, geo.content_cols);
+                let offsets = table_col_offsets(&col_chars);
+                let click_col = ((pos.x - geo.text_x) / m.char_w).floor();
+                let mut chosen = offsets.len().saturating_sub(1);
+                for (ci, &(cx, cw, _)) in offsets.iter().enumerate() {
+                    if click_col < (cx + cw) as f32 {
+                        chosen = ci;
+                        break;
+                    }
+                }
+                let (cx, cw, inner_w) = offsets[chosen];
+                let cell = &table.rows[tr][chosen];
+                let ranges = crate::model::wrap_cell_ranges(&cell.chars, inner_w);
+                let target_sub = sub.min(ranges.len().saturating_sub(1));
+                let (start, end) = ranges[target_sub];
+                let align_off = cell_align_offset(cell.align, inner_w, end - start);
+                let x0 = geo.text_x + (cx + cell_pad(cw) + align_off) as f32 * m.char_w;
+                let c = (((pos.x - x0) / m.char_w).round() as i32)
+                    .clamp(0, (end - start) as i32) as usize;
+                Pos::cell(l.para, tr, chosen, start + c)
+            }
+            VLineKind::TableTop => Pos::cell(l.para, 0, 0, 0),
+            VLineKind::TableSep { row: r, .. } => {
+                let nr = doc.paras[l.para]
+                    .table
+                    .as_ref()
+                    .map(|t| (r + 1).min(t.rows.len().saturating_sub(1)))
+                    .unwrap_or(0);
+                Pos::cell(l.para, nr, 0, 0)
+            }
+            VLineKind::TableBottom => {
+                let r = doc.paras[l.para]
+                    .table
+                    .as_ref()
+                    .map(|t| t.rows.len().saturating_sub(1))
+                    .unwrap_or(0);
+                Pos::cell(l.para, r, 0, 0)
+            }
         }
     }
 
@@ -3860,19 +6005,63 @@ impl App {
                 chunks.push(CodeChunk {
                     text: "[HPg]".to_string(),
                     is_code: true,
-                    pos: Pos { p: pi, c: 0 },
+                    pos: Pos::new(pi, 0),
                 });
+            }
+            if let Some(table) = &p.table {
+                chunks.push(CodeChunk {
+                    text: format!("[Tbl Def:{}x{}]", table.rows.len(), table.cols),
+                    is_code: true,
+                    pos: Pos::cell(pi, 0, 0, 0),
+                });
+                for (ri, r) in table.rows.iter().enumerate() {
+                    chunks.push(CodeChunk {
+                        text: "[Row]".to_string(),
+                        is_code: true,
+                        pos: Pos::cell(pi, ri, 0, 0),
+                    });
+                    for (ci, cell) in r.iter().enumerate() {
+                        chunks.push(CodeChunk {
+                            text: format!("[Cell {}]", Table::cell_address(ri, ci)),
+                            is_code: true,
+                            pos: Pos::cell(pi, ri, ci, 0),
+                        });
+                        push_char_code_chunks(
+                            &cell.chars,
+                            pi,
+                            ri,
+                            ci,
+                            doc.base_font,
+                            doc.base_size,
+                            &mut cur_font,
+                            &mut cur_size,
+                            &mut cur_style,
+                            &mut chunks,
+                        );
+                    }
+                }
+                chunks.push(CodeChunk {
+                    text: "[Tbl Off] ".to_string(),
+                    is_code: true,
+                    pos: doc.para_end_pos(pi),
+                });
+                continue;
             }
             match p.align {
                 Align::Center => chunks.push(CodeChunk {
                     text: "[Center]".to_string(),
                     is_code: true,
-                    pos: Pos { p: pi, c: 0 },
+                    pos: Pos::new(pi, 0),
                 }),
                 Align::Right => chunks.push(CodeChunk {
                     text: "[Right]".to_string(),
                     is_code: true,
-                    pos: Pos { p: pi, c: 0 },
+                    pos: Pos::new(pi, 0),
+                }),
+                Align::Full => chunks.push(CodeChunk {
+                    text: "[Just:Full]".to_string(),
+                    is_code: true,
+                    pos: Pos::new(pi, 0),
                 }),
                 Align::Left => {}
             }
@@ -3880,54 +6069,25 @@ impl App {
                 chunks.push(CodeChunk {
                     text: format!("[Indent {}]", p.indent),
                     is_code: true,
-                    pos: Pos { p: pi, c: 0 },
+                    pos: Pos::new(pi, 0),
                 });
             }
-            for (ci, ch) in p.chars.iter().enumerate() {
-                let pos = Pos { p: pi, c: ci };
-                if ch.style.font != cur_font || ch.style.size != cur_size {
-                    let f = ch.style.font.unwrap_or(doc.base_font);
-                    let s = ch.style.size.unwrap_or(doc.base_size);
-                    chunks.push(CodeChunk {
-                        text: format!("[Font:{} {}pt]", theme::URW_FACES[f].wp_name, s),
-                        is_code: true,
-                        pos,
-                    });
-                    cur_font = ch.style.font;
-                    cur_size = ch.style.size;
-                }
-                if ch.style.bold != cur_style.bold {
-                    chunks.push(CodeChunk {
-                        text: if ch.style.bold { "[Bold On]".into() } else { "[Bold Off]".into() },
-                        is_code: true,
-                        pos,
-                    });
-                }
-                if ch.style.underline != cur_style.underline {
-                    chunks.push(CodeChunk {
-                        text: if ch.style.underline { "[Und On]".into() } else { "[Und Off]".into() },
-                        is_code: true,
-                        pos,
-                    });
-                }
-                if ch.style.italic != cur_style.italic {
-                    chunks.push(CodeChunk {
-                        text: if ch.style.italic { "[Ital On]".into() } else { "[Ital Off]".into() },
-                        is_code: true,
-                        pos,
-                    });
-                }
-                cur_style = ch.style;
-                chunks.push(CodeChunk {
-                    text: ch.c.to_string(),
-                    is_code: false,
-                    pos,
-                });
-            }
+            push_char_code_chunks(
+                &p.chars,
+                pi,
+                0,
+                0,
+                doc.base_font,
+                doc.base_size,
+                &mut cur_font,
+                &mut cur_size,
+                &mut cur_style,
+                &mut chunks,
+            );
             chunks.push(CodeChunk {
                 text: "[HRt] ".to_string(),
                 is_code: true,
-                pos: Pos { p: pi, c: p.chars.len() },
+                pos: Pos::new(pi, p.chars.len()),
             });
         }
         chunks
@@ -4048,17 +6208,31 @@ impl App {
 
     fn draw_status(&self, painter: &egui::Painter, geo: &Geo, m: &Metrics, pal: &Palette) {
         let doc = self.doc();
-        let cursor_line = line_for_pos(&self.lines, doc.cursor);
-        let mut page = 1usize;
-        let mut page_start = 0usize;
-        for (i, l) in self.lines.iter().enumerate() {
-            if i > 0 && doc.paras[l.para].page_break && l.start == 0 && i <= cursor_line {
-                page += 1;
-                page_start = i;
-            }
-        }
+        let cursor_line = line_for_pos(doc, &self.lines, geo.content_cols, doc.cursor);
+        let (page, page_start) = self.printed_page_info(cursor_line);
         let line = &self.lines[cursor_line];
-        let col = doc.cursor.c.saturating_sub(line.start) + doc.paras[line.para].indent as usize;
+        let col = match line.kind {
+            VLineKind::Text { start, .. } => {
+                doc.cursor.c.saturating_sub(start) + doc.paras[line.para].indent as usize
+            }
+            VLineKind::TableRow { .. } => {
+                if let Some(table) = doc.paras[line.para].table.as_ref() {
+                    let col_chars = table_col_chars(table, geo.content_cols);
+                    let offsets = table_col_offsets(&col_chars);
+                    let (cx, cw, inner_w) =
+                        offsets.get(doc.cursor.col).copied().unwrap_or((1, 4, 4));
+                    let cell = &table.rows[doc.cursor.row][doc.cursor.col];
+                    let ranges = crate::model::wrap_cell_ranges(&cell.chars, inner_w);
+                    let sub = subline_for_cell_offset(&ranges, doc.cursor.c);
+                    let (start, end) = ranges.get(sub).copied().unwrap_or((0, 0));
+                    let align_off = cell_align_offset(cell.align, inner_w, end - start);
+                    cx + cell_pad(cw) + align_off + doc.cursor.c.saturating_sub(start)
+                } else {
+                    0
+                }
+            }
+            _ => 0,
+        };
         let ln_in = 1.0 + (cursor_line - page_start) as f32 / 6.0;
         let pos_in = 1.0 + col as f32 / 10.0;
         let font = FontId::new(m.glyph, theme::mono_family(Style::default()));
@@ -4070,12 +6244,15 @@ impl App {
             inches(pos_in)
         );
         // WordPerfect keeps the position block five character cells in from
-        // the right edge, leaving room for the "Pos" value to grow.
-        let status_right =
-            geo.text_left + (geo.content_cols.saturating_sub(5)) as f32 * m.char_w;
+        // the right edge, leaving room for the "Pos" value to grow. The
+        // status line spans the window even when the text column is capped
+        // by the paper width.
+        let status_right = geo.screen.right() - chrome::PAD - 5.0 * m.char_w;
+        let status_text_w = text.chars().count() as f32 * m.char_w;
+        let status_left = status_right - status_text_w;
         paint_cells(
             painter,
-            status_right - text.chars().count() as f32 * m.char_w,
+            status_left,
             geo.status_y + m.text_dy - 1.0,
             &text,
             &font,
@@ -4103,12 +6280,42 @@ impl App {
         } else {
             flags.join("  ")
         };
+        if left.is_empty() {
+            // A quiet, always-there clue: with the cursor in a marked word,
+            // say how to fix it without a mouse.
+            let (_, _, word) = current_word(doc, doc.cursor);
+            let trimmed = word.trim_matches('\'');
+            if self.mark_spelling
+                && !trimmed.is_empty()
+                && !self.ignored.contains(&trimmed.to_lowercase())
+                && dict::flags(&self.dict, trimmed)
+            {
+                left = format!("Ctrl+F2 fixes \"{}\"", trimmed);
+            }
+        }
+        if left.is_empty() && doc.is_in_table() {
+            left = format!(
+                "Cell {}  (Alt+F7 to edit)",
+                Table::cell_address(doc.cursor.row, doc.cursor.col)
+            );
+        }
         if left.is_empty() && doc.path.is_some() {
             // The manual: once saved, the filename sits at the left end of
             // the status line.
             left = doc.name.clone();
         }
         if !left.is_empty() {
+            // On a narrow window a long message would run into the position
+            // block on the right; cut it with an ellipsis instead.
+            let max_chars =
+                (((status_left - geo.text_left - 8.0) / m.char_w).floor()).max(0.0) as usize;
+            if left.chars().count() > max_chars {
+                left = left
+                    .chars()
+                    .take(max_chars.saturating_sub(3))
+                    .collect::<String>();
+                left.push_str("...");
+            }
             paint_cells(
                 painter,
                 geo.text_left,
@@ -4151,7 +6358,7 @@ impl App {
             ("Shift+F3", "Switch"),
             ("Shift+F5", "Date"),
             ("Shift+F6", "Center"),
-            ("Shift+F7", "Print"),
+            ("Shift+F7", "Preview"),
             ("Shift+F10", "Open"),
             ("Esc,=", "Menu"),
         ];
@@ -4184,14 +6391,11 @@ impl App {
             Vec2::new(geo.screen.width(), geo.bar_h),
         );
         let font = FontId::new(m.glyph, theme::mono_family(Style::default()));
+        let gap = self.menu_gap(geo, m);
         let mut x = geo.text_left;
         let mut left = geo.text_left;
         for (i, menu) in self.menus.iter().enumerate() {
-            let tw = painter
-                .layout_no_wrap(menu.title.to_owned(), font.clone(), pal.fg)
-                .size()
-                .x;
-            let w = tw + m.char_w;
+            let w = menu.title.chars().count() as f32 * m.char_w + gap;
             if i == mi {
                 left = x;
                 break;
@@ -4333,6 +6537,7 @@ impl App {
         };
         let page = match &self.overlay {
             Overlay::Preview(p) => *p,
+            Overlay::Print(st) => st.origin_preview.unwrap_or(0),
             _ => 0,
         };
         painter.rect_filled(geo.screen, 0.0, Color32::from_rgb(28, 28, 34));
@@ -4340,20 +6545,22 @@ impl App {
             Pos2::new(geo.screen.left(), geo.screen.top() + 34.0),
             Pos2::new(geo.screen.right(), geo.screen.bottom() - 46.0),
         );
-        preview::draw(ui.ctx(), painter, prev, page, area, pal);
-        let font = FontId::new(m.size * 0.9, theme::mono_family(Style::default()));
-        painter.text(
-            Pos2::new(geo.screen.center().x, geo.screen.top() + 18.0),
-            Align2::CENTER_CENTER,
-            format!(
-                "PRINT PREVIEW   {}   Page {} of {}",
-                prev.title,
-                page + 1,
-                prev.pages.len()
-            ),
-            font.clone(),
-            Color32::from_rgb(210, 210, 210),
+        preview::draw(
+            ui.ctx(),
+            painter,
+            prev,
+            page,
+            area,
+            pal,
+            self.preview_zoom,
+            self.preview_scroll,
         );
+        self.preview_scroll_max = preview::scroll_max(prev, area, self.preview_zoom);
+        let zoom_label = match self.preview_zoom {
+            0 => "Full page",
+            2 => "Fit width",
+            _ => "100%",
+        };
         let left = Rect::from_min_size(
             Pos2::new(geo.screen.left() + 10.0, geo.screen.top() + 8.0),
             Vec2::new(112.0, 26.0),
@@ -4387,17 +6594,108 @@ impl App {
             painter,
             right.center(),
             m.size * 0.75,
-            "P",
-            "Export PDF",
+            "E",
+            "Save PDF",
             Color32::from_rgb(225, 225, 238),
             Color32::from_rgb(180, 180, 195),
         );
+        let print = Rect::from_min_size(
+            Pos2::new(geo.screen.right() - 286.0, geo.screen.top() + 8.0),
+            Vec2::new(136.0, 26.0),
+        );
+        if ui
+            .interact(print, Id::new("preview-print"), Sense::click())
+            .clicked()
+        {
+            acts.push(Act::PrintFromPreview(page));
+        }
+        paint_key_label(
+            painter,
+            print.center(),
+            m.size * 0.75,
+            "P",
+            "Print",
+            Color32::from_rgb(225, 225, 238),
+            Color32::from_rgb(180, 180, 195),
+        );
+
+        let title_left = left.right() + 12.0;
+        let title_right = print.left() - 12.0;
+        if title_right > title_left + 40.0 {
+            let label = if title_right - title_left >= 470.0 {
+                format!(
+                    "PRINT PREVIEW   {}   Page {} of {}   {}",
+                    prev.title,
+                    page + 1,
+                    prev.pages.len(),
+                    zoom_label
+                )
+            } else {
+                format!(
+                    "Page {} of {}   {}",
+                    page + 1,
+                    prev.pages.len(),
+                    zoom_label
+                )
+            };
+            let galley = fitted_galley(
+                painter,
+                &label,
+                theme::mono_family(Style::default()),
+                m.size * 0.9,
+                title_right - title_left,
+                Color32::from_rgb(210, 210, 210),
+            );
+            painter.galley(
+                Pos2::new(
+                    title_left + (title_right - title_left - galley.size().x) * 0.5,
+                    geo.screen.top() + 18.0 - galley.size().y * 0.5,
+                ),
+                galley,
+                Color32::from_rgb(210, 210, 210),
+            );
+        }
+        let zoom_y = geo.screen.bottom() - 23.0;
+        let zoom_cx = geo.screen.center().x;
+        for (i, label) in ["Full", "100%", "Fit"].iter().enumerate() {
+            let r = Rect::from_center_size(
+                Pos2::new(zoom_cx + (i as f32 - 1.0) * 54.0, zoom_y),
+                Vec2::new(50.0, 22.0),
+            );
+            let active = self.preview_zoom as usize == i;
+            if active {
+                painter.rect_filled(r, 3.0, Color32::from_rgb(64, 64, 82));
+                painter.rect_stroke(
+                    r,
+                    3.0,
+                    Stroke::new(1.0_f32, Color32::from_rgb(140, 140, 160)),
+                    egui::StrokeKind::Inside,
+                );
+            }
+            if ui
+                .interact(r, Id::new(("previewzoom", i)), Sense::click())
+                .clicked()
+            {
+                acts.push(Act::PreviewZoom(i as u8));
+            }
+            painter.text(
+                r.center(),
+                Align2::CENTER_CENTER,
+                *label,
+                FontId::new(m.size * 0.62, theme::mono_family(Style::default())),
+                if active {
+                    Color32::from_rgb(240, 240, 250)
+                } else {
+                    Color32::from_rgb(170, 170, 185)
+                },
+            );
+        }
         let prev = Rect::from_min_size(
-            Pos2::new(geo.screen.center().x - 170.0, geo.screen.bottom() - 34.0),
+            Pos2::new(geo.screen.center().x - 260.0, geo.screen.bottom() - 34.0),
             Vec2::new(90.0, 22.0),
         );
         let next = Rect::from_min_size(
-            Pos2::new(geo.screen.center().x + 80.0, geo.screen.bottom() - 34.0),
+            Pos2::new(geo.screen.center().x + 170.0, geo.screen.bottom() - 34.0),
             Vec2::new(90.0, 22.0),
         );
         for (r, key, desc, key_first, delta) in [
@@ -4519,6 +6817,162 @@ fn refresh_entries(f: &mut FileState) {
     }
 }
 
+fn cell_align_offset(align: Align, inner_w: usize, line_len: usize) -> usize {
+    match align {
+        Align::Left | Align::Full => 0,
+        Align::Center => inner_w.saturating_sub(line_len) / 2,
+        Align::Right => inner_w.saturating_sub(line_len),
+    }
+}
+
+fn cell_sel_range(
+    p: usize,
+    row: usize,
+    col: usize,
+    start: usize,
+    end: usize,
+    a: Pos,
+    b: Pos,
+) -> Option<(usize, usize)> {
+    let cur_start = Pos::cell(p, row, col, start);
+    let cur_end = Pos::cell(p, row, col, end);
+    if b < cur_start || a > cur_end {
+        return None;
+    }
+    let lo = if a.p == p && a.row == row && a.col == col {
+        a.c.max(start)
+    } else {
+        start
+    };
+    let hi = if b.p == p && b.row == row && b.col == col {
+        b.c.min(end)
+    } else {
+        end
+    };
+    (lo < hi).then_some((lo, hi))
+}
+
+fn table_border_xs(col_chars: &[usize], text_x: f32, char_w: f32) -> Vec<f32> {
+    let mut xs = Vec::with_capacity(col_chars.len() + 1);
+    let mut col_pos = 0usize;
+    xs.push(text_x + 0.5 * char_w);
+    for &w in col_chars {
+        col_pos += w + 1;
+        xs.push(text_x + (col_pos as f32 + 0.5) * char_w);
+    }
+    xs
+}
+
+fn draw_table_h_line(
+    painter: &egui::Painter,
+    x1: f32,
+    x2: f32,
+    y: f32,
+    stroke: Stroke,
+    dashed: bool,
+) {
+    if !dashed {
+        painter.line_segment([Pos2::new(x1, y), Pos2::new(x2, y)], stroke);
+    } else {
+        let mut px = x1;
+        while px < x2 {
+            painter.line_segment([Pos2::new(px, y), Pos2::new((px + 2.0).min(x2), y)], stroke);
+            px += 6.0;
+        }
+    }
+}
+
+fn draw_table_v_line(
+    painter: &egui::Painter,
+    x: f32,
+    y1: f32,
+    y2: f32,
+    stroke: Stroke,
+    dashed: bool,
+) {
+    if !dashed {
+        painter.line_segment([Pos2::new(x, y1), Pos2::new(x, y2)], stroke);
+    } else {
+        let mut py = y1;
+        while py < y2 {
+            painter.line_segment([Pos2::new(x, py), Pos2::new(x, (py + 2.0).min(y2))], stroke);
+            py += 6.0;
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn push_char_code_chunks(
+    chars: &[Ch],
+    pi: usize,
+    row: usize,
+    col: usize,
+    base_font: usize,
+    base_size: u8,
+    cur_font: &mut Option<usize>,
+    cur_size: &mut Option<u8>,
+    cur_style: &mut Style,
+    chunks: &mut Vec<CodeChunk>,
+) {
+    for (ci, ch) in chars.iter().enumerate() {
+        let pos = Pos::cell(pi, row, col, ci);
+        if ch.style.font != *cur_font || ch.style.size != *cur_size {
+            let f = ch.style.font.unwrap_or(base_font);
+            let s = ch.style.size.unwrap_or(base_size);
+            chunks.push(CodeChunk {
+                text: format!("[Font:{} {}pt]", theme::URW_FACES[f].wp_name, s),
+                is_code: true,
+                pos,
+            });
+            *cur_font = ch.style.font;
+            *cur_size = ch.style.size;
+        }
+        if ch.style.bold != cur_style.bold {
+            chunks.push(CodeChunk {
+                text: if ch.style.bold {
+                    "[Bold On]".into()
+                } else {
+                    "[Bold Off]".into()
+                },
+                is_code: true,
+                pos,
+            });
+        }
+        if ch.style.underline != cur_style.underline {
+            chunks.push(CodeChunk {
+                text: if ch.style.underline {
+                    "[Und On]".into()
+                } else {
+                    "[Und Off]".into()
+                },
+                is_code: true,
+                pos,
+            });
+        }
+        if ch.style.italic != cur_style.italic {
+            chunks.push(CodeChunk {
+                text: if ch.style.italic {
+                    "[Ital On]".into()
+                } else {
+                    "[Ital Off]".into()
+                },
+                is_code: true,
+                pos,
+            });
+        }
+        *cur_style = ch.style;
+        chunks.push(CodeChunk {
+            text: if ch.c == '\n' {
+                "[HRt]".to_string()
+            } else {
+                ch.c.to_string()
+            },
+            is_code: ch.c == '\n',
+            pos,
+        });
+    }
+}
+
 fn find_in_doc(
     doc: &Doc,
     needle: &str,
@@ -4527,69 +6981,115 @@ fn find_in_doc(
     wrap: bool,
 ) -> Option<(Pos, Pos)> {
     let needle: Vec<char> = needle.chars().collect();
-    if needle.is_empty() {
+    if needle.is_empty() || doc.paras.is_empty() {
         return None;
     }
-    let n = doc.paras.len();
-    if n == 0 {
+    let mut segments: Vec<Pos> = Vec::new();
+    for (pi, p) in doc.paras.iter().enumerate() {
+        if let Some(table) = &p.table {
+            for r in 0..table.rows.len() {
+                for c in 0..table.cols {
+                    segments.push(Pos::cell(pi, r, c, 0));
+                }
+            }
+        } else {
+            segments.push(Pos::new(pi, 0));
+        }
+    }
+    if segments.is_empty() {
         return None;
     }
-    let from_p = from.p.min(n - 1);
+    let start_idx = segments
+        .iter()
+        .position(|s| s.p == from.p && s.row == from.row && s.col == from.col)
+        .unwrap_or(0);
+    let n = segments.len();
     let order: Vec<usize> = if backward {
-        let mut v: Vec<usize> = (0..=from_p).rev().collect();
+        let mut v: Vec<usize> = (0..=start_idx).rev().collect();
         if wrap {
-            v.extend((from_p + 1..n).rev());
+            v.extend((start_idx + 1..n).rev());
         }
         v
     } else {
-        let mut v: Vec<usize> = (from_p..n).collect();
+        let mut v: Vec<usize> = (start_idx..n).collect();
         if wrap {
-            v.extend(0..from_p);
+            v.extend(0..start_idx);
         }
         v
     };
-    for p in order {
-        let chars: Vec<char> = doc.paras[p].chars.iter().map(|c| c.c).collect();
+    let before_hi = from.c.checked_sub(needle.len());
+    for seg_i in order {
+        let seg = segments[seg_i];
+        let chars: Vec<char> = doc.chars_at(seg).iter().map(|c| c.c).collect();
         if chars.len() < needle.len() {
             continue;
         }
-        let max_start = chars.len() - needle.len();
-        let found = if backward {
-            let limit = if p == from_p {
-                from.c.min(chars.len())
-            } else {
-                chars.len()
-            };
-            let mut best = None;
-            for s in 0..=max_start {
-                if s + needle.len() <= limit && eq_at(&chars, s, &needle) {
-                    best = Some(s);
+        let (lo, hi) = if seg_i == start_idx {
+            if backward {
+                match before_hi {
+                    Some(hi) => (0, hi.min(chars.len())),
+                    None => (1, 0),
                 }
+            } else {
+                (from.c.min(chars.len()), chars.len())
             }
-            best
         } else {
-            let lo = if p == from_p {
-                from.c.min(chars.len())
-            } else {
-                0
-            };
-            let mut best = None;
-            for s in lo..=max_start {
-                if eq_at(&chars, s, &needle) {
-                    best = Some(s);
-                    break;
-                }
-            }
-            best
+            (0, chars.len())
         };
-        if let Some(s) = found {
+        if let Some(s) = scan_chars(&chars, &needle, lo, hi, backward) {
             return Some((
-                Pos { p, c: s },
-                Pos {
-                    p,
-                    c: s + needle.len(),
-                },
+                Pos::cell(seg.p, seg.row, seg.col, s),
+                Pos::cell(seg.p, seg.row, seg.col, s + needle.len()),
             ));
+        }
+    }
+    if wrap {
+        let seg = segments[start_idx];
+        let chars: Vec<char> = doc.chars_at(seg).iter().map(|c| c.c).collect();
+        let (lo, hi) = if backward {
+            (
+                before_hi.map(|v| v.saturating_add(1)).unwrap_or(0),
+                chars.len(),
+            )
+        } else {
+            (0, from.c.min(chars.len()).saturating_sub(1))
+        };
+        if let Some(s) = scan_chars(&chars, &needle, lo, hi, backward) {
+            return Some((
+                Pos::cell(seg.p, seg.row, seg.col, s),
+                Pos::cell(seg.p, seg.row, seg.col, s + needle.len()),
+            ));
+        }
+    }
+    None
+}
+
+fn scan_chars(
+    chars: &[char],
+    needle: &[char],
+    lo: usize,
+    hi: usize,
+    backward: bool,
+) -> Option<usize> {
+    if chars.len() < needle.len() {
+        return None;
+    }
+    let max_start = chars.len() - needle.len();
+    let hi = hi.min(max_start);
+    if lo > hi {
+        return None;
+    }
+    if backward {
+        for s in (lo..=hi).rev() {
+            if eq_at(chars, s, needle) {
+                return Some(s);
+            }
+        }
+    } else {
+        for s in lo..=hi {
+            if eq_at(chars, s, needle) {
+                return Some(s);
+            }
         }
     }
     None
@@ -4669,36 +7169,45 @@ const HELP: &[(&str, &[&str])] = &[
             "Delete.  F1 or Esc turns the block off.",
             "",
             "Shift+F6 centres the paragraph; Alt+F6 flushes it right;",
-            "Layout > Align Left puts it back.",
+            "Layout > Justify Full evens both margins on the printed page,",
+            "and Layout > Align Left puts it back.",
             "",
             "Alt+Enter inserts a hard page break.  Alt+F3 reveals the",
             "formatting codes at the bottom of the screen.",
             "",
             "F4 indents the current paragraph by five characters.",
+            "",
+            "Layout > Create Table (Alt+F7) inserts a table; Tab moves",
+            "to the next cell and adds a row at the end.  Ctrl+F7 edits",
+            "rows, columns, widths, alignment and borders.",
         ],
     ),
     (
         "Help 4/5  Finding, spelling, preview",
         &[
             "F2 searches forward for a word or phrase.  Shift+F2",
-            "searches backward, and F2 again repeats the last search.",
+            "searches backward, and Search > Next / Previous",
+            "repeats the last search in either direction.",
             "Alt+F2 opens Find and Replace; Ctrl+Enter replaces all.",
             "",
-            "Ctrl+F2 checks spelling.  Unknown words are shown with",
-            "suggestions; Enter accepts the highlighted suggestion,",
-            "I ignores the word, and A adds it to your dictionary.",
+            "Unknown words get a dashed underline as you type.  Click one",
+            "with the left button, or put the cursor in it and press",
+            "Ctrl+F2.  Then press the number of the right spelling;",
+            "Enter also changes, I ignores the word, and A adds it to",
+            "your dictionary.  Ctrl+F2 elsewhere checks the whole file.",
             "",
-            "Shift+F7 opens a print preview that lays the document",
-            "out on letter-size pages.  Ctrl+F8 chooses the base font",
-            "from the 35 faces WordPerfect lists; printed lines break where",
-            "that face's own widths reach the margin, while the editing",
-            "screen keeps its character cells.  Use PgUp and PgDn to",
-            "turn pages.  File > Export to PDF saves the formatted",
-            "pages as a PDF document.",
+            "Shift+F7 opens a print preview on the printed page.  The page is",
+            "laid out in the chosen face and wraps where the printed text",
+            "wraps, not where the typing screen's columns end.",
+            "1, 2 and 3 choose full page, 100% and fit width; the wheel",
+            "or Up/Down scrolls; PgUp/PgDn turn pages, P prints, E saves PDF.",
+            "",
+            "Ctrl+P opens Print: choose a printer, copies and an optional",
+            "page range such as 1-3,5.  Enter prints; Esc closes.",
+            "Save as PDF file writes a PDF when no printer is set up.",
             "",
             "Alt+F1 opens a small thesaurus for the word under the",
-            "cursor.  Choose a replacement with the arrow keys and",
-            "press Enter.",
+            "cursor; choose a replacement and press Enter.",
         ],
     ),
     (
@@ -4709,16 +7218,17 @@ const HELP: &[(&str, &[&str])] = &[
             "F9 Merge       F10 Save",
             "",
             "Shift+F1 Setup     Shift+F2 Back     Shift+F3 Switch",
-            "Shift+F5 Date      Shift+F6 Center   Shift+F7 Print",
+            "Shift+F5 Date      Shift+F6 Center   Shift+F7 Preview",
             "Shift+F10 Open",
             "",
             "Alt+F1 Thesaurus   Alt+F2 Replace    Alt+F3 Codes",
-            "Alt+F4 Block       Alt+F6 Flush R    Alt+Enter Page",
-            "Ctrl+F2 Spell      Ctrl+F4 Move       Ctrl+F8 Font",
+            "Alt+F4 Block       Alt+F6 Flush R    Alt+F7 Table",
+            "Ctrl+F2 Spell fix  Ctrl+F4 Move      Ctrl+F7 Table Edit",
+            "Ctrl+F8 Font       Alt+Enter Page",
             "",
             "Ctrl+Z undo   Ctrl+Y redo   Ctrl+A select all",
             "Ctrl+C copy   Ctrl+X cut    Ctrl+V paste",
-            "Ctrl+N new    Ctrl+S save   Ctrl+P preview",
+            "Ctrl+N new    Ctrl+S save   Ctrl+P print",
             "Ctrl+Home beginning   Ctrl+End end   Ctrl+Left word",
         ],
     ),
@@ -4753,7 +7263,7 @@ fn panel(
         Stroke::new(1.0_f32, pal.bright),
         egui::StrokeKind::Inside,
     );
-    let title_h = m.line_h + 8.0;
+    let title_h = m.line_h + 7.0;
     let trect = Rect::from_min_size(rect.min, Vec2::new(rect.width(), title_h));
     painter.rect_filled(trect, 0.0, pal.sel_bg);
     painter.text(
@@ -4797,7 +7307,7 @@ fn footer_hint(
         let mut job = egui::text::LayoutJob::default();
         for (idx, &(key, desc)) in items.iter().enumerate() {
             if idx > 0 {
-                job.append("   ", 0.0, desc_fmt.clone());
+                job.append("    ", 0.0, desc_fmt.clone());
             }
             if !key.is_empty() {
                 job.append(key, 0.0, key_fmt.clone());
@@ -4811,7 +7321,7 @@ fn footer_hint(
         }
         job
     };
-    let mut size = m.size * 0.78;
+    let mut size = m.size * 0.75;
     let mut galley = painter.layout_job(build_job(size));
     let max_w = (rect.width() - 24.0).max(80.0);
     if galley.size().x > max_w {
@@ -4890,12 +7400,12 @@ fn draw_key_button(
     key: &str,
     label: &str,
     id: impl std::hash::Hash,
-    pal: &Palette,
     border: Color32,
+    text_color: Color32,
     act: Act,
     acts: &mut Vec<Act>,
 ) -> f32 {
-    let galley = painter.layout_job(key_label_job(size, key, label, pal.bright, pal.fg));
+    let galley = painter.layout_job(key_label_job(size, key, label, text_color, text_color));
     let w = galley.size().x + pad;
     let r = Rect::from_min_size(Pos2::new(x, y), Vec2::new(w, h));
     painter.rect_stroke(r, 0.0, Stroke::new(1.0_f32, border), egui::StrokeKind::Inside);
@@ -4903,7 +7413,7 @@ fn draw_key_button(
         r.center().x - galley.size().x * 0.5,
         r.center().y - galley.size().y * 0.5,
     );
-    painter.galley(pos, galley, pal.fg);
+    painter.galley(pos, galley, text_color);
     if ui.interact(r, Id::new(id), Sense::click()).clicked() {
         acts.push(act);
     }
@@ -5172,10 +7682,16 @@ fn draw_help(
 ) {
     let (rect, inner) = panel(painter, geo.screen, m, pal, "Help", 720.0, 560.0);
     let (title, lines) = HELP[page.min(HELP.len() - 1)];
+    let content_top = inner.top() + m.line_h * 1.8;
+    let content_bottom = rect.bottom() - 62.0;
+    let avail = (content_bottom - content_top).max(24.0);
+    let line_count = lines.len().max(1) as f32;
+    let lh_fit = avail / line_count;
     let body_size = (m.size * 0.9)
         .min(13.0)
-        .min(((inner.height() - 60.0) / (lines.len() as f32 * 1.55)).max(8.5))
-        .max(8.5);
+        .min(lh_fit / 1.55)
+        .max(6.0);
+    let lh = (body_size * 1.55).min(lh_fit);
     let font = FontId::new(body_size, theme::mono_family(Style::default()));
     painter.text(
         Pos2::new(inner.left(), inner.top()),
@@ -5184,8 +7700,7 @@ fn draw_help(
         FontId::new(m.size, theme::mono_family(Style::default())),
         pal.bright,
     );
-    let mut y = inner.top() + m.line_h * 1.8;
-    let lh = body_size * 1.55;
+    let mut y = content_top;
     for line in lines {
         painter.text(
             Pos2::new(inner.left(), y),
@@ -5235,6 +7750,140 @@ fn draw_help(
             ("Esc", "close"),
         ],
     );
+}
+
+/// A small list of suggestions attached to the marked word. It never needs
+/// a right-click: a number key replaces at once, Enter takes the highlighted
+/// word, and the rows themselves can be clicked with the left button.
+#[allow(clippy::too_many_arguments)]
+fn draw_spell_fix(
+    ui: &mut egui::Ui,
+    painter: &egui::Painter,
+    geo: &Geo,
+    m: &Metrics,
+    pal: &Palette,
+    st: &FixState,
+    anchor: Pos2,
+    acts: &mut Vec<Act>,
+) {
+    let row_h = m.line_h + 2.0;
+    let title_h = m.line_h + 6.0;
+    let head_h = m.line_h + 10.0;
+    let footer_h = m.line_h + 12.0;
+    let rows = st.sugg.len().max(1) as f32;
+    let longest = st.sugg.iter().map(|s| s.chars().count()).max().unwrap_or(12) as f32;
+    let w = ((longest + 12.0) * m.char_w + 32.0)
+        .clamp(380.0, 520.0)
+        .min(geo.screen.width() - 24.0);
+    let h = title_h + head_h + rows * row_h + footer_h + 8.0;
+
+    let left_min = geo.screen.left() + 8.0;
+    let left_max = (geo.screen.right() - w - 8.0).max(left_min);
+    let x = (anchor.x - 10.0).clamp(left_min, left_max);
+    let bottom_limit = geo.status_y - 6.0;
+    let mut y = anchor.y + m.line_h + 14.0;
+    if y + h > bottom_limit {
+        y = anchor.y - h - 8.0;
+    }
+    y = y.max(geo.text.top() + 4.0);
+    y = y.min((bottom_limit - h).max(geo.text.top() + 4.0));
+    let rect = Rect::from_min_size(Pos2::new(x, y), Vec2::new(w, h));
+
+    painter.rect_filled(
+        rect.translate(Vec2::new(5.0, 6.0)),
+        1.0,
+        Color32::from_black_alpha(95),
+    );
+    painter.rect_filled(rect, 1.0, pal.bg);
+    painter.rect_stroke(
+        rect,
+        1.0,
+        Stroke::new(1.0_f32, pal.bright),
+        egui::StrokeKind::Inside,
+    );
+    let trect = Rect::from_min_size(rect.min, Vec2::new(w, title_h));
+    painter.rect_filled(trect, 0.0, pal.sel_bg);
+    painter.text(
+        Pos2::new(trect.left() + 10.0, trect.center().y),
+        Align2::LEFT_CENTER,
+        "Spelling",
+        FontId::new(m.size * 0.9, theme::mono_family(Style::default())),
+        pal.sel_fg,
+    );
+
+    let inner_left = rect.left() + 12.0;
+    let inner_right = rect.right() - 12.0;
+    let mut yy = rect.top() + title_h + 8.0;
+    painter.text(
+        Pos2::new(inner_left, yy),
+        Align2::LEFT_TOP,
+        &st.miss.word,
+        FontId::new(
+            m.size * 1.05,
+            theme::mono_family(Style {
+                bold: true,
+                ..Style::default()
+            }),
+        ),
+        pal.bright,
+    );
+    yy += head_h;
+
+    let small = FontId::new(m.size * 0.85, theme::mono_family(Style::default()));
+    if st.sugg.is_empty() {
+        painter.text(
+            Pos2::new(inner_left + 4.0, yy + m.text_dy),
+            Align2::LEFT_TOP,
+            "(no suggestions - press I to ignore)",
+            small,
+            pal.fg,
+        );
+    } else {
+        for (i, s) in st.sugg.iter().enumerate() {
+            let r = Rect::from_min_size(
+                Pos2::new(inner_left, yy - 1.0),
+                Vec2::new(inner_right - inner_left, row_h),
+            );
+            let active = i == st.sel;
+            if active {
+                painter.rect_filled(r, 0.0, pal.sel_bg);
+            }
+            let color = if active { pal.sel_fg } else { pal.fg };
+            paint_cells(
+                painter,
+                r.left() + 8.0,
+                r.top() + m.text_dy,
+                &format!("{}  {}", i + 1, s),
+                &FontId::new(m.glyph, theme::mono_family(Style::default())),
+                color,
+                m.char_w,
+            );
+            if ui
+                .interact(r, Id::new(("fixpick", i)), Sense::click())
+                .clicked()
+            {
+                acts.push(Act::FixPick(i));
+            }
+            yy += row_h;
+        }
+    }
+
+    let frect = Rect::from_min_max(
+        Pos2::new(rect.left() + 6.0, rect.bottom() - footer_h),
+        Pos2::new(rect.right() - 6.0, rect.bottom() - 2.0),
+    );
+    let items: &[(&str, &str)] = if st.sugg.is_empty() {
+        &[("I", "Ignore"), ("A", "Add word"), ("Esc", "Close")]
+    } else {
+        &[
+            ("1-6", "Pick"),
+            ("Enter", "Change"),
+            ("I", "Ignore"),
+            ("A", "Add"),
+            ("Esc", "Close"),
+        ]
+    };
+    footer_hint(painter, frect, m, pal, items);
 }
 
 fn draw_spell(
@@ -5390,8 +8039,8 @@ fn draw_spell(
                 key,
                 label,
                 ("spellbtn", key),
-                pal,
                 pal.dim,
+                pal.fg,
                 act,
                 acts,
             );
@@ -5512,8 +8161,8 @@ fn draw_thesaurus(
         "Enter",
         "Replace",
         "th-apply",
-        pal,
         pal.dim,
+        pal.fg,
         Act::ThApply,
         acts,
     );
@@ -5533,6 +8182,584 @@ fn draw_thesaurus(
 }
 
 #[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments)]
+fn draw_print(
+    ui: &mut egui::Ui,
+    painter: &egui::Painter,
+    geo: &Geo,
+    m: &Metrics,
+    pal: &Palette,
+    st: &PrintState,
+    acts: &mut Vec<Act>,
+) {
+    const VISIBLE: usize = 5;
+    let (rect, inner) = panel(painter, geo.screen, m, pal, "Print", 800.0, 420.0);
+    let family = theme::mono_family(Style::default());
+    let font = FontId::new((m.size * 0.88).min(21.0), family.clone());
+    let small = FontId::new((m.size * 0.7).max(9.0), family.clone());
+    let label_font = FontId::new((m.size * 0.78).max(9.0), family.clone());
+    let row_font = FontId::new((m.size * 0.8).min(20.0), family.clone());
+    let row_h = (m.line_h * 1.1).clamp(22.0, 30.0);
+    let total_rows = st.printers.len() + 1;
+    let start = st.scroll.min(total_rows.saturating_sub(1));
+
+    painter.text(
+        Pos2::new(inner.left(), inner.top()),
+        Align2::LEFT_TOP,
+        "Printer",
+        label_font.clone(),
+        pal.dim,
+    );
+    painter.text(
+        Pos2::new(inner.right(), inner.top()),
+        Align2::RIGHT_TOP,
+        format!(
+            "{}",
+            if st.loading {
+                "looking...".to_string()
+            } else {
+                format!(
+                    "{} printer{}",
+                    st.printers.len(),
+                    if st.printers.len() == 1 { "" } else { "s" }
+                )
+            }
+        ),
+        small.clone(),
+        pal.dim,
+    );
+
+    let mut y = inner.top() + label_font.size * 1.45;
+    let end = (start + VISIBLE).min(total_rows);
+    for i in start..end {
+        let r = Rect::from_min_size(
+            Pos2::new(inner.left() - 6.0, y),
+            Vec2::new(inner.width() + 12.0, row_h),
+        );
+        let selected = i == st.sel;
+        if selected {
+            painter.rect_filled(r, 0.0, pal.sel_bg);
+        }
+        let color = if selected { pal.sel_fg } else { pal.fg };
+        let quiet = if selected { pal.sel_fg } else { pal.dim };
+
+        if let Some(printer) = st.printers.get(i) {
+            let status = if printer.is_default {
+                format!("{}, default", printer.status)
+            } else {
+                printer.status.clone()
+            };
+            let sg = painter.layout_no_wrap(status, small.clone(), quiet);
+            let max_name = (r.width() - sg.size().x - 34.0).max(70.0);
+            let ng = elided_galley(
+                painter,
+                &printer.name,
+                family.clone(),
+                row_font.size,
+                max_name,
+                color,
+            );
+            painter.galley(
+                Pos2::new(r.left() + 10.0, r.center().y - ng.size().y * 0.5),
+                ng,
+                color,
+            );
+            painter.galley(
+                Pos2::new(
+                    r.right() - 10.0 - sg.size().x,
+                    r.center().y - sg.size().y * 0.5,
+                ),
+                sg,
+                quiet,
+            );
+        } else {
+            painter.text(
+                Pos2::new(r.left() + 10.0, r.center().y),
+                Align2::LEFT_CENTER,
+                "Save as PDF file...",
+                row_font.clone(),
+                color,
+            );
+            painter.text(
+                Pos2::new(r.right() - 10.0, r.center().y),
+                Align2::RIGHT_CENTER,
+                "PDF",
+                small.clone(),
+                quiet,
+            );
+        }
+
+        if ui
+            .interact(r, Id::new(("print-row", i)), Sense::click())
+            .clicked()
+        {
+            acts.push(Act::PrintSelect(i));
+        }
+        y += row_h;
+    }
+
+    let fields_y = y + (m.line_h * 0.65).max(10.0);
+    let field_h = (m.line_h * 1.1).max(24.0);
+    let cy = fields_y + field_h * 0.5;
+
+    painter.text(
+        Pos2::new(inner.left(), cy),
+        Align2::LEFT_CENTER,
+        "Copies",
+        label_font.clone(),
+        pal.fg,
+    );
+    let copies_box = Rect::from_min_size(
+        Pos2::new(inner.left() + 74.0, fields_y),
+        Vec2::new(54.0, field_h),
+    );
+    let copies_border = if st.focus == PrintFocus::Copies {
+        pal.bright
+    } else {
+        pal.dim
+    };
+    painter.rect_stroke(
+        copies_box,
+        2.0,
+        Stroke::new(1.0_f32, copies_border),
+        egui::StrokeKind::Inside,
+    );
+    let copies_text = if st.copies.is_empty() {
+        "1".to_string()
+    } else {
+        st.copies.clone()
+    };
+    painter.text(
+        Pos2::new(copies_box.left() + 8.0, copies_box.center().y),
+        Align2::LEFT_CENTER,
+        copies_text,
+        font.clone(),
+        if st.copies.is_empty() { pal.dim } else { pal.fg },
+    );
+    if ui
+        .interact(
+            copies_box,
+            Id::new("print-copies-field"),
+            Sense::click(),
+        )
+        .clicked()
+    {
+        acts.push(Act::PrintFocus(PrintFocus::Copies));
+    }
+    for (offset, label, delta, id) in [
+        (copies_box.right() + 5.0, "-", -1, "print-copies-down"),
+        (copies_box.right() + 31.0, "+", 1, "print-copies-up"),
+    ] {
+        let r = Rect::from_min_size(
+            Pos2::new(offset, fields_y + 3.0),
+            Vec2::new(22.0, field_h - 6.0),
+        );
+        painter.rect_stroke(
+            r,
+            2.0,
+            Stroke::new(1.0_f32, pal.dim),
+            egui::StrokeKind::Inside,
+        );
+        painter.text(
+            r.center(),
+            Align2::CENTER_CENTER,
+            label,
+            font.clone(),
+            pal.fg,
+        );
+        if ui.interact(r, Id::new(id), Sense::click()).clicked() {
+            acts.push(Act::PrintCopies(delta));
+        }
+    }
+
+    let pages_label_x = inner.left() + 268.0;
+    painter.text(
+        Pos2::new(pages_label_x, cy),
+        Align2::LEFT_CENTER,
+        format!("Pages 1-{}", st.total_pages),
+        label_font.clone(),
+        pal.fg,
+    );
+    let pages_box = Rect::from_min_size(
+        Pos2::new(pages_label_x + 112.0, fields_y),
+        Vec2::new(
+            (inner.right() - (pages_label_x + 112.0)).clamp(110.0, 260.0),
+            field_h,
+        ),
+    );
+    let pages_border = if st.focus == PrintFocus::Pages {
+        pal.bright
+    } else {
+        pal.dim
+    };
+    painter.rect_stroke(
+        pages_box,
+        2.0,
+        Stroke::new(1.0_f32, pages_border),
+        egui::StrokeKind::Inside,
+    );
+    painter.text(
+        Pos2::new(pages_box.left() + 8.0, pages_box.center().y),
+        Align2::LEFT_CENTER,
+        if st.pages.is_empty() {
+            "All".to_string()
+        } else {
+            st.pages.clone()
+        },
+        font.clone(),
+        if st.pages.is_empty() { pal.dim } else { pal.fg },
+    );
+    if ui
+        .interact(pages_box, Id::new("print-pages-field"), Sense::click())
+        .clicked()
+    {
+        acts.push(Act::PrintFocus(PrintFocus::Pages));
+    }
+
+    if !st.message.is_empty() {
+        let color = if st.message_error { pal.bright } else { pal.dim };
+        let msg = elided_galley(
+            painter,
+            &st.message,
+            family.clone(),
+            small.size,
+            inner.width(),
+            color,
+        );
+        painter.galley(
+            Pos2::new(inner.left(), fields_y + field_h + 10.0),
+            msg,
+            color,
+        );
+    }
+
+    let note_y = fields_y + field_h + if st.message.is_empty() { 14.0 } else { 34.0 };
+    if note_y + small.size * 1.4 < rect.bottom() - 74.0 {
+        let note = "Printed as shown in Print Preview; paper size and margins come from Page Setup.";
+        let g = elided_galley(
+            painter,
+            note,
+            family.clone(),
+            small.size,
+            inner.width(),
+            pal.dim,
+        );
+        painter.galley(Pos2::new(inner.left(), note_y), g, pal.dim);
+    }
+
+    let button_size = (m.size * 0.78).max(10.0);
+    let gap = 18.0;
+    let g1 = painter.layout_job(key_label_job(
+        button_size,
+        "Enter",
+        "Print",
+        pal.bright,
+        pal.bright,
+    ));
+    let g2 = painter.layout_job(key_label_job(
+        button_size,
+        "Esc",
+        "Cancel",
+        pal.fg,
+        pal.fg,
+    ));
+    let total_w = g1.size().x + g2.size().x + gap + 48.0;
+    let bx = inner.center().x - total_w * 0.5;
+    let right = draw_key_button(
+        ui,
+        painter,
+        bx,
+        rect.bottom() - 58.0,
+        m.line_h + 4.0,
+        24.0,
+        button_size,
+        "Enter",
+        "Print",
+        "print-go",
+        pal.bright,
+        pal.bright,
+        Act::PrintNow,
+        acts,
+    );
+    draw_key_button(
+        ui,
+        painter,
+        right + gap,
+        rect.bottom() - 58.0,
+        m.line_h + 4.0,
+        24.0,
+        button_size,
+        "Esc",
+        "Cancel",
+        "print-cancel",
+        pal.dim,
+        pal.fg,
+        Act::PrintClose,
+        acts,
+    );
+
+    footer_hint(
+        painter,
+        rect,
+        m,
+        pal,
+        &[
+            ("Up / Down", "choose printer"),
+            ("Tab", "next field"),
+            ("Enter", "print"),
+            ("Esc", "cancel"),
+        ],
+    );
+}
+
+fn adjust_table_create(st: &mut TableCreateState, row: usize, delta: i32) {
+    match row {
+        0 => st.cols = (st.cols as i32 + delta).clamp(1, 10) as usize,
+        1 => st.rows = (st.rows as i32 + delta).clamp(1, 50) as usize,
+        2 => st.borders = !st.borders,
+        3 => st.header_rule = !st.header_rule,
+        _ => {}
+    }
+}
+
+fn draw_table_create(
+    ui: &mut egui::Ui,
+    painter: &egui::Painter,
+    geo: &Geo,
+    m: &Metrics,
+    pal: &Palette,
+    st: &TableCreateState,
+    acts: &mut Vec<Act>,
+) {
+    let (rect, inner) = panel(painter, geo.screen, m, pal, "Create Table", 560.0, 350.0);
+    let font = FontId::new((m.size * 0.9).min(19.0), theme::mono_family(Style::default()));
+    let small = FontId::new(m.size * 0.76, theme::mono_family(Style::default()));
+    let labels = ["Columns", "Rows", "Grid lines", "Header rule"];
+    let values = [
+        format!("{}", st.cols),
+        format!("{}", st.rows),
+        if st.borders { "On".to_string() } else { "Off".to_string() },
+        if st.header_rule { "On".to_string() } else { "Off".to_string() },
+    ];
+    let row_step = ((inner.height() - 108.0) / 4.0).clamp(m.line_h + 4.0, m.line_h * 1.7);
+    let row_h = (row_step - 4.0).max(m.line_h + 2.0);
+    let mut y = inner.top() + 4.0;
+    for i in 0..4 {
+        let r = Rect::from_min_size(
+            Pos2::new(inner.left() - 6.0, y - 2.0),
+            Vec2::new(inner.width() + 12.0, row_h),
+        );
+        let active = i == st.sel;
+        if active {
+            painter.rect_filled(r, 0.0, pal.sel_bg);
+        }
+        let color = if active { pal.sel_fg } else { pal.fg };
+        painter.text(
+            Pos2::new(r.left() + 10.0, r.center().y),
+            Align2::LEFT_CENTER,
+            labels[i],
+            font.clone(),
+            color,
+        );
+        let value = format!("< {} >", values[i]);
+        painter.text(
+            Pos2::new(r.right() - 12.0, r.center().y),
+            Align2::RIGHT_CENTER,
+            &value,
+            font.clone(),
+            color,
+        );
+        let resp = ui.interact(r, Id::new(("tblcreate", i)), Sense::click());
+        if resp.clicked() {
+            let delta = if let Some(pos) = resp.interact_pointer_pos() {
+                if pos.x < r.right() - 80.0 && pos.x > r.center().x {
+                    -1
+                } else {
+                    1
+                }
+            } else {
+                1
+            };
+            acts.push(Act::TableCreateAdjust(i, delta));
+        }
+        y += row_step;
+    }
+
+    painter.text(
+        Pos2::new(inner.left(), rect.bottom() - 86.0),
+        Align2::LEFT_TOP,
+        "Tab moves to the next cell; Tab in the last cell adds a row.",
+        small,
+        pal.dim,
+    );
+
+    let btn_y = rect.bottom() - 60.0;
+    let btn_h = (m.line_h + 4.0).min(28.0);
+    let btn_sz = (m.size * 0.78).min(16.0);
+    let x_next = draw_key_button(
+        ui,
+        painter,
+        inner.left(),
+        btn_y,
+        btn_h,
+        20.0,
+        btn_sz,
+        "Enter",
+        "Create",
+        "tblcreate-ok",
+        pal.bright,
+        pal.fg,
+        Act::TableCreateConfirm,
+        acts,
+    );
+    draw_key_button(
+        ui,
+        painter,
+        x_next + 12.0,
+        btn_y,
+        btn_h,
+        20.0,
+        btn_sz,
+        "Esc",
+        "Cancel",
+        "tblcreate-cancel",
+        pal.dim,
+        pal.fg,
+        Act::OverlayClose,
+        acts,
+    );
+
+    footer_hint(
+        painter,
+        rect,
+        m,
+        pal,
+        &[
+            ("Up / Down", "choose"),
+            ("Left / Right", "change"),
+            ("Enter", "create"),
+            ("Esc", "cancel"),
+        ],
+    );
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_table_edit(
+    ui: &mut egui::Ui,
+    painter: &egui::Painter,
+    geo: &Geo,
+    m: &Metrics,
+    pal: &Palette,
+    sel: usize,
+    doc: &Doc,
+    acts: &mut Vec<Act>,
+) {
+    let Some(table) = doc.current_table() else {
+        return;
+    };
+    let cur = doc.cursor;
+    let addr = Table::cell_address(cur.row, cur.col);
+    let title = format!(
+        "Table Edit - Cell {} (Row {} of {}, Col {} of {})",
+        addr,
+        cur.row + 1,
+        table.rows.len(),
+        cur.col + 1,
+        table.cols
+    );
+    let (rect, inner) = panel(painter, geo.screen, m, pal, &title, 620.0, 440.0);
+    let row_step = ((inner.height() - 34.0) / 11.0).clamp(18.0, m.line_h + 6.0);
+    let row_h = (row_step - 3.0).max(16.0);
+    let font_sz = (row_h * 0.68).min((m.size * 0.88).min(18.0)).max(11.0);
+    let font = FontId::new(font_sz, theme::mono_family(Style::default()));
+
+    let align_label = match table.rows[cur.row][cur.col].align {
+        Align::Left | Align::Full => "Left",
+        Align::Center => "Center",
+        Align::Right => "Right",
+    };
+    let borders_label = match (table.borders, table.header_rule) {
+        (true, true) => "Grid + Header",
+        (true, false) => "Grid only",
+        (false, _) => "No borders",
+    };
+    let width_pct = table.col_width_percent(cur.col);
+
+    let items: [(&str, Option<String>); 11] = [
+        ("Insert Row Above", None),
+        ("Insert Row Below", None),
+        ("Delete Row", None),
+        ("Insert Column Left", None),
+        ("Insert Column Right", None),
+        ("Delete Column", None),
+        ("Column Width", Some(format!("< {}% >", width_pct))),
+        ("Equalize Columns", None),
+        ("Cell Alignment", Some(format!("< {} >", align_label))),
+        ("Borders", Some(format!("< {} >", borders_label))),
+        ("Delete Table", None),
+    ];
+
+    let mut y = inner.top() + 2.0;
+    for (i, (label, val)) in items.iter().enumerate() {
+        let r = Rect::from_min_size(
+            Pos2::new(inner.left() - 6.0, y),
+            Vec2::new(inner.width() + 12.0, row_h),
+        );
+        let active = i == sel;
+        if active {
+            painter.rect_filled(r, 0.0, pal.sel_bg);
+        }
+        let color = if active { pal.sel_fg } else { pal.fg };
+        painter.text(
+            Pos2::new(r.left() + 10.0, r.center().y),
+            Align2::LEFT_CENTER,
+            *label,
+            font.clone(),
+            color,
+        );
+        if let Some(v) = val {
+            painter.text(
+                Pos2::new(r.right() - 12.0, r.center().y),
+                Align2::RIGHT_CENTER,
+                v,
+                font.clone(),
+                color,
+            );
+        }
+        let resp = ui.interact(r, Id::new(("tbledit", i)), Sense::click());
+        if resp.clicked() {
+            let delta = if val.is_some() {
+                if let Some(pos) = resp.interact_pointer_pos() {
+                    if pos.x < r.right() - 80.0 && pos.x > r.center().x {
+                        -1
+                    } else {
+                        1
+                    }
+                } else {
+                    1
+                }
+            } else {
+                0
+            };
+            acts.push(Act::TableEditAct(i, delta));
+        }
+        y += row_step;
+    }
+
+    footer_hint(
+        painter,
+        rect,
+        m,
+        pal,
+        &[
+            ("Up / Down", "choose"),
+            ("Left / Right", "adjust"),
+            ("Enter", "apply"),
+            ("Esc", "close"),
+        ],
+    );
+}
+
 fn draw_page_setup(
     ui: &mut egui::Ui,
     painter: &egui::Painter,
@@ -5716,6 +8943,61 @@ fn draw_setup(
     );
 }
 
+fn fitted_galley(
+    painter: &egui::Painter,
+    text: &str,
+    family: egui::FontFamily,
+    start: f32,
+    max_w: f32,
+    color: Color32,
+) -> std::sync::Arc<egui::Galley> {
+    let mut size = start.max(5.0);
+    let mut galley =
+        painter.layout_no_wrap(text.to_owned(), FontId::new(size, family.clone()), color);
+    if galley.size().x > max_w && galley.size().x > 0.0 {
+        size = (size * max_w / galley.size().x).max(5.0);
+        galley = painter.layout_no_wrap(text.to_owned(), FontId::new(size, family), color);
+    }
+    galley
+}
+
+/// Cut a long face name at a whole character and end it with an ellipsis, so
+/// narrow windows show a readable name instead of running text under the
+/// sample or clipping it mid-letter.
+fn elided_galley(
+    painter: &egui::Painter,
+    text: &str,
+    family: egui::FontFamily,
+    size: f32,
+    max_w: f32,
+    color: Color32,
+) -> std::sync::Arc<egui::Galley> {
+    let font = FontId::new(size.max(5.0), family);
+    let full = painter.layout_no_wrap(text.to_owned(), font.clone(), color);
+    if full.size().x <= max_w {
+        return full;
+    }
+    let chars: Vec<char> = text.chars().collect();
+    let mut lo = 0usize;
+    let mut hi = chars.len();
+    while lo < hi {
+        let mid = (lo + hi + 1) / 2;
+        let candidate: String = chars[..mid].iter().collect::<String>() + "...";
+        if painter
+            .layout_no_wrap(candidate, font.clone(), color)
+            .size()
+            .x
+            <= max_w
+        {
+            lo = mid;
+        } else {
+            hi = mid - 1;
+        }
+    }
+    let candidate: String = chars[..lo].iter().collect::<String>() + "...";
+    painter.layout_no_wrap(candidate, font, color)
+}
+
 fn draw_fonts(
     ui: &mut egui::Ui,
     painter: &egui::Painter,
@@ -5726,216 +9008,544 @@ fn draw_fonts(
     doc_font: usize,
     acts: &mut Vec<Act>,
 ) {
-    let (rect, inner) = panel(painter, geo.screen, m, pal, "Base Font", 920.0, 560.0);
-    let row_h = (m.line_h * 0.94).max(19.0);
-    let list_w = (inner.width() * 0.40).clamp(240.0, 350.0);
-    let visible = ((inner.height() - 46.0) / row_h).floor().max(4.0) as usize;
-    let visible = visible.min(FONT_ROWS).max(4);
-    let list_rect = Rect::from_min_size(
-        inner.min,
-        Vec2::new(list_w, row_h * visible as f32 + 6.0),
+    let (rect, inner) = panel(painter, geo.screen, m, pal, "Base Font", 940.0, 620.0);
+    let avail_w = inner.width();
+    let avail_h = inner.height();
+
+    // Grow and shrink the whole chooser with the text size, but never let it
+    // outgrow the window.  This is what keeps the sections apart at 640x480.
+    let base_sc = (m.size / 24.0).clamp(0.80, 1.20);
+    let fit = (avail_w / (560.0 * base_sc))
+        .min(avail_h / (300.0 * base_sc))
+        .min(1.0);
+    let sc = (base_sc * fit).clamp(0.70, 1.25);
+    let text_font = |size: f32| FontId::new(size * sc, theme::mono_family(Style::default()));
+    let tint = |alpha: u8| {
+        Color32::from_rgba_unmultiplied(pal.fg.r(), pal.fg.g(), pal.fg.b(), alpha)
+    };
+    let faint = |color: Color32, alpha: u8| {
+        Color32::from_rgba_unmultiplied(color.r(), color.g(), color.b(), alpha)
+    };
+
+    // ---- Close box in the title strip ---------------------------------
+    // The panel already paints "Base Font".  The old top-right "face size"
+    // repeated the preview title, so it is gone; a plain close box replaces
+    // it and the footer no longer needs a big apply button.
+    let title_h = m.line_h + 7.0;
+    let close = Rect::from_center_size(
+        Pos2::new(rect.right() - 18.0, rect.top() + title_h * 0.5),
+        Vec2::new(26.0, (title_h - 10.0).max(16.0)),
     );
+    let close_resp = ui.interact(close, Id::new("font-close"), Sense::click());
+    if close_resp.hovered() {
+        painter.rect_filled(close, 3.0, faint(pal.sel_fg, 34));
+    }
+    painter.text(
+        close.center(),
+        Align2::CENTER_CENTER,
+        "x",
+        text_font(13.0),
+        pal.sel_fg,
+    );
+    if close_resp.clicked() {
+        acts.push(Act::OverlayClose);
+    }
+
+    // ---- Vertical budget ----------------------------------------------
+    let search_h = 34.0 * sc;
+    let head_gap = 12.0 * sc;
+    let label_h = 18.0 * sc;
+    let footer_h = 22.0 * sc;
+    let size_h = 28.0 * sc;
+
+    let footer_top = inner.bottom() - footer_h;
+    let size_top = footer_top - 10.0 * sc - size_h;
+    let main_bottom = size_top - 12.0 * sc;
+    let head_top = inner.top() + search_h + head_gap;
+    let main_top = head_top + label_h + 4.0 * sc;
+
+    // ---- Search field -------------------------------------------------
+    let search = Rect::from_min_size(inner.min, Vec2::new(avail_w, search_h));
+    painter.rect_filled(search, 5.0 * sc, tint(12));
     painter.rect_stroke(
-        list_rect,
-        0.0,
-        Stroke::new(1.0_f32, pal.dim),
+        search,
+        5.0 * sc,
+        Stroke::new(1.0_f32, faint(pal.dim, 145)),
         egui::StrokeKind::Inside,
     );
-    let name_font = FontId::new((m.size * 0.68).max(10.0), theme::mono_family(Style::default()));
-    let list_clip = painter.with_clip_rect(list_rect.shrink(1.0));
-
-    for row in 0..visible {
-        let i = f.scroll + row;
-        if i >= theme::URW_FACES.len() {
-            break;
+    let search_icon = Pos2::new(search.left() + 18.0 * sc, search.center().y - 1.0);
+    painter.circle_stroke(search_icon, 5.5 * sc, Stroke::new(1.3_f32, pal.dim));
+    painter.line_segment(
+        [
+            search_icon + Vec2::new(3.8 * sc, 3.8 * sc),
+            search_icon + Vec2::new(8.5 * sc, 8.5 * sc),
+        ],
+        Stroke::new(1.3_f32, pal.dim),
+    );
+    let (search_text, search_color) = if f.query.is_empty() {
+        ("Search fonts by name or style", pal.dim)
+    } else {
+        (f.query.as_str(), pal.bright)
+    };
+    let text_x = search.left() + 32.0 * sc;
+    let search_font = text_font(14.5);
+    painter.text(
+        Pos2::new(text_x, search.center().y),
+        Align2::LEFT_CENTER,
+        search_text,
+        search_font.clone(),
+        search_color,
+    );
+    let text_w = painter
+        .layout_no_wrap(search_text.to_owned(), search_font, search_color)
+        .size()
+        .x;
+    let caret_x = (text_x + text_w + 2.0).min(search.right() - 32.0 * sc);
+    let caret_alpha = if ui.input(|i| (i.time * 1.6).fract() < 0.65) {
+        220
+    } else {
+        40
+    };
+    painter.line_segment(
+        [
+            Pos2::new(caret_x, search.top() + 8.0 * sc),
+            Pos2::new(caret_x, search.bottom() - 8.0 * sc),
+        ],
+        Stroke::new(
+            1.5_f32,
+            Color32::from_rgba_unmultiplied(
+                pal.bright.r(),
+                pal.bright.g(),
+                pal.bright.b(),
+                caret_alpha,
+            ),
+        ),
+    );
+    if !f.query.is_empty() {
+        let clear = Rect::from_center_size(
+            Pos2::new(search.right() - 16.0 * sc, search.center().y),
+            Vec2::splat(22.0 * sc),
+        );
+        let resp = ui.interact(clear, Id::new("font-clear"), Sense::click());
+        if resp.hovered() {
+            painter.rect_filled(clear, 11.0 * sc, tint(34));
         }
+        painter.text(
+            clear.center(),
+            Align2::CENTER_CENTER,
+            "x",
+            text_font(12.5),
+            if resp.hovered() { pal.bright } else { pal.dim },
+        );
+        if resp.clicked() {
+            acts.push(Act::FontClear);
+        }
+    }
+
+    // ---- Columns and headings -----------------------------------------
+    let gap = (18.0 * sc).max(10.0);
+    let list_w = (avail_w * 0.38)
+        .clamp(200.0 * sc, 330.0 * sc)
+        .min((avail_w - 230.0 * sc).max(170.0 * sc));
+    let right_left = inner.left() + list_w + gap;
+    let faces = filtered_fonts(&f.query);
+    let count_label = if f.query.trim().is_empty() {
+        format!("{} faces", theme::URW_FACES.len())
+    } else {
+        format!("{} of {}", faces.len(), theme::URW_FACES.len())
+    };
+    painter.text(
+        Pos2::new(inner.left(), head_top),
+        Align2::LEFT_TOP,
+        "TYPEFACE",
+        text_font(10.0),
+        pal.dim,
+    );
+    painter.text(
+        Pos2::new(inner.left() + list_w, head_top),
+        Align2::RIGHT_TOP,
+        count_label,
+        text_font(10.0),
+        pal.dim,
+    );
+    painter.text(
+        Pos2::new(right_left, head_top),
+        Align2::LEFT_TOP,
+        "PREVIEW",
+        text_font(10.0),
+        pal.dim,
+    );
+
+    // ---- Scrolling face list ------------------------------------------
+    let list = Rect::from_min_max(
+        Pos2::new(inner.left(), main_top),
+        Pos2::new(inner.left() + list_w, main_bottom),
+    );
+    painter.rect_filled(list, 5.0 * sc, tint(9));
+    painter.rect_stroke(
+        list,
+        5.0 * sc,
+        Stroke::new(1.0_f32, faint(pal.dim, 85)),
+        egui::StrokeKind::Inside,
+    );
+    let rows_rect = list.shrink(2.0 * sc);
+    let visible = ((rows_rect.height() / (30.0 * sc)).floor() as usize).clamp(2, 18);
+    let row_h = rows_rect.height() / visible as f32;
+    let sel_pos = faces.iter().position(|&i| i == f.sel).unwrap_or(0);
+    let mut scroll = f.scroll.min(faces.len().saturating_sub(visible));
+    if !faces.is_empty() {
+        if sel_pos < scroll {
+            scroll = sel_pos;
+        }
+        if sel_pos >= scroll + visible {
+            scroll = sel_pos + 1 - visible;
+        }
+        scroll = scroll.min(faces.len().saturating_sub(visible));
+    }
+    let row_right = rows_rect.right() - 8.0 * sc;
+    let clip = painter.with_clip_rect(rows_rect);
+    for row in 0..visible {
+        let pos = scroll + row;
+        let Some(&i) = faces.get(pos) else { break };
         let face = &theme::URW_FACES[i];
         let r = Rect::from_min_size(
-            Pos2::new(list_rect.left() + 1.0, list_rect.top() + 3.0 + row as f32 * row_h),
-            Vec2::new(list_w - 2.0, row_h),
+            Pos2::new(
+                rows_rect.left(),
+                rows_rect.top() + row as f32 * row_h + 1.0,
+            ),
+            Vec2::new(rows_rect.width(), row_h - 2.0),
         );
+        let resp = ui.interact(r, Id::new(("font-row", i)), Sense::click());
         let selected = i == f.sel;
         if selected {
-            list_clip.rect_filled(r, 0.0, pal.sel_bg);
+            clip.rect_filled(r, 3.0 * sc, pal.sel_bg);
+        } else if resp.hovered() {
+            clip.rect_filled(r, 3.0 * sc, tint(20));
         }
         let color = if selected { pal.sel_fg } else { pal.fg };
-        list_clip.text(
-            Pos2::new(r.left() + 7.0, r.center().y),
-            Align2::LEFT_CENTER,
-            face.wp_name,
-            name_font.clone(),
-            color,
-        );
-        if i == doc_font && !selected {
-            list_clip.circle_filled(
-                Pos2::new(r.right() - 8.0, r.center().y),
-                2.5,
-                pal.dim,
+        let current = i == doc_font;
+        let left_pad = if current { 15.0 * sc } else { 9.0 * sc };
+        if current {
+            clip.circle_filled(
+                Pos2::new(r.left() + 7.0 * sc, r.center().y),
+                2.0 * sc,
+                if selected { pal.sel_fg } else { pal.dim },
             );
         }
-        let resp = ui.interact(r, Id::new(("font-row", i)), Sense::click());
+        let sample = if matches!(face.ps_name, "Symbol" | "ZapfDingbats") {
+            "123"
+        } else {
+            "Aa"
+        };
+        let sample_font = FontId::new(14.0 * sc, theme::urw_family(i, Style::default()));
+        let sample_w = painter
+            .layout_no_wrap(sample.to_owned(), sample_font.clone(), color)
+            .size()
+            .x;
+        let name_font_size = 13.0 * sc;
+        let natural_name = painter
+            .layout_no_wrap(
+                face.wp_name.to_owned(),
+                FontId::new(name_font_size, theme::mono_family(Style::default())),
+                color,
+            )
+            .size()
+            .x;
+        let name_left = r.left() + left_pad;
+        let with_sample = row_right - name_left - sample_w - 12.0 * sc;
+        let show_sample = natural_name <= with_sample;
+        let name_max = if show_sample {
+            with_sample
+        } else {
+            (row_right - name_left - 4.0 * sc).max(30.0)
+        };
+        let name_g = elided_galley(
+            painter,
+            face.wp_name,
+            theme::mono_family(Style::default()),
+            name_font_size,
+            name_max,
+            color,
+        );
+        clip.galley(
+            Pos2::new(name_left, r.center().y - name_g.size().y * 0.5),
+            name_g,
+            color,
+        );
+        if show_sample {
+            clip.text(
+                Pos2::new(row_right - 3.0 * sc, r.center().y),
+                Align2::RIGHT_CENTER,
+                sample,
+                sample_font,
+                if selected { pal.sel_fg } else { pal.dim },
+            );
+        }
         if resp.clicked() {
             acts.push(Act::FontSelect(i));
         }
         if resp.double_clicked() {
-            acts.push(Act::FontSelect(i));
             acts.push(Act::FontApply);
         }
     }
-
+    if faces.is_empty() {
+        painter.text(
+            list.center() + Vec2::new(0.0, -7.0 * sc),
+            Align2::CENTER_CENTER,
+            "No fonts match",
+            text_font(13.0),
+            pal.dim,
+        );
+        painter.text(
+            list.center() + Vec2::new(0.0, 11.0 * sc),
+            Align2::CENTER_CENTER,
+            "Try another word, or clear the search.",
+            text_font(10.0),
+            pal.dim,
+        );
+    }
+    if faces.len() > visible {
+        let track = Rect::from_min_size(
+            Pos2::new(list.right() - 5.0 * sc, list.top() + 4.0 * sc),
+            Vec2::new(3.0 * sc, list.height() - 8.0 * sc),
+        );
+        painter.rect_filled(track, 2.0 * sc, tint(24));
+        let frac = visible as f32 / faces.len() as f32;
+        let thumb_h = (track.height() * frac).max(16.0 * sc);
+        let max_scroll = (faces.len() - visible) as f32;
+        let y = track.top()
+            + (track.height() - thumb_h) * (scroll as f32 / max_scroll.max(1.0));
+        painter.rect_filled(
+            Rect::from_min_size(Pos2::new(track.left(), y), Vec2::new(track.width(), thumb_h)),
+            2.0 * sc,
+            faint(pal.dim, 205),
+        );
+    }
     let wheel = ui.input(|i| {
-    if i.pointer.hover_pos().map(|p| list_rect.contains(p)).unwrap_or(false) {
-        i.raw_scroll_delta.y
-    } else {
-        0.0
-    }
-});
-if wheel.abs() > 0.1 {
-    acts.push(Act::FontScroll(if wheel > 0.0 { -1 } else { 1 }));
-}
-
-let right = Rect::from_min_max(
-        Pos2::new(list_rect.right() + 18.0, inner.top()),
-        Pos2::new(inner.right(), inner.bottom()),
-    );
-    let face = &theme::URW_FACES[f.sel.min(theme::URW_FACES.len() - 1)];
-    painter.text(
-        Pos2::new(right.left(), right.top()),
-        Align2::LEFT_TOP,
-        theme::urw_display(f.sel),
-        FontId::new((m.size * 0.95).max(14.0), theme::mono_family(Style::default())),
-        pal.bright,
-    );
-    painter.text(
-        Pos2::new(right.left(), right.top() + m.line_h * 1.35),
-        Align2::LEFT_TOP,
-        format!(
-            "{}   {}   {}",
-            face.ps_name,
-            if face.mono { "fixed pitch" } else { "proportional" },
-            if face.bold { "bold face" } else { "book face" }
-        ),
-        FontId::new((m.size * 0.62).max(9.0), theme::mono_family(Style::default())),
-        pal.dim,
-    );
-
-    let sample_size = (m.size * 1.08).max(17.0);
-    let mut sy = right.top() + m.line_h * 2.9;
-    for (text, style) in [
-        ("Handgloves 12345", Style::default()),
-        ("Handgloves 12345", Style { bold: true, ..Style::default() }),
-        ("Handgloves 12345", Style { italic: true, ..Style::default() }),
-    ] {
-        painter.text(
-            Pos2::new(right.left(), sy),
-            Align2::LEFT_TOP,
-            text,
-            FontId::new(sample_size, theme::urw_family(f.sel, style)),
-            pal.fg,
-        );
-        sy += sample_size * 1.45;
-    }
-
-    // A short paragraph laid out with this face's real advances, so the
-    // person can see where its own margins break the line.
-    let note_y = right.bottom() - 42.0;
-    let body_size = (m.size * 0.66).max(10.0);
-    let body = FontId::new(body_size, theme::urw_family(f.sel, Style::default()));
-    let ctx = ui.ctx();
-    let wrap_w = right.width() - 6.0;
-    let text = "The page measures each word in this face. When the next word would pass the right margin it moves to a new line, just as the printed page does. The editing screen keeps its character cells.";
-    let mut line = String::new();
-    let mut ly = sy + m.line_h * 0.65;
-    let mut lines_drawn = 0;
-    for word in text.split_whitespace() {
-        let test = if line.is_empty() {
-            word.to_string()
-        } else {
-            format!("{} {}", line, word)
-        };
-        let w = ctx.fonts(|fonts| {
-            fonts
-                .layout_no_wrap(test.clone(), body.clone(), pal.fg)
-                .size()
-                .x
-        });
-        if w > wrap_w && !line.is_empty() {
-            if ly + body_size * 1.4 > note_y - 6.0 {
-                line.clear();
-                break;
-            }
-            painter.text(
-                Pos2::new(right.left(), ly),
-                Align2::LEFT_TOP,
-                &line,
-                body.clone(),
-                pal.fg,
-            );
-            ly += body_size * 1.55;
-            lines_drawn += 1;
-            line = word.to_string();
-        } else {
-            line = test;
-        }
-    }
-    if !line.is_empty() && lines_drawn < 8 && ly + body_size * 1.4 <= note_y - 6.0 {
-        painter.text(
-            Pos2::new(right.left(), ly),
-            Align2::LEFT_TOP,
-            &line,
-            body.clone(),
-            pal.fg,
-        );
-    }
-
-    let note = "Page lines break at this face's own widths.";
-    painter.text(
-        Pos2::new(right.left(), note_y),
-        Align2::LEFT_TOP,
-        note,
-        FontId::new((m.size * 0.58).max(9.0), theme::mono_family(Style::default())),
-        pal.dim,
-    );
-
-    if f.scroll > 0 {
-        let up = Rect::from_min_size(
-            Pos2::new(list_rect.left(), list_rect.bottom() + 4.0),
-            Vec2::new(list_w / 2.0 - 2.0, 22.0),
-        );
-        painter.text(up.center(), Align2::CENTER_CENTER, "^", name_font.clone(), pal.dim);
-        if ui.interact(up, Id::new("font-up"), Sense::click()).clicked() {
-            acts.push(Act::FontScroll(-1));
-        }
-    }
-    if f.scroll + visible < theme::URW_FACES.len() {
-        let down = Rect::from_min_size(
-            Pos2::new(list_rect.left() + list_w / 2.0 + 2.0, list_rect.bottom() + 4.0),
-            Vec2::new(list_w / 2.0 - 2.0, 22.0),
-        );
-        painter.text(down.center(), Align2::CENTER_CENTER, "v", name_font, pal.dim);
-        if ui
-            .interact(down, Id::new("font-down"), Sense::click())
-            .clicked()
+        if i.pointer
+            .hover_pos()
+            .map(|p| list.contains(p))
+            .unwrap_or(false)
         {
-            acts.push(Act::FontScroll(1));
+            i.raw_scroll_delta.y
+        } else {
+            0.0
+        }
+    });
+    if wheel.abs() > 0.1 && faces.len() > visible {
+        acts.push(Act::FontScroll(if wheel > 0.0 { -1 } else { 1 }));
+    }
+
+    // ---- Paper preview ------------------------------------------------
+    let card = Rect::from_min_max(
+        Pos2::new(right_left, main_top),
+        Pos2::new(inner.right(), main_bottom),
+    );
+    painter.rect_filled(card, 6.0 * sc, pal.paper);
+    painter.rect_stroke(
+        card,
+        6.0 * sc,
+        Stroke::new(1.0_f32, faint(pal.paper_dim, 45)),
+        egui::StrokeKind::Inside,
+    );
+    let card_clip = painter.with_clip_rect(card.shrink(1.0));
+    let pad = (16.0 * sc).min(card.height() * 0.14).max(7.0);
+    let card_w = (card.width() - 2.0 * pad).max(20.0);
+    if faces.is_empty() {
+        painter.text(
+            card.center(),
+            Align2::CENTER_CENTER,
+            "Choose a typeface",
+            text_font(14.0),
+            pal.paper_dim,
+        );
+    } else {
+        let i = faces[sel_pos.min(faces.len() - 1)];
+        let face = &theme::URW_FACES[i];
+        let family = theme::urw_family(i, Style::default());
+        let mut y = card.top() + pad;
+
+        let title = fitted_galley(
+            painter,
+            face.wp_name,
+            theme::mono_family(Style {
+                bold: true,
+                ..Style::default()
+            }),
+            18.0 * sc,
+            card_w,
+            pal.paper_ink,
+        );
+        let title_h = title.size().y;
+        card_clip.galley(Pos2::new(card.left() + pad, y), title, pal.paper_ink);
+        y += title_h + 5.0 * sc;
+
+        if card.height() >= 150.0 * sc {
+            let kind = match (face.bold, face.italic) {
+                (true, true) => "bold italic",
+                (true, false) => "bold",
+                (false, true) => "italic",
+                (false, false) => "roman",
+            };
+            let meta = format!(
+                "{}   ·   {}   ·   {}",
+                face.ps_name,
+                if face.mono { "fixed pitch" } else { "proportional" },
+                kind
+            );
+            let meta_g = fitted_galley(
+                painter,
+                &meta,
+                theme::mono_family(Style::default()),
+                10.0 * sc,
+                card_w,
+                pal.paper_dim,
+            );
+            if y + meta_g.size().y <= card.bottom() - pad {
+                card_clip.galley(
+                    Pos2::new(card.left() + pad, y),
+                    meta_g.clone(),
+                    pal.paper_dim,
+                );
+                y += meta_g.size().y + 6.0 * sc;
+                painter.line_segment(
+                    [
+                        Pos2::new(card.left() + pad, y),
+                        Pos2::new(card.right() - pad, y),
+                    ],
+                    Stroke::new(1.0_f32, faint(pal.paper_dim, 70)),
+                );
+                y += 8.0 * sc;
+            }
+        }
+
+        let big = (card.height() * 0.19).clamp(22.0 * sc, 46.0 * sc);
+        let sample = if matches!(face.ps_name, "Symbol" | "ZapfDingbats") {
+            "ABC 123"
+        } else {
+            "Handgloves 12345"
+        };
+        let sample_g = fitted_galley(painter, sample, family.clone(), big, card_w, pal.paper_ink);
+        if y + sample_g.size().y <= card.bottom() - pad {
+            card_clip.galley(
+                Pos2::new(card.left() + pad, y),
+                sample_g.clone(),
+                pal.paper_ink,
+            );
+            y += sample_g.size().y + 8.0 * sc;
+        }
+
+        if card.height() >= 230.0 * sc {
+            let body = FontId::new(11.0 * sc, family.clone());
+            let body_g = painter.layout(
+                "The quick brown fox jumps over the lazy dog while the page measures every word."
+                    .to_owned(),
+                body,
+                pal.paper_ink,
+                card_w,
+            );
+            if y + body_g.size().y <= card.bottom() - pad {
+                card_clip.galley(
+                    Pos2::new(card.left() + pad, y),
+                    body_g.clone(),
+                    pal.paper_ink,
+                );
+                y += body_g.size().y + 7.0 * sc;
+            }
+        }
+
+        if card.height() >= 185.0 * sc {
+            let alpha_g = fitted_galley(
+                painter,
+                "Aa Bb Cc Dd Ee Ff Gg Hh Ii Jj   0123456789",
+                family,
+                12.0 * sc,
+                card_w,
+                pal.paper_dim,
+            );
+            if y + alpha_g.size().y <= card.bottom() - pad {
+                card_clip.galley(
+                    Pos2::new(card.left() + pad, y),
+                    alpha_g,
+                    pal.paper_dim,
+                );
+            }
         }
     }
 
+    // ---- Point size ---------------------------------------------------
+    let size_label = painter.layout_no_wrap(
+        "SIZE".to_owned(),
+        text_font(10.0),
+        pal.dim,
+    );
+    let n = FONT_SIZES.len() as f32;
+    let chip_gap = 4.0 * sc;
+    let label_gap = 10.0 * sc;
+    let chip_area = (avail_w - size_label.size().x - label_gap).max(80.0);
+    let chip_w = ((chip_area - chip_gap * (n - 1.0)) / n).clamp(18.0, 58.0);
+    let total = chip_w * n + chip_gap * (n - 1.0);
+    let group_w = size_label.size().x + label_gap + total;
+    let group_x = inner.left() + (avail_w - group_w).max(0.0) * 0.5;
+    painter.galley(
+        Pos2::new(
+            group_x,
+            size_top + (size_h - size_label.size().y) * 0.5,
+        ),
+        size_label,
+        pal.dim,
+    );
+    let mut x = group_x + group_w - total;
+    for &size in FONT_SIZES.iter() {
+        let r = Rect::from_min_size(
+            Pos2::new(x, size_top),
+            Vec2::new(chip_w, size_h),
+        );
+        let resp = ui.interact(r, Id::new(("font-size", size)), Sense::click());
+        let on = f.size == size;
+        if on {
+            painter.rect_filled(r, 3.0 * sc, pal.sel_bg);
+        } else if resp.hovered() {
+            painter.rect_filled(r, 3.0 * sc, tint(24));
+        } else {
+            painter.rect_filled(r, 3.0 * sc, tint(8));
+        }
+        painter.rect_stroke(
+            r,
+            3.0 * sc,
+            Stroke::new(1.0_f32, if on { pal.sel_bg } else { tint(48) }),
+            egui::StrokeKind::Inside,
+        );
+        painter.text(
+            r.center(),
+            Align2::CENTER_CENTER,
+            size.to_string(),
+            text_font(10.5),
+            if on { pal.sel_fg } else { pal.fg },
+        );
+        if resp.clicked() {
+            acts.push(Act::FontSize(size));
+        }
+        x += chip_w + chip_gap;
+    }
+
+    // ---- Footer -------------------------------------------------------
     footer_hint(
         painter,
-        rect,
+        Rect::from_min_max(
+            Pos2::new(inner.left(), footer_top),
+            Pos2::new(inner.right(), inner.bottom()),
+        ),
         m,
         pal,
         &[
-            ("Up / Down", "choose"),
-            ("PgUp / PgDn", "scroll"),
-            ("", "Type a letter to search"),
-            ("Enter", "apply"),
+            ("", "Click a face to use it"),
+            ("Up / Down", "browse"),
+            ("Enter", "use and close"),
             ("Esc", "close"),
         ],
     );
 }
-
 fn draw_summary(
     ui: &mut egui::Ui,
     painter: &egui::Painter,
@@ -5943,6 +9553,7 @@ fn draw_summary(
     m: &Metrics,
     pal: &Palette,
     doc: &Doc,
+    pages: usize,
     acts: &mut Vec<Act>,
 ) {
     let (rect, inner) = panel(painter, geo.screen, m, pal, "Document Summary", 720.0, 440.0);
@@ -5956,10 +9567,11 @@ fn draw_summary(
                 .map(|p| short_path(p))
                 .unwrap_or_else(|| "(not saved yet)".to_string())
         ),
-        format!("Pages:       {}", doc.page_count()),
+        format!("Pages:       {}", pages),
         format!("Words:       {}", doc.word_count()),
         format!("Characters:  {}", doc.char_count()),
         format!("Paragraphs:  {}", doc.paras.len()),
+        format!("Tables:      {}", doc.table_count()),
         format!("Base font:   {}", theme::urw_name(doc.base_font)),
         format!("Line space:  {}%", doc.spacing),
         format!(
@@ -5991,8 +9603,8 @@ fn draw_summary(
         "Enter",
         "Close",
         "summary-close",
-        pal,
         pal.dim,
+        pal.fg,
         Act::OverlayClose,
         acts,
     );
@@ -6109,7 +9721,7 @@ fn draw_about(
         "Enter / Esc",
         "Close",
         "about-close",
-        pal,
+        pal.bright,
         pal.bright,
         Act::OverlayClose,
         acts,
@@ -6195,8 +9807,8 @@ fn draw_replace(
             key,
             label,
             ("replace", key),
-            pal,
             pal.dim,
+            pal.fg,
             act,
             acts,
         );
@@ -6250,8 +9862,8 @@ fn draw_confirm(
             key,
             label,
             ("confirm", key),
-            pal,
             pal.dim,
+            pal.fg,
             act,
             acts,
         );
@@ -6349,9 +9961,18 @@ impl eframe::App for App {
         if self.pending_preview {
             self.pending_preview = false;
             let name = self.doc().name.clone();
-            let p = preview::build(ctx, self.doc(), 12.0, &name);
+            let p = preview::build(ctx, self.doc(), &name);
             self.preview = Some(p);
             self.overlay = Overlay::Preview(0);
+        }
+        if self.pending_print {
+            self.pending_print = false;
+            self.open_print(ctx, None);
+        }
+        if matches!(self.overlay, Overlay::Print(_)) {
+            self.poll_print_probe(ctx);
+        } else if self.print_probe.is_some() {
+            self.print_probe = None;
         }
         if self.screenshot.is_some() {
             self.shot_tick(ctx);
@@ -6366,6 +9987,7 @@ impl eframe::App for App {
         let screen = ctx.screen_rect();
         let m = self.metrics(ctx);
         let geo = self.geometry(screen, &m);
+        self.content_cols = geo.content_cols;
         self.lines = layout_doc(self.doc(), geo.content_cols);
         self.rows = geo.rows;
 
@@ -6375,6 +9997,10 @@ impl eframe::App for App {
             self.ensure_visible(&geo, &m);
         } else {
             self.docs[self.active].scroll = 0;
+        }
+        if self.pending_fix {
+            self.pending_fix = false;
+            self.open_fix_at_cursor();
         }
 
         self.draw(ctx, screen, &m, &geo);
@@ -6400,7 +10026,7 @@ impl eframe::App for App {
 
 impl App {
     fn ensure_visible(&mut self, geo: &Geo, m: &Metrics) {
-        let line = line_for_pos(&self.lines, self.doc().cursor);
+        let line = line_for_pos(self.doc(), &self.lines, geo.content_cols, self.doc().cursor);
         let rows = (((geo.text.height() - 2.0 - self.codes_height(geo)) / m.line_h).floor()
             as usize)
             .max(1);
@@ -6492,5 +10118,115 @@ impl CloneForMove for Doc {
         d.cursor = self.cursor;
         d.spacing = self.spacing;
         d
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn doc_with(text: &str) -> Doc {
+        let mut d = Doc::new("TEST.WPD");
+        d.insert_text(text, Style::default());
+        d
+    }
+
+    #[test]
+    fn forward_search_wraps_to_the_start_of_the_paragraph() {
+        let d = doc_with("Hello world");
+        let from = Pos::new(0, 11);
+        let found = find_in_doc(&d, "world", from, false, true);
+        assert_eq!(found, Some((Pos::new(0, 6), Pos::new(0, 11))));
+    }
+
+    #[test]
+    fn backward_search_wraps_to_the_end_of_the_paragraph() {
+        let d = doc_with("Hello world");
+        let found = find_in_doc(&d, "world", Pos::default(), true, true);
+        assert_eq!(found, Some((Pos::new(0, 6), Pos::new(0, 11))));
+    }
+
+    #[test]
+    fn search_without_wrap_still_stops_at_the_cursor() {
+        let d = doc_with("Hello world");
+        let from = Pos::new(0, 11);
+        assert_eq!(find_in_doc(&d, "world", from, false, false), None);
+        assert_eq!(find_in_doc(&d, "Hello", Pos::default(), true, false), None);
+    }
+
+    #[test]
+    fn search_and_spell_check_work_inside_tables() {
+        let mut d = Doc::from_plain("T.WPD", "Before\n");
+        d.cursor = Pos::new(0, 6);
+        d.insert_table(2, 2, true, true);
+        d.insert_text("first", Style::default());
+        d.table_next_cell_or_add_row();
+        d.insert_text("sentance", Style::default());
+        d.table_next_cell_or_add_row();
+        d.insert_text("target", Style::default());
+
+        let found = find_in_doc(&d, "target", Pos::default(), false, true);
+        assert_eq!(found, Some((Pos::cell(1, 1, 0, 0), Pos::cell(1, 1, 0, 6))));
+
+        let dict = Dictionary::load(None);
+        let misses = dict::find_misspellings(&d, &dict);
+        assert_eq!(misses.len(), 1);
+        assert_eq!(misses[0].p, 1);
+        assert_eq!(misses[0].row, 0);
+        assert_eq!(misses[0].col, 1);
+        assert_eq!(misses[0].word, "sentance");
+    }
+
+    #[test]
+    fn table_column_widths_fit_inside_screen_columns() {
+        let mut t = Table::new(4, 2, true, true);
+        t.col_widths = vec![200, 100, 100, 50];
+        let cols = table_col_chars(&t, 78);
+        let total: usize = cols.iter().sum::<usize>() + t.cols + 1;
+        assert_eq!(total, 78);
+        assert!(cols[0] > cols[3]);
+    }
+
+    #[test]
+    fn font_search_matches_names_and_attributes() {
+        assert_eq!(filtered_fonts("").len(), theme::URW_FACES.len());
+        assert!(filtered_fonts("zzzz").is_empty());
+        let narrow_bold = filtered_fonts("bold narrow");
+        assert_eq!(
+            narrow_bold,
+            vec![
+                theme::urw_index("Helvetica-Narrow-Bold").unwrap(),
+                theme::urw_index("Helvetica-Narrow-BoldOblique").unwrap()
+            ]
+        );
+        assert_eq!(
+            filtered_fonts("chancery"),
+            vec![theme::urw_index("ZapfChancery-MediumItalic").unwrap()]
+        );
+        assert!(filtered_fonts("fixed pitch")
+            .iter()
+            .all(|&i| theme::URW_FACES[i].mono));
+    }
+
+    #[test]
+    fn remembered_colour_scheme_keeps_the_blue_screen() {
+        // Both the old default and the old explicit Blue choice open blue.
+        assert_eq!(theme_from_setting("0"), Some(theme::DEFAULT_THEME));
+        assert_eq!(theme_from_setting("1"), Some(theme::DEFAULT_THEME));
+        assert_eq!(theme_from_setting("WordPerfect Blue"), Some(0));
+        assert_eq!(theme_from_setting("Terminal"), Some(1));
+        assert_eq!(theme_from_setting("Amber"), Some(2));
+        assert_eq!(
+            make_palette(theme::DEFAULT_THEME).bg,
+            eframe::egui::Color32::from_rgb(0, 0, 170)
+        );
+    }
+
+    #[test]
+    fn every_offered_size_is_usable() {
+        for &size in FONT_SIZES.iter() {
+            assert!((4..=96).contains(&size));
+        }
+        assert!(FONT_SIZES.windows(2).all(|w| w[0] < w[1]));
     }
 }

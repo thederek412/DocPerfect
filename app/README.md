@@ -13,36 +13,55 @@ what is built, what is not, and where to make changes.
 
 ## What it does
 
-- The classic near-black terminal writing view with the menu bar,
-  right-aligned document position and a block cursor. Blue, amber, mono and
-  paper colour schemes, and an optional function-key guide, are under Setup.
-- A base font chooser with all 35 faces from the URW Base 35 set
-  (Courier, Helvetica, Helvetica Narrow, New Century Schoolbook, Symbol,
+- The classic WordPerfect writing view: white letters on VGA blue, with the
+  menu bar, the right-aligned document position line along the bottom and a
+  block cursor. Terminal, amber, mono and paper colour schemes, and an
+  optional function-key guide, are under Setup.
+- A font chooser with a searchable list of all 35 faces from the URW Base 35
+  set (Courier, Helvetica, Helvetica Narrow, New Century Schoolbook, Symbol,
   Times Roman, URW Bookman, URW Chancery, URW Gothic and URW Palatino), in the
   same alphabetical order and under the same display names as WordPerfect's
-  Base Font screen. The PostScript name sits beside the sample. The chosen
-  face is remembered with the document and used for the printed page and
-  preview.
-- Word-wrapped text with bold, underline, italic, centred and flush-right
-  paragraphs, indents, line spacing, hard page breaks and tabs.
-- Block selection, copy/cut/paste, undo and redo.
+  Base Font screen. Each row carries a small sample in its own face when there
+  is room, the large preview sits on a paper card, and point-size chips sit
+  below it. Click a face to use it at once; there is no separate Apply button.
+  The chosen face and size are remembered with the document and used for the
+  printed page and preview.
+- Word-wrapped text with bold, underline, italic, centred, flush-right and
+  fully justified paragraphs, indents, line spacing, hard page breaks, tabs,
+  and simple tables (`Alt+F7` / `Ctrl+F7`).
+- Block selection by word, sentence, paragraph or whole document, case
+  conversion, copy/cut/paste, undo and redo.
 - Save and retrieve in a small readable text format; Text Out writes a clean
   plain-text copy. Automatic recovery copies while you work.
-- Find, find next, and find & replace.
-- Spell check with suggestions and a personal dictionary; a small thesaurus.
-- Reveal Codes, document summary and a printed-page preview on letter paper.
+- Print directly to any printer your computer already has, with copies and a
+  page range, or save the same job as a PDF file.
+- Find, find next and previous, go to page, and find & replace.
+- Spell check with suggestions and a personal dictionary; unknown words get a
+  dashed underline as you type, and a left click or Ctrl+F2 opens a numbered
+  correction list that can be driven entirely from the keyboard. A small
+  thesaurus is included too.
+- Reveal Codes, document summary and a printed-page preview you can read at
+  actual size, fit to the window or as a full page.
 - Up to four documents at once, switched with Shift+F3.
-- `--screenshot <file.png>` saves a picture of the window and exits.
+- `--screenshot <file.png>` saves a picture of the window and exits;
+  `--show-spell` starts with a sample and the correction list open, and
+`--show-preview <document>` opens that document in Print Preview.
 
 ## Base fonts and page wrapping
 
 The default font for all documents is **Times Roman 12pt**.
 
-Press Ctrl+F8, or choose Font > Base Font, to see the 35 faces. The list uses
-the names the installed WordPerfect shows, such as `Times Roman`, `Helvetica
-Bold` and `URW Gothic Book`, with the PostScript name (`Times-Roman`,
-`Helvetica-Bold`, `AvantGarde-Book`) shown beside the sample. Type a letter to
-jump to the first matching face.
+Press Ctrl+F8, or choose Font > Base Font, to open the font chooser. The list
+uses the names the installed WordPerfect shows, such as `Times Roman`,
+`Helvetica Bold` and `URW Gothic Book`, with a sample in each face and the
+PostScript name (`Times-Roman`, `Helvetica-Bold`, `AvantGarde-Book`) beside the
+large preview. Type in the search box to filter by name or style (`bold
+narrow` finds the narrow bold faces), or use Up/Down, PageUp/PageDown, Home and
+End. Click a face to use it; the chooser stays open so a point size can follow.
+The size chips apply at once too. Press Enter to use the highlighted face and
+close, or close with the small X in the title strip or Esc. A dot marks the
+face the document currently uses. Long names end in an ellipsis on narrow
+windows, and the sections shrink together rather than overlap.
 
 Applying a face sets the font at the cursor, or formats a selected block if one
 is selected. Choosing **Larger Text** or **Smaller Text** (under Font or Layout)
@@ -53,17 +72,64 @@ You can click on codes in Reveal Codes, change them, or delete them with Backspa
 or Delete to revert to the preceding font or size. The initial face and size are
 saved in the document header and inline changes are preserved in the markup; bold
 and italic use the matching family variation when one exists. Each section is
-measured and wrapped in its active face and size during Print Preview and Print to
-Text File.
+measured in its active face and size for Print Preview, printing and PDF export.
 
 The editing screen stays on the terminal's fixed character cells, as the
-character-mode original did. The printed page is different: every word is
-measured in the selected face and a line breaks when the next word would pass
-the right margin. Public WordPerfect 5.1 documentation describes proportional
-fonts as a printing feature and says that a proportional font on the
-character-mode screen made text run past the right edge rather than reflowing.
-This rebuild keeps the screen character-based and gives the page the font's own
-measured wrapping.
+character-mode original did. The printed page is laid out separately: every
+word is measured in the chosen face at its point size, and a line breaks when
+the next word would pass the right margin. A proportional face therefore prints
+with its own natural spacing and line lengths, not the typing screen's columns.
+Print Preview, the PDF and the printer all use that same measured page; the
+character screen remains the place where you type.
+
+The page width comes from the paper and margins: letter paper with one-inch
+margins gives about 78 characters in Times Roman 12pt, but the exact number of
+words on a line depends on the face and size. Changing the paper, margins, base
+point size or line spacing changes the page, and the preview is the authority
+on where its lines end. The window can stay any size without changing the
+printed page.
+
+**Layout > Justify Full** evens both margins on the printed page by widening
+the spaces between words, leaving the last line of each paragraph ragged. As in
+the original, the character editing screen stays left-aligned; Print Preview
+and the PDF show the justified result.
+
+## Printing
+
+Press **Ctrl+P**, or choose **File > Print...**, to print the document. The
+dialog lists the printers your computer already has, marks the default one,
+and remembers the printer you used last. Set the number of copies with the
+box or the **-** and **+** buttons, and type a page range such as `1-3,5` when
+you want only some pages (leave it as `All` for the whole document). Press
+**Enter** or click **Print** to send the job; **Esc** closes without printing.
+
+The last row, **Save as PDF file...**, writes the formatted pages to a PDF
+instead, so the program is still useful on a computer with no printer set up.
+The document prints exactly as it appears in Print Preview: paper size,
+orientation and margins come from **Page Setup**.
+
+On Linux and macOS the job goes through the system's own print queue (CUPS,
+using the standard `lp` command). On Windows the PDF is handed to the PDF
+program installed on that computer and printed through its normal Print
+command, so a PDF program such as Edge or Acrobat is needed for direct
+printing there. No printer driver is built into DocPerfect; it uses the
+printers and drivers the computer already has.
+
+## Print Preview
+
+Press **Shift+F7** to see the printed page. The preview opens on the page where
+the cursor is, so you do not lose your place. It starts at **100%**, the page at
+roughly its real size; a scroll bar appears when the page is taller than the
+window. The buttons at the foot switch to **Full** (the whole sheet) and **Fit**
+(the page width), and `1`, `2` and `3` do the same from the keyboard. Use the
+mouse wheel or the Up and Down arrows to scroll, and **PgUp** / **PgDn** (or the
+left and right arrows) to change pages. `P` prints, `E` saves a PDF, and **Esc**
+returns to the document.
+
+The preview is the printer's page, not a second layout: the line breaks, page
+breaks, fonts, margins and page numbers are the ones that will print. If the
+window is resized while the preview is open, the preview keeps the layout it is
+showing and that is also what the Print button sends.
 
 ## Run it
 
@@ -83,6 +149,12 @@ The program is then at `target/release/docperfect` on Linux and macOS, or
 `target\release\docperfect.exe` on Windows. Build once on each kind of
 computer you own; the source is the same everywhere.
 
+You can also open a document straight from the command line:
+
+```sh
+cargo run --release -- study.wpd
+```
+
 ## Keys
 
 | Key | Action |
@@ -99,17 +171,29 @@ computer you own; the source is the same everywhere.
 | Shift+F1 | setup |
 | Shift+F6, Alt+F6 | centre, flush right |
 | Shift+F7 | print preview |
+| Ctrl+P | print |
 | Alt+F2 | find and replace |
 | Alt+F3 | reveal codes |
 | Alt+F4 or Ctrl+Shift+F4 | start a block |
 | Alt+Enter | hard page break |
 | Alt+F1 | thesaurus |
-| Ctrl+F2 | spell check (also under Tools) |
+| Ctrl+F2 | fix the marked word at the cursor; elsewhere, check the whole document |
+| Left-click a dashed word | open its numbered correction list (no right-click needed) |
+| 1-6 in a correction list | replace the word with that suggestion |
+| I / A in a correction list | ignore the word for this session / add it to your dictionary |
 | Ctrl+F8 | choose the document's base font |
+| Edit > Select Sentence / Select Paragraph | block a whole sentence or paragraph |
+| Edit > Convert Case | change the block or word to upper or lower case |
+| Search > Go to Page | jump to a numbered page |
+| Layout > Justify Full | even both margins on the printed page |
+| Layout > Create Table / Table Edit (Alt+F7, Ctrl+F7) | create and edit tables; `Tab` / `Shift+Tab` moves between cells |
 | Insert | switch between Insert and Typeover; Typeover shows at the left of the status line |
 | Ctrl+Z / Ctrl+Y | undo / redo |
 | Ctrl+C / Ctrl+X / Ctrl+V | copy / cut / paste |
-| Ctrl+S, Ctrl+P, Ctrl+N | save, preview, new document |
+| Ctrl+S / Ctrl+N | save / new document |
+| In Print Preview: P, E | print, save PDF |
+| In Print Preview: 1, 2, 3 | full page, 100%, fit width |
+| In Print Preview: wheel, Up/Down | scroll the page |
 
 A block stays on until Esc; arrow keys extend it, and Home, End or a mouse
 click clear it. F6/F8 apply to the block when one is selected.
@@ -124,9 +208,10 @@ literal backslash. Files without the header (including ordinary `.txt` and
 `.md` files) are opened as plain text. Because the format is text, it can be read, backed
 up, searched and moved with any other tool.
 
-The default look is the dark terminal screen (the original Unix program is
-not blue). File > Setup > Display colours offers a blue screen, amber, mono
-and paper as well. The function-key guide at the foot of the screen is off by
+The default look is the classic WordPerfect blue screen: white letters on the
+standard VGA blue, with the `Doc / Pg / Ln / Pos` line along the bottom edge.
+File > Setup > Display colours also offers the dark Terminal screen, amber,
+mono and paper. The function-key guide at the foot of the screen is off by
 default; turn it on in Setup.
 
 Settings, the personal dictionary and the crash-recovery copy live in:
@@ -139,12 +224,17 @@ Set the document folder under File > Setup > Document folder.
 
 ## Limits of this edition
 
-Macros, mail merge, tables and columns, footnotes, styles, the equation and
-graphics editors, and printing directly to a printer are not included. Print
-preview (with Page Setup for paper size, orientation, and margins) and Export
-to PDF are provided instead of a printer driver.
+Macros, mail merge, newspaper columns, footnotes, styles, the equation and
+graphics editors are not included. Printing uses the operating system's own
+printer drivers; DocPerfect does not contain a driver of its own. Print
+Preview (with Page Setup for paper size, orientation, and margins), direct
+printing and Export to PDF cover the usual printing needs.
 Spelling uses a general-purpose English word list; proper nouns and words in
-all capitals are deliberately not flagged.
+all capitals are deliberately not flagged. Unknown lowercase words get a thin
+dashed underline while you type. Click one with the left button, or put the
+cursor in it and press Ctrl+F2, then press the number of the right spelling.
+Turn the underlines off under Tools > Mark Misspellings As You Type; the
+Ctrl+F2 whole-document check still works with them off.
 
 The terminal screen uses the Terminus font (SIL Open Font License; see
 `assets/fonts/TERMINUS-LICENSE.txt`) on a character cell. The printable base

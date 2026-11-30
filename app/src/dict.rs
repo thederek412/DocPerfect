@@ -1,6 +1,6 @@
 //! Spelling dictionary, suggestions and a small thesaurus.
 
-use crate::model::Doc;
+use crate::model::{Ch, Doc};
 use std::collections::HashSet;
 use std::path::Path;
 
@@ -14,6 +14,8 @@ pub struct Dictionary {
 #[derive(Clone, Debug)]
 pub struct Miss {
     pub p: usize,
+    pub row: usize,
+    pub col: usize,
     pub start: usize,
     pub end: usize,
     pub word: String,
@@ -208,7 +210,7 @@ fn levenshtein(a: &str, b: &str, max: usize) -> Option<usize> {
     }
 }
 
-fn is_word_char(c: char) -> bool {
+pub fn is_word_char(c: char) -> bool {
     c.is_alphabetic() || c == '\''
 }
 
@@ -229,30 +231,58 @@ fn skip_word(word: &str) -> bool {
     false
 }
 
+/// True when a word should be marked: it is an ordinary lower-case word of
+/// three or more letters and the dictionary does not know it.
+pub fn flags(dict: &Dictionary, word: &str) -> bool {
+    let trimmed = word.trim_matches('\'');
+    !trimmed.is_empty() && !skip_word(trimmed) && !dict.knows(trimmed)
+}
+
+fn scan_chars_for_misses(
+    src: &[Ch],
+    p: usize,
+    row: usize,
+    col: usize,
+    dict: &Dictionary,
+    out: &mut Vec<Miss>,
+) {
+    let chars: Vec<char> = src.iter().map(|c| c.c).collect();
+    let mut i = 0;
+    while i < chars.len() {
+        if is_word_char(chars[i]) {
+            let start = i;
+            while i < chars.len() && is_word_char(chars[i]) {
+                i += 1;
+            }
+            let word: String = chars[start..i].iter().collect();
+            let trimmed = word.trim_matches('\'');
+            if flags(dict, trimmed) {
+                out.push(Miss {
+                    p,
+                    row,
+                    col,
+                    start,
+                    end: i,
+                    word: trimmed.to_string(),
+                });
+            }
+        } else {
+            i += 1;
+        }
+    }
+}
+
 pub fn find_misspellings(doc: &Doc, dict: &Dictionary) -> Vec<Miss> {
     let mut out = Vec::new();
     for (pi, para) in doc.paras.iter().enumerate() {
-        let chars: Vec<char> = para.chars.iter().map(|c| c.c).collect();
-        let mut i = 0;
-        while i < chars.len() {
-            if is_word_char(chars[i]) {
-                let start = i;
-                while i < chars.len() && is_word_char(chars[i]) {
-                    i += 1;
+        if let Some(table) = &para.table {
+            for (ri, r) in table.rows.iter().enumerate() {
+                for (ci, cell) in r.iter().enumerate() {
+                    scan_chars_for_misses(&cell.chars, pi, ri, ci, dict, &mut out);
                 }
-                let word: String = chars[start..i].iter().collect();
-                let trimmed = word.trim_matches('\'');
-                if !trimmed.is_empty() && !skip_word(trimmed) && !dict.knows(trimmed) {
-                    out.push(Miss {
-                        p: pi,
-                        start,
-                        end: i,
-                        word: trimmed.to_string(),
-                    });
-                }
-            } else {
-                i += 1;
             }
+        } else {
+            scan_chars_for_misses(&para.chars, pi, 0, 0, dict, &mut out);
         }
     }
     out
@@ -369,5 +399,16 @@ mod tests {
         assert!(!d.knows("documants"));
         assert!(!d.suggest("documants").is_empty());
         assert_eq!(d.suggest("teh").first().map(|s| s.as_str()), Some("the"));
+    }
+
+    #[test]
+    fn marks_only_ordinary_unknown_words() {
+        let d = Dictionary::load(None);
+        assert!(flags(&d, "sentance"));
+        assert!(flags(&d, "teh"));
+        assert!(!flags(&d, "sentence"));
+        assert!(!flags(&d, "Sentance"), "capitalised words are names");
+        assert!(!flags(&d, "a"), "very short words are left alone");
+        assert!(!flags(&d, "1984"), "numbers are not words");
     }
 }

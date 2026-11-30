@@ -15,12 +15,32 @@ pub struct Palette {
     pub dim: Color32,
     pub sel_bg: Color32,
     pub sel_fg: Color32,
+    /// Dashed underline under a word the spelling checker does not know.
+    pub mark: Color32,
     pub paper: Color32,
     pub paper_ink: Color32,
     pub paper_dim: Color32,
 }
 
+/// The look the program opens with: the classic WordPerfect editing screen,
+/// white letters on the standard VGA blue (0, 0, 170). The status line at the
+/// foot uses the same blue and white.
+pub const DEFAULT_THEME: usize = 0;
+
 pub const PALETTES: [Palette; 5] = [
+    Palette {
+        name: "WordPerfect Blue",
+        bg: Color32::from_rgb(0, 0, 170),
+        fg: Color32::from_rgb(255, 255, 255),
+        bright: Color32::from_rgb(255, 255, 255),
+        dim: Color32::from_rgb(190, 198, 236),
+        sel_bg: Color32::from_rgb(255, 255, 255),
+        sel_fg: Color32::from_rgb(0, 0, 170),
+        mark: Color32::from_rgb(255, 138, 138),
+        paper: Color32::from_rgb(252, 250, 243),
+        paper_ink: Color32::from_rgb(32, 32, 38),
+        paper_dim: Color32::from_rgb(120, 120, 125),
+    },
     Palette {
         name: "Terminal",
         bg: Color32::from_rgb(26, 27, 38),
@@ -29,18 +49,7 @@ pub const PALETTES: [Palette; 5] = [
         dim: Color32::from_rgb(145, 153, 187),
         sel_bg: Color32::from_rgb(191, 201, 244),
         sel_fg: Color32::from_rgb(26, 27, 38),
-        paper: Color32::from_rgb(252, 250, 243),
-        paper_ink: Color32::from_rgb(32, 32, 38),
-        paper_dim: Color32::from_rgb(120, 120, 125),
-    },
-    Palette {
-        name: "Blue",
-        bg: Color32::from_rgb(0, 0, 166),
-        fg: Color32::from_rgb(196, 196, 196),
-        bright: Color32::from_rgb(255, 255, 255),
-        dim: Color32::from_rgb(122, 132, 200),
-        sel_bg: Color32::from_rgb(196, 196, 196),
-        sel_fg: Color32::from_rgb(0, 0, 120),
+        mark: Color32::from_rgb(250, 120, 135),
         paper: Color32::from_rgb(252, 250, 243),
         paper_ink: Color32::from_rgb(32, 32, 38),
         paper_dim: Color32::from_rgb(120, 120, 125),
@@ -53,6 +62,7 @@ pub const PALETTES: [Palette; 5] = [
         dim: Color32::from_rgb(150, 100, 25),
         sel_bg: Color32::from_rgb(255, 178, 40),
         sel_fg: Color32::from_rgb(32, 16, 0),
+        mark: Color32::from_rgb(255, 110, 96),
         paper: Color32::from_rgb(252, 250, 243),
         paper_ink: Color32::from_rgb(32, 32, 38),
         paper_dim: Color32::from_rgb(120, 120, 125),
@@ -65,6 +75,7 @@ pub const PALETTES: [Palette; 5] = [
         dim: Color32::from_rgb(115, 115, 115),
         sel_bg: Color32::from_rgb(220, 220, 220),
         sel_fg: Color32::from_rgb(10, 10, 10),
+        mark: Color32::from_rgb(235, 130, 130),
         paper: Color32::from_rgb(252, 250, 243),
         paper_ink: Color32::from_rgb(32, 32, 38),
         paper_dim: Color32::from_rgb(120, 120, 125),
@@ -77,6 +88,7 @@ pub const PALETTES: [Palette; 5] = [
         dim: Color32::from_rgb(128, 120, 100),
         sel_bg: Color32::from_rgb(48, 45, 40),
         sel_fg: Color32::from_rgb(238, 234, 222),
+        mark: Color32::from_rgb(184, 28, 28),
         paper: Color32::WHITE,
         paper_ink: Color32::from_rgb(32, 32, 38),
         paper_dim: Color32::from_rgb(120, 120, 125),
@@ -98,6 +110,7 @@ pub struct UrwFace {
     pub bold: bool,
     pub italic: bool,
     pub mono: bool,
+    pub is_ttf: bool,
     pub bytes: &'static [u8],
 }
 
@@ -110,6 +123,7 @@ macro_rules! urw {
             bold: $bold,
             italic: $italic,
             mono: $mono,
+            is_ttf: true,
             bytes: include_bytes!(concat!("../assets/fonts/urw/", $file, ".ttf")),
         }
     };
@@ -127,6 +141,7 @@ macro_rules! urw_otf {
             bold: $bold,
             italic: $italic,
             mono: $mono,
+            is_ttf: false,
             bytes: include_bytes!(concat!("../assets/fonts/urw/", $file, ".otf")),
         }
     };
@@ -178,6 +193,7 @@ pub fn urw_name(index: usize) -> &'static str {
     URW_FACES[index.min(URW_FACES.len() - 1)].ps_name
 }
 
+#[cfg(test)]
 pub fn urw_display(index: usize) -> &'static str {
     URW_FACES[index.min(URW_FACES.len() - 1)].wp_name
 }
@@ -189,15 +205,15 @@ pub fn urw_index(name: &str) -> Option<usize> {
         .position(|f| f.ps_name.eq_ignore_ascii_case(name))
 }
 
-/// The face to draw with when the document's base font is `index` and a run
-/// asks for bold and/or italic. The base face's own weight and slant are
+/// The face index to draw with when the document's base font is `index` and
+/// a run asks for bold and/or italic. The base face's own weight and slant are
 /// honoured first, then the matching family variation is used.
-pub fn urw_family(index: usize, style: Style) -> FontFamily {
+pub fn urw_pick(index: usize, style: Style) -> usize {
     let index = index.min(URW_FACES.len() - 1);
     let base = &URW_FACES[index];
     let want_bold = base.bold || style.bold;
     let want_italic = base.italic || style.italic;
-    let pick = URW_FACES
+    URW_FACES
         .iter()
         .position(|f| f.family == base.family && f.bold == want_bold && f.italic == want_italic)
         .or_else(|| {
@@ -211,8 +227,11 @@ pub fn urw_family(index: usize, style: Style) -> FontFamily {
                 .position(|f| f.family == base.family && f.italic == want_italic)
         })
         .or_else(|| URW_FACES.iter().position(|f| f.family == base.family))
-        .unwrap_or(index);
-    family(URW_FACES[pick].ps_name)
+        .unwrap_or(index)
+}
+
+pub fn urw_family(index: usize, style: Style) -> FontFamily {
+    family(URW_FACES[urw_pick(index, style)].ps_name)
 }
 
 pub fn mono_family(style: Style) -> FontFamily {
@@ -283,6 +302,18 @@ pub fn install_fonts(ctx: &eframe::egui::Context) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn opens_on_the_wordperfect_blue_screen() {
+        let palette = PALETTES[DEFAULT_THEME];
+        assert_eq!(palette.name, "WordPerfect Blue");
+        assert_eq!(palette.bg, Color32::from_rgb(0, 0, 170));
+        assert_eq!(palette.fg, Color32::WHITE);
+        assert_eq!(palette.bright, Color32::WHITE);
+        // The status line and the document share the same blue and white.
+        assert_eq!(palette.sel_bg, Color32::WHITE);
+        assert_eq!(palette.sel_fg, Color32::from_rgb(0, 0, 170));
+    }
 
     #[test]
     fn lists_all_35_faces_in_wordperfect_order() {
