@@ -5242,7 +5242,7 @@ impl App {
         screen: Rect,
     ) {
         // The original terminal window is labelled with its binary name.
-        chrome::draw(painter, screen, "wp");
+        chrome::draw(painter, screen, "DocPerfect");
         if self.screenshot.is_some() {
             return;
         }

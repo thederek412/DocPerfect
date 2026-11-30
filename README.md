@@ -3,7 +3,6 @@
 DocPerfect is a portable, character-mode word processor for the desktop,
 rebuilt in the spirit of WordPerfect for UNIX. One window, ordinary files, no
 account and no cloud: copy the executable to a computer, run it, and type.
-The window title is `wp`, as in the original; the program itself is DocPerfect.
 
 This is an independent clean-room rebuild. It does not contain code or data
 from the original program.
