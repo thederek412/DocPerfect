@@ -8,8 +8,30 @@ The window title is `wp`, as in the original; the program itself is DocPerfect.
 This is an independent clean-room rebuild. It does not contain code or data
 from the original program.
 
-New to the project? `HANDOFF.md` explains how to put it on each computer,
+New to the project? [HANDOFF.md](HANDOFF.md) explains how to put it on each computer,
 what is built, what is not, and where to make changes.
+
+## Screenshots
+
+### Classic WordPerfect Blue Screen
+
+![DocPerfect classic WordPerfect Blue editing screen](shots/now.png)
+
+### Print Preview (Full Justification, Mixed Styles & Tables)
+
+![DocPerfect Print Preview with full justification and a formatted table](shots/justify_preview.png)
+
+### Base Font Chooser (URW Base 35)
+
+![DocPerfect Base Font chooser listing all 35 URW faces](shots/fonts.png)
+
+| Table Editor (`Alt+F7` / `Ctrl+F7`) | Reveal Codes (`Alt+F3`) |
+| --- | --- |
+| ![DocPerfect Table Editor](shots/table.png) | ![DocPerfect Reveal Codes](shots/reveal_codes.png) |
+
+| Spell Check (`Ctrl+F2`) | Page Setup |
+| --- | --- |
+| ![DocPerfect Spell Check](shots/spellfix.png) | ![DocPerfect Page Setup](shots/page_setup.png) |
 
 ## What it does
 
@@ -76,11 +98,12 @@ measured in its active face and size for Print Preview, printing and PDF export.
 
 The editing screen stays on the terminal's fixed character cells, as the
 character-mode original did. The printed page is laid out separately: every
-word is measured in the chosen face at its point size, and a line breaks when
-the next word would pass the right margin. A proportional face therefore prints
-with its own natural spacing and line lengths, not the typing screen's columns.
-Print Preview, the PDF and the printer all use that same measured page; the
-character screen remains the place where you type.
+word is measured in the chosen face at its point size (using the bundled URW
+TrueType font metrics that are embedded directly into exported PDFs), and a line
+breaks when the next word would pass the right margin. A proportional face
+therefore prints with its own natural spacing and line lengths, not the typing
+screen's columns. Print Preview, the PDF and the printer all use that same
+measured page; the character screen remains the place where you type.
 
 The page width comes from the paper and margins: letter paper with one-inch
 margins gives about 78 characters in Times Roman 12pt, but the exact number of
@@ -90,9 +113,12 @@ on where its lines end. The window can stay any size without changing the
 printed page.
 
 **Layout > Justify Full** evens both margins on the printed page by widening
-the spaces between words, leaving the last line of each paragraph ragged. As in
-the original, the character editing screen stays left-aligned; Print Preview
-and the PDF show the justified result.
+inter-word spaces cleanly across mixed fonts, point sizes, continuous
+underlines, leading tabs, new paragraphs created with `Enter`, and table cells
+set to **Full** in Table Edit (`Ctrl+F7`), leaving the last line of each
+paragraph ragged. As in the original, the character editing screen stays
+left-aligned (showing `Justify` on the status bar); Print Preview and the PDF
+show the justified result.
 
 ## Printing
 

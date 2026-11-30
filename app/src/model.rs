@@ -1175,11 +1175,16 @@ impl Doc {
         let i = self.cursor.c.min(self.paras[p].chars.len());
         let rest = self.paras[p].chars.split_off(i);
         let indent = self.paras[p].indent;
+        let align = if self.paras[p].align == Align::Full {
+            Align::Full
+        } else {
+            Align::Left
+        };
         self.paras.insert(
             p + 1,
             Para {
                 chars: rest,
-                align: Align::Left,
+                align,
                 page_break: false,
                 indent,
                 table: None,
@@ -2423,5 +2428,23 @@ mod tests {
         assert!(tbl.rows[0][0].chars[0].style.bold);
         assert_eq!(tbl.rows[0][1].align, Align::Center);
         assert_eq!(tbl.rows[0][1].text(), "Line 1\nLine 2");
+    }
+
+    #[test]
+    fn split_paragraph_inherits_full_justification() {
+        let mut d = Doc::from_markup("J.WPD", "\\JFirst paragraph\n");
+        d.cursor = Pos::new(0, d.paras[0].chars.len());
+        d.split_paragraph();
+        assert_eq!(d.paras[1].align, Align::Full);
+
+        d.paras[1].align = Align::Center;
+        d.cursor = Pos::new(1, 0);
+        d.split_paragraph();
+        assert_eq!(d.paras[2].align, Align::Left);
+
+        d.paras[2].align = Align::Right;
+        d.cursor = Pos::new(2, 0);
+        d.split_paragraph();
+        assert_eq!(d.paras[3].align, Align::Left);
     }
 }

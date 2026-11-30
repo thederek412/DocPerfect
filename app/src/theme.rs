@@ -4,7 +4,7 @@
 
 use crate::model::Style;
 use eframe::egui::{Color32, FontData, FontDefinitions, FontFamily};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 #[derive(Clone, Copy)]
 pub struct Palette {
@@ -234,6 +234,226 @@ pub fn urw_family(index: usize, style: Style) -> FontFamily {
     family(URW_FACES[urw_pick(index, style)].ps_name)
 }
 
+struct TtfMetrics {
+    data: &'static [u8],
+    units_per_em: u16,
+    hmtx_off: usize,
+    num_h_metrics: usize,
+    cmap4_off: Option<usize>,
+    cmap12_off: Option<usize>,
+}
+
+fn be_u16(b: &[u8], off: usize) -> Option<u16> {
+    let slice = b.get(off..off + 2)?;
+    Some(u16::from_be_bytes([slice[0], slice[1]]))
+}
+
+fn be_i16(b: &[u8], off: usize) -> Option<i16> {
+    let slice = b.get(off..off + 2)?;
+    Some(i16::from_be_bytes([slice[0], slice[1]]))
+}
+
+fn be_u32(b: &[u8], off: usize) -> Option<u32> {
+    let slice = b.get(off..off + 4)?;
+    Some(u32::from_be_bytes([slice[0], slice[1], slice[2], slice[3]]))
+}
+
+impl TtfMetrics {
+    fn parse(data: &'static [u8]) -> Option<Self> {
+        let num_tables = be_u16(data, 4)? as usize;
+        let mut head = None;
+        let mut hhea = None;
+        let mut hmtx = None;
+        let mut cmap = None;
+        for i in 0..num_tables {
+            let rec = 12 + i * 16;
+            let tag = data.get(rec..rec + 4)?;
+            let off = be_u32(data, rec + 8)? as usize;
+            let len = be_u32(data, rec + 12)? as usize;
+            if off.checked_add(len)? > data.len() {
+                return None;
+            }
+            match tag {
+                b"head" => head = Some((off, len)),
+                b"hhea" => hhea = Some((off, len)),
+                b"hmtx" => hmtx = Some((off, len)),
+                b"cmap" => cmap = Some((off, len)),
+                _ => {}
+            }
+        }
+        let (head_off, _) = head?;
+        let (hhea_off, _) = hhea?;
+        let (hmtx_off, hmtx_len) = hmtx?;
+        let (cmap_off, _) = cmap?;
+
+        let units_per_em = be_u16(data, head_off + 18)?;
+        let num_h_metrics = be_u16(data, hhea_off + 34)? as usize;
+        if units_per_em == 0 || num_h_metrics == 0 || num_h_metrics * 4 > hmtx_len {
+            return None;
+        }
+
+        let num_cmaps = be_u16(data, cmap_off + 2)? as usize;
+        let mut cmap4_off = None;
+        let mut cmap4_prio = 0u8;
+        let mut cmap12_off = None;
+        let mut cmap12_prio = 0u8;
+
+        for i in 0..num_cmaps {
+            let rec = cmap_off + 4 + i * 8;
+            let pid = be_u16(data, rec)?;
+            let eid = be_u16(data, rec + 2)?;
+            let sub_rel = be_u32(data, rec + 4)? as usize;
+            let sub = cmap_off.checked_add(sub_rel)?;
+            let fmt = be_u16(data, sub)?;
+            let prio = if pid == 3 && (eid == 1 || eid == 10) {
+                2
+            } else if pid == 0 {
+                1
+            } else {
+                0
+            };
+            if prio == 0 {
+                continue;
+            }
+            if fmt == 4 && prio > cmap4_prio {
+                let seg_count = (be_u16(data, sub + 6)? / 2) as usize;
+                let end_needed = sub + 16 + 8 * seg_count;
+                if seg_count > 0 && end_needed <= data.len() {
+                    cmap4_off = Some(sub);
+                    cmap4_prio = prio;
+                }
+            } else if fmt == 12 && prio > cmap12_prio {
+                let n_groups = be_u32(data, sub + 12)? as usize;
+                if sub + 16 + n_groups * 12 <= data.len() {
+                    cmap12_off = Some(sub);
+                    cmap12_prio = prio;
+                }
+            }
+        }
+        if cmap4_off.is_none() && cmap12_off.is_none() {
+            return None;
+        }
+        Some(Self {
+            data,
+            units_per_em,
+            hmtx_off,
+            num_h_metrics,
+            cmap4_off,
+            cmap12_off,
+        })
+    }
+
+    fn glyph_id_fmt4(&self, cp: u16) -> Option<u16> {
+        let sub = self.cmap4_off?;
+        let seg_count = (be_u16(self.data, sub + 6)? / 2) as usize;
+        let end_off = sub + 14;
+        let start_off = sub + 16 + 2 * seg_count;
+        let delta_off = sub + 16 + 4 * seg_count;
+        let ro_off = sub + 16 + 6 * seg_count;
+
+        let mut lo = 0usize;
+        let mut hi = seg_count;
+        while lo < hi {
+            let mid = (lo + hi) / 2;
+            if be_u16(self.data, end_off + 2 * mid)? < cp {
+                lo = mid + 1;
+            } else {
+                hi = mid;
+            }
+        }
+        if lo >= seg_count {
+            return None;
+        }
+        let start = be_u16(self.data, start_off + 2 * lo)?;
+        if cp < start {
+            return None;
+        }
+        let id_ro = be_u16(self.data, ro_off + 2 * lo)? as usize;
+        let id_delta = be_i16(self.data, delta_off + 2 * lo)?;
+        if id_ro == 0 {
+            Some((cp as i32 + id_delta as i32) as u16)
+        } else {
+            let addr = ro_off + 2 * lo + id_ro + 2 * (cp - start) as usize;
+            let gid = be_u16(self.data, addr)?;
+            if gid == 0 {
+                Some(0)
+            } else {
+                Some((gid as i32 + id_delta as i32) as u16)
+            }
+        }
+    }
+
+    fn glyph_id_fmt12(&self, cp: u32) -> Option<u16> {
+        let sub = self.cmap12_off?;
+        let n_groups = be_u32(self.data, sub + 12)? as usize;
+        let groups = sub + 16;
+        let mut lo = 0usize;
+        let mut hi = n_groups;
+        while lo < hi {
+            let mid = (lo + hi) / 2;
+            if be_u32(self.data, groups + mid * 12 + 4)? < cp {
+                lo = mid + 1;
+            } else {
+                hi = mid;
+            }
+        }
+        if lo >= n_groups {
+            return None;
+        }
+        let g_off = groups + lo * 12;
+        let start = be_u32(self.data, g_off)?;
+        if cp < start {
+            return None;
+        }
+        let start_gid = be_u32(self.data, g_off + 8)?;
+        Some((start_gid + (cp - start)) as u16)
+    }
+
+    fn glyph_id(&self, ch: char) -> u16 {
+        let cp = ch as u32;
+        if cp <= 0xFFFF {
+            if let Some(g) = self.glyph_id_fmt4(cp as u16) {
+                if g != 0 {
+                    return g;
+                }
+            }
+        }
+        self.glyph_id_fmt12(cp).unwrap_or(0)
+    }
+
+    fn advance_1000(&self, ch: char) -> u32 {
+        let gid = self.glyph_id(ch) as usize;
+        let metric_idx = gid.min(self.num_h_metrics - 1);
+        let raw_adv = be_u16(self.data, self.hmtx_off + metric_idx * 4).unwrap_or(0) as u32;
+        // Match printpdf's `/W` integer scaling so PDF and layout agree to the
+        // exact PDF width unit.
+        (raw_adv * 1000) / self.units_per_em as u32
+    }
+
+    fn text_width(&self, text: &str, pt: f32) -> f32 {
+        let total_1000: u32 = text.chars().map(|ch| self.advance_1000(ch)).sum();
+        total_1000 as f32 * pt / 1000.0
+    }
+}
+
+fn ttf_metrics_cache() -> &'static [Option<TtfMetrics>] {
+    static CACHE: OnceLock<Vec<Option<TtfMetrics>>> = OnceLock::new();
+    CACHE.get_or_init(|| {
+        URW_FACES
+            .iter()
+            .map(|f| if f.is_ttf { TtfMetrics::parse(f.bytes) } else { None })
+            .collect()
+    })
+}
+
+/// Exact horizontal advance width (in points) for `text` using the bundled
+/// TrueType `hmtx` table and PDF 1000-unit scaling. Returns `None` for the two
+/// OpenType symbol faces (`Symbol`, `ZapfDingbats`).
+pub fn ttf_text_width(face_idx: usize, text: &str, pt: f32) -> Option<f32> {
+    let metrics = ttf_metrics_cache().get(face_idx)?.as_ref()?;
+    Some(metrics.text_width(text, pt))
+}
+
 pub fn mono_family(style: Style) -> FontFamily {
     match (style.bold, style.italic) {
         (true, true) => family("wpmonobi"),
@@ -394,5 +614,24 @@ mod tests {
             urw_family(symbol, Style { bold: true, italic: true, ..Style::default() }),
             FontFamily::Name("Symbol".into())
         );
+    }
+
+    #[test]
+    fn ttf_metrics_match_urw_faces() {
+        for (i, face) in URW_FACES.iter().enumerate() {
+            let w = ttf_text_width(i, "Handgloves 12345", 12.0);
+            if face.is_ttf {
+                assert!(w.unwrap_or(0.0) > 0.0, "{} should have TTF metrics", face.ps_name);
+            } else {
+                assert!(w.is_none(), "{} is OTF and should return None", face.ps_name);
+            }
+        }
+        let courier = urw_index("Courier").unwrap();
+        let cw = ttf_text_width(courier, "Hello World!", 12.0).unwrap();
+        assert!((cw - 12.0 * 7.2).abs() < 1e-4, "Courier 12pt should be 7.2pt/char, got {cw}");
+
+        let times = urw_index("Times-Roman").unwrap();
+        let tw = ttf_text_width(times, " ", 12.0).unwrap();
+        assert!((tw - 3.0).abs() < 1e-4, "Times space at 12pt should be 3.0pt, got {tw}");
     }
 }

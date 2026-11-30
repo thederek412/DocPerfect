@@ -4433,9 +4433,9 @@ impl App {
                         .map(|t| t.rows[d.cursor.row][d.cursor.col].align)
                         .unwrap_or(Align::Left)
                 };
-                let order = [Align::Left, Align::Center, Align::Right];
+                let order = [Align::Left, Align::Center, Align::Right, Align::Full];
                 let idx = order.iter().position(|&a| a == cur).unwrap_or(0) as i32;
-                let next = order[(idx + step).rem_euclid(3) as usize];
+                let next = order[(idx + step).rem_euclid(order.len() as i32) as usize];
                 self.doc_mut().begin_action();
                 self.doc_mut().set_align(next);
             }
@@ -6271,6 +6271,21 @@ impl App {
         }
         if self.typing.italic {
             flags.push("Italic".to_string());
+        }
+        let cur_align = if let Some(t) = doc.current_table() {
+            t.rows
+                .get(doc.cursor.row)
+                .and_then(|r| r.get(doc.cursor.col))
+                .map(|c| c.align)
+                .unwrap_or(Align::Left)
+        } else {
+            doc.paras
+                .get(doc.cursor.p)
+                .map(|p| p.align)
+                .unwrap_or(Align::Left)
+        };
+        if cur_align == Align::Full {
+            flags.push("Justify".to_string());
         }
         if doc.has_block() {
             flags.push("Block".to_string());
@@ -8674,9 +8689,10 @@ fn draw_table_edit(
     let font = FontId::new(font_sz, theme::mono_family(Style::default()));
 
     let align_label = match table.rows[cur.row][cur.col].align {
-        Align::Left | Align::Full => "Left",
+        Align::Left => "Left",
         Align::Center => "Center",
         Align::Right => "Right",
+        Align::Full => "Full",
     };
     let borders_label = match (table.borders, table.header_rule) {
         (true, true) => "Grid + Header",
