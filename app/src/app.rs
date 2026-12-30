@@ -103,6 +103,7 @@ pub enum Cmd {
     MacroRecord,
     MacroStop,
     MacroPlay,
+    InsertDingbat,
 }
 
 struct MenuItem {
@@ -317,6 +318,7 @@ fn menus() -> Vec<MenuDef> {
                 Row::Sep,
                 item("Insert Date", 7, "Shift+F5", Cmd::Date),
                 item("Insert Time", 8, "", Cmd::Time),
+                item("Insert Dingbat...", 10, "", Cmd::InsertDingbat),
                 item("Word Count", 5, "", Cmd::WordCount),
                 Row::Sep,
                 item("Record Macro...", 4, "Ctrl+F10", Cmd::MacroRecord),
@@ -586,6 +588,12 @@ struct MacroState {
     message: String,
 }
 
+struct DingbatState {
+    sel: usize,
+    typed: String,
+    message: String,
+}
+
 enum Overlay {
     None,
     Splash,
@@ -613,6 +621,7 @@ enum Overlay {
     Columns(usize),
     TableOfContents(TocState),
     Macros(MacroState),
+    Dingbat(DingbatState),
     ConfirmExit(usize),
 }
 
@@ -645,6 +654,7 @@ enum UiMode {
     Columns,
     TableOfContents,
     Macros,
+    Dingbat,
     ConfirmExit,
 }
 
@@ -1170,6 +1180,8 @@ enum Act {
     StyleBackToList,
     ConfirmSave,
     ConfirmDiscard,
+    DingbatPick(usize),
+    DingbatInsert,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -1631,6 +1643,7 @@ impl App {
             Overlay::Columns(_) => UiMode::Columns,
             Overlay::TableOfContents(_) => UiMode::TableOfContents,
             Overlay::Macros(_) => UiMode::Macros,
+            Overlay::Dingbat(_) => UiMode::Dingbat,
             Overlay::ConfirmExit(_) => UiMode::ConfirmExit,
         }
     }
@@ -2202,6 +2215,13 @@ impl App {
                 }
             }
             Cmd::MacroPlay => self.open_macros(),
+            Cmd::InsertDingbat => {
+                self.overlay = Overlay::Dingbat(DingbatState {
+                    sel: 0,
+                    typed: "!".to_string(),
+                    message: String::new(),
+                });
+            }
         }
     }
 
@@ -3371,6 +3391,7 @@ impl App {
             UiMode::Columns => self.handle_columns(&events),
             UiMode::TableOfContents => self.handle_toc(&events, ctx),
             UiMode::Macros => self.handle_macros(&events, ctx),
+            UiMode::Dingbat => self.handle_dingbat(&events),
             UiMode::ConfirmExit => self.handle_confirm(&events, ctx),
         }
     }
@@ -4677,6 +4698,111 @@ impl App {
         if close {
             self.overlay = Overlay::None;
         }
+    }
+
+    fn handle_dingbat(&mut self, events: &[egui::Event]) {
+        const COLS: usize = DINGBAT_COLS;
+        let codes = theme::zapf_dingbat_codes();
+        let mut close = false;
+        let mut choose: Option<char> = None;
+        if let Overlay::Dingbat(st) = &mut self.overlay {
+            for ev in events {
+                match ev {
+                    egui::Event::Key {
+                        key: Key::Escape,
+                        pressed: true,
+                        ..
+                    } => close = true,
+                    egui::Event::Key {
+                        key: Key::Enter,
+                        pressed: true,
+                        ..
+                    } => {
+                        if let Some(ch) = dingbat_ready_char(st) {
+                            choose = Some(ch);
+                        } else {
+                            st.message = "Type a valid Zapf Dingbats code or pick a glyph"
+                                .to_string();
+                        }
+                    }
+                    egui::Event::Key {
+                        key: Key::ArrowLeft,
+                        pressed: true,
+                        ..
+                    } => move_dingbat_sel(st, &codes, -1),
+                    egui::Event::Key {
+                        key: Key::ArrowRight,
+                        pressed: true,
+                        ..
+                    } => move_dingbat_sel(st, &codes, 1),
+                    egui::Event::Key {
+                        key: Key::ArrowUp,
+                        pressed: true,
+                        ..
+                    } => move_dingbat_sel(st, &codes, -(COLS as i32)),
+                    egui::Event::Key {
+                        key: Key::ArrowDown,
+                        pressed: true,
+                        ..
+                    } => move_dingbat_sel(st, &codes, COLS as i32),
+                    egui::Event::Key {
+                        key: Key::PageUp,
+                        pressed: true,
+                        ..
+                    } => move_dingbat_sel(st, &codes, -(COLS as i32 * 5)),
+                    egui::Event::Key {
+                        key: Key::PageDown,
+                        pressed: true,
+                        ..
+                    } => move_dingbat_sel(st, &codes, COLS as i32 * 5),
+                    egui::Event::Key {
+                        key: Key::Home,
+                        pressed: true,
+                        ..
+                    } => pick_dingbat_index(st, &codes, 0),
+                    egui::Event::Key {
+                        key: Key::End,
+                        pressed: true,
+                        ..
+                    } => pick_dingbat_index(st, &codes, codes.len().saturating_sub(1)),
+                    egui::Event::Key {
+                        key: Key::Backspace,
+                        pressed: true,
+                        ..
+                    } => {
+                        st.typed.clear();
+                        st.message = "Type a font code (for example a, 4, !) or use arrows"
+                            .to_string();
+                    }
+                    egui::Event::Text(t) | egui::Event::Paste(t) => {
+                        if let Some(c) = t.chars().find(|c| !c.is_control()) {
+                            dingbat_type_char(st, &codes, c);
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+        if close {
+            self.overlay = Overlay::None;
+            return;
+        }
+        if let Some(ch) = choose {
+            self.insert_dingbat_char(ch);
+        }
+    }
+
+    fn insert_dingbat_char(&mut self, ch: char) {
+        self.overlay = Overlay::None;
+        let style = Style {
+            font: Some(theme::ZAPF_DINGBATS),
+            size: self.typing.size,
+            ..Style::default()
+        };
+        self.doc_mut().begin_action();
+        self.doc_mut().insert_text(&ch.to_string(), style);
+        self.after_edit();
+        self.flash(format!("Inserted Zapf Dingbats U+{:04X}", ch as u32));
     }
 
     fn handle_files(&mut self, events: &[egui::Event], _ctx: &egui::Context) {
@@ -7026,6 +7152,23 @@ impl App {
                     let ev = egui::Event::Text("n".into());
                     self.handle_confirm(&[ev], ctx);
                 }
+                Act::DingbatPick(idx) => {
+                    if let Overlay::Dingbat(st) = &mut self.overlay {
+                        let codes = theme::zapf_dingbat_codes();
+                        pick_dingbat_index(st, &codes, idx);
+                    }
+                }
+                Act::DingbatInsert => {
+                    let chosen = match &self.overlay {
+                        Overlay::Dingbat(st) => dingbat_ready_char(st),
+                        _ => None,
+                    };
+                    if let Some(ch) = chosen {
+                        self.insert_dingbat_char(ch);
+                    } else if let Overlay::Dingbat(st) = &mut self.overlay {
+                        st.message = "Type a valid Zapf Dingbats code or pick a glyph".to_string();
+                    }
+                }
             }
         }
         if changed {
@@ -7085,6 +7228,7 @@ impl App {
                             | Overlay::Columns(_)
                             | Overlay::TableOfContents(_)
                             | Overlay::Macros(_)
+                            | Overlay::Dingbat(_)
                             | Overlay::ConfirmExit(_)
                     );
                     if !modal {
@@ -7268,6 +7412,15 @@ impl App {
                             &ui_pal,
                             st,
                             self.recording_macro.as_ref(),
+                            &mut acts,
+                        ),
+                        Overlay::Dingbat(st) => draw_dingbat(
+                            ui,
+                            &painter,
+                            geo,
+                            m,
+                            &ui_pal,
+                            st,
                             &mut acts,
                         ),
                         Overlay::ConfirmExit(_) => {
@@ -7699,7 +7852,18 @@ impl App {
             } else {
                 (ch.c, m.glyph, 0.0)
             };
-            let font = FontId::new(draw_size, theme::mono_family(style));
+            let is_dingbat = style.font.is_some_and(theme::is_dingbat_face);
+            let cell_family = if is_dingbat {
+                theme::urw_family(style.font.unwrap_or(theme::ZAPF_DINGBATS), style)
+            } else {
+                theme::mono_family(style)
+            };
+            let cell_size = if is_dingbat {
+                (draw_size * 0.68).max(8.0)
+            } else {
+                draw_size
+            };
+            let font = FontId::new(cell_size, cell_family);
             painter.text(
                 Pos2::new(cx, y + m.text_dy + dy_shift),
                 Align2::LEFT_TOP,
@@ -7933,11 +8097,27 @@ impl App {
                                             ch.c.to_string()
                                         };
                                         let st = model::merge_style(para_base, ch.style);
+                                        let cursor_dingbat = st
+                                            .font
+                                            .is_some_and(theme::is_dingbat_face);
+                                        let label_family = if cursor_dingbat {
+                                            theme::urw_family(
+                                                st.font.unwrap_or(theme::ZAPF_DINGBATS),
+                                                st,
+                                            )
+                                        } else {
+                                            theme::mono_family(st)
+                                        };
+                                        let label_size = if cursor_dingbat {
+                                            (m.glyph * 0.68).max(8.0)
+                                        } else {
+                                            m.glyph
+                                        };
                                         painter.text(
                                             Pos2::new(cx, y + m.text_dy),
                                             Align2::LEFT_TOP,
                                             label,
-                                            FontId::new(m.glyph, theme::mono_family(st)),
+                                            FontId::new(label_size, label_family),
                                             pal.bg,
                                         );
                                     }
@@ -10088,6 +10268,13 @@ fn push_char_code_chunks(
                 kind: CodeKind::Structural,
                 pos,
                 break_after: true,
+            });
+        } else if ch.style.font.is_some_and(theme::is_dingbat_face) {
+            chunks.push(CodeChunk {
+                text: format!("[Dingbat:0x{:02X} {:?}]", ch.c as u32, ch.c),
+                kind: CodeKind::Format,
+                pos,
+                break_after: false,
             });
         } else {
             chunks.push(CodeChunk {
@@ -12690,6 +12877,271 @@ fn build_table_of_contents(
     Ok((at, entries.len()))
 }
 
+const DINGBAT_COLS: usize = 14;
+
+fn pick_dingbat_index(st: &mut DingbatState, codes: &[char], idx: usize) {
+    if let Some(&c) = codes.get(idx) {
+        st.sel = idx;
+        st.typed = c.to_string();
+        st.message.clear();
+    }
+}
+
+fn move_dingbat_sel(st: &mut DingbatState, codes: &[char], delta: i32) {
+    if codes.is_empty() {
+        return;
+    }
+    let next = (st.sel as i32 + delta).clamp(0, codes.len() as i32 - 1) as usize;
+    pick_dingbat_index(st, codes, next);
+}
+
+fn dingbat_ready_char(st: &DingbatState) -> Option<char> {
+    match st.typed.chars().next() {
+        Some(c) if theme::is_zapf_dingbat_char(c) => Some(c),
+        Some(_) => None,
+        None => theme::zapf_dingbat_codes().get(st.sel).copied(),
+    }
+}
+
+fn dingbat_type_char(st: &mut DingbatState, codes: &[char], c: char) {
+    st.typed = c.to_string();
+    if theme::is_zapf_dingbat_char(c) {
+        if let Some(idx) = codes.iter().position(|&x| x == c) {
+            st.sel = idx;
+        }
+        st.message.clear();
+    } else {
+        st.message = format!(
+            "U+{:04X} is not a Zapf Dingbats glyph — pick one or type a font code (a, 4, !)",
+            c as u32
+        );
+    }
+}
+
+fn draw_dingbat(
+    ui: &mut egui::Ui,
+    painter: &egui::Painter,
+    geo: &Geo,
+    m: &Metrics,
+    pal: &Palette,
+    st: &DingbatState,
+    acts: &mut Vec<Act>,
+) {
+    let codes = theme::zapf_dingbat_codes();
+    let (rect, inner) = panel(painter, geo.screen, m, pal, "Insert Dingbat", 840.0, 520.0);
+    let rows = (codes.len() + DINGBAT_COLS - 1) / DINGBAT_COLS;
+    let side_min = 176.0;
+    let grid_avail = (inner.width() - side_min - 18.0).max(180.0);
+    let cell_w = (grid_avail / DINGBAT_COLS as f32).floor().clamp(14.0, 40.0);
+    let avail_h = (inner.height() - 24.0).max(120.0);
+    let cell_h = (avail_h / rows.max(1) as f32).floor().clamp(15.0, 32.0);
+    let ding_family =
+        theme::urw_family(theme::ZAPF_DINGBATS, Style::default());
+    let tiny_font = FontId::new(
+        (cell_h * 0.28).clamp(7.0, 10.0),
+        theme::mono_family(Style::default()),
+    );
+    let glyph_font = FontId::new(
+        (cell_h * 0.62).max(10.0),
+        ding_family.clone(),
+    );
+    for (idx, &code) in codes.iter().enumerate() {
+        let col = idx % DINGBAT_COLS;
+        let row = idx / DINGBAT_COLS;
+        let cell = Rect::from_min_size(
+            Pos2::new(
+                inner.left() + col as f32 * cell_w,
+                inner.top() + row as f32 * cell_h,
+            ),
+            Vec2::new(cell_w, cell_h),
+        );
+        let active = idx == st.sel;
+        if active {
+            painter.rect_filled(cell.shrink(1.0), 0.0, pal.sel_bg);
+        }
+        let color = if active { pal.sel_fg } else { pal.fg };
+        painter.text(
+            Pos2::new(cell.center().x, cell.top() + cell_h * 0.40),
+            Align2::CENTER_CENTER,
+            code.to_string(),
+            glyph_font.clone(),
+            color,
+        );
+        if cell_h >= 24.0 {
+            painter.text(
+                Pos2::new(cell.right() - 2.0, cell.bottom() - 1.0),
+                Align2::RIGHT_BOTTOM,
+                format!("{:02X}", code as u32),
+                tiny_font.clone(),
+                if active { pal.sel_fg } else { pal.dim },
+            );
+        }
+        let resp = ui.interact(
+            cell,
+            Id::new(("dingbat_cell", idx)),
+            Sense::click(),
+        );
+        if resp.clicked() {
+            acts.push(Act::DingbatPick(idx));
+        }
+    }
+
+    let side_x = inner.left() + cell_w * DINGBAT_COLS as f32 + 18.0;
+    let side_w = (inner.right() - side_x).max(120.0);
+    let preview_h = (side_w * 0.72).clamp(80.0, 150.0).min(inner.height() * 0.36);
+    let preview_rect = Rect::from_min_size(
+        Pos2::new(side_x, inner.top()),
+        Vec2::new(side_w, preview_h),
+    );
+    painter.rect_filled(preview_rect, 0.0, pal.ui_bg);
+    painter.rect_stroke(
+        preview_rect,
+        0.0,
+        Stroke::new(1.0_f32, pal.ui_border),
+        egui::StrokeKind::Inside,
+    );
+    let selected = codes.get(st.sel).copied().unwrap_or('!');
+    painter.text(
+        preview_rect.center(),
+        Align2::CENTER_CENTER,
+        selected.to_string(),
+        FontId::new((preview_h * 0.58).max(24.0), ding_family.clone()),
+        pal.bright,
+    );
+
+    let label_font = FontId::new(
+        (m.size * 0.72).min(16.0),
+        theme::mono_family(Style::default()),
+    );
+    let mut y = preview_rect.bottom() + 10.0;
+    painter.text(
+        Pos2::new(side_x, y),
+        Align2::LEFT_TOP,
+        format!("Selected: 0x{:02X}", selected as u32),
+        label_font.clone(),
+        pal.dim,
+    );
+    y += label_font.size * 1.6;
+    painter.text(
+        Pos2::new(side_x, y),
+        Align2::LEFT_TOP,
+        "Type a character code:",
+        label_font.clone(),
+        pal.fg,
+    );
+    y += label_font.size * 1.5;
+    let field = Rect::from_min_size(
+        Pos2::new(side_x, y),
+        Vec2::new(side_w, (m.line_h + 2.0).max(24.0)),
+    );
+    painter.rect_filled(field, 0.0, pal.ui_bg);
+    painter.rect_stroke(
+        field,
+        0.0,
+        Stroke::new(1.0_f32, pal.ui_border),
+        egui::StrokeKind::Inside,
+    );
+    let typed_char = st.typed.chars().next();
+    let typed_valid = typed_char.is_some_and(theme::is_zapf_dingbat_char);
+    let field_color = if typed_char.is_none() {
+        pal.dim
+    } else if typed_valid {
+        pal.bright
+    } else {
+        pal.ui_hotkey
+    };
+    if let Some(c) = typed_char {
+        let field_family = if typed_valid {
+            ding_family.clone()
+        } else {
+            theme::mono_family(Style::default())
+        };
+        painter.text(
+            Pos2::new(field.left() + 8.0, field.center().y),
+            Align2::LEFT_CENTER,
+            c.to_string(),
+            FontId::new((m.size * 0.95).min(22.0), field_family),
+            field_color,
+        );
+    } else {
+        painter.text(
+            Pos2::new(field.left() + 8.0, field.center().y),
+            Align2::LEFT_CENTER,
+            "(one character)",
+            label_font.clone(),
+            pal.dim,
+        );
+    }
+    y = field.bottom() + 10.0;
+    let msg = if st.message.is_empty() {
+        "Pick a glyph or type its font code, then press Enter."
+    } else {
+        &st.message
+    };
+    let msg_color = if st.message.is_empty() {
+        pal.dim
+    } else {
+        pal.ui_hotkey
+    };
+    let msg_galley = painter.layout(
+        msg.to_owned(),
+        label_font.clone(),
+        msg_color,
+        side_w.max(80.0),
+    );
+    painter.galley(
+        Pos2::new(side_x, y),
+        msg_galley,
+        msg_color,
+    );
+    let by = (rect.bottom() - 48.0).min(inner.bottom() - (m.line_h + 8.0));
+    let mut bx = side_x;
+    bx = draw_key_button(
+        ui,
+        painter,
+        bx,
+        by,
+        m.line_h + 2.0,
+        8.0,
+        11.0,
+        "Enter",
+        "Insert",
+        ("dingbat", "insert"),
+        pal.dim,
+        pal.fg,
+        Act::DingbatInsert,
+        acts,
+    ) + 6.0;
+    draw_key_button(
+        ui,
+        painter,
+        bx,
+        by,
+        m.line_h + 2.0,
+        8.0,
+        11.0,
+        "Esc",
+        "Cancel",
+        ("dingbat", "cancel"),
+        pal.dim,
+        pal.fg,
+        Act::OverlayClose,
+        acts,
+    );
+    footer_hint(
+        painter,
+        rect,
+        m,
+        pal,
+        &[
+            ("Arrows", "pick"),
+            ("Type", "code"),
+            ("Enter", "insert"),
+            ("Esc", "cancel"),
+        ],
+    );
+}
+
 fn draw_columns(
     _ui: &mut egui::Ui,
     painter: &egui::Painter,
@@ -14907,7 +15359,7 @@ mod tests {
                 }
             }
         }
-        assert_eq!(total_items, 84, "expected 84 unique menu commands");
+        assert_eq!(total_items, 85, "expected 85 unique menu commands");
     }
 
     #[test]
@@ -15025,5 +15477,116 @@ mod tests {
         assert_eq!((at2, count2), (0, 2));
         assert_eq!(d.paras.iter().filter(|p| p.toc == 1).count(), 1);
         assert_eq!(d.paras.iter().filter(|p| p.toc >= 2).count(), 2);
+    }
+
+    #[test]
+    fn dingbat_picker_helpers_validate_and_select_font_codes() {
+        let codes = theme::zapf_dingbat_codes();
+        let mut st = DingbatState {
+            sel: 0,
+            typed: "!".into(),
+            message: String::new(),
+        };
+        assert_eq!(dingbat_ready_char(&st), Some('!'));
+        dingbat_type_char(&mut st, &codes, 'a');
+        assert_eq!(st.typed, "a");
+        assert_eq!(codes[st.sel], 'a');
+        assert!(st.message.is_empty());
+        assert_eq!(dingbat_ready_char(&st), Some('a'));
+
+        // Unicode dingbats outside the font's 8-bit cmap are rejected with a hint.
+        dingbat_type_char(&mut st, &codes, '✂');
+        assert!(!st.message.is_empty());
+        assert_eq!(dingbat_ready_char(&st), None);
+        assert_eq!(codes[st.sel], 'a', "invalid typing keeps previous selection");
+
+        move_dingbat_sel(&mut st, &codes, 1);
+        assert_eq!(st.typed, codes[st.sel].to_string());
+        assert!(st.message.is_empty());
+        pick_dingbat_index(&mut st, &codes, 0);
+        assert_eq!(st.typed, "!");
+    }
+
+    #[test]
+    fn reveal_codes_labels_dingbat_characters() {
+        let ctx = eframe::egui::Context::default();
+        theme::install_fonts(&ctx);
+        let mut app_opt = None;
+        let _ = ctx.run(Default::default(), |_ctx| {
+            let mut d = Doc::new("DING.ODT");
+            d.insert_text("x", Style::default());
+            d.insert_text(
+                "a",
+                Style {
+                    font: Some(theme::ZAPF_DINGBATS),
+                    ..Style::default()
+                },
+            );
+            let cc_cfg = config_dir();
+            let app = App {
+                docs: vec![d],
+                active: 0,
+                overlay: Overlay::None,
+                menus: menus(),
+                menu: None,
+                menu_sel: 0,
+                typing: Style::default(),
+                typeover: false,
+                theme_idx: 0,
+                font_size: 24.0,
+                default_font: theme::DEFAULT_FONT,
+                show_legend: false,
+                show_splash: true,
+                show_codes: true,
+                splash_tex: None,
+                icon_tex: None,
+                mark_spelling: false,
+                ignored: std::collections::HashSet::new(),
+                pending_fix: false,
+                recording_macro: None,
+                in_key_dispatch: false,
+                status: String::new(),
+                status_until: 0.0,
+                time: 0.0,
+                doc_dir: cc_cfg.clone(),
+                cfg_dir: cc_cfg,
+                last_title: String::new(),
+                dict: Dictionary::load(None),
+                preview: None,
+                pending_preview: false,
+                preview_zoom: 1,
+                preview_scroll: 0.0,
+                preview_scroll_max: 0.0,
+                pdf_from_preview: false,
+                pending_print: false,
+                print_probe: None,
+                last_printer: String::new(),
+                last_search: String::new(),
+                esc_at: None,
+                f3_at: 0.0,
+                f3_count: 0,
+                lines: Vec::new(),
+                content_cols: 78,
+                rows: 20,
+                goal_col: None,
+                sel_anchor: None,
+                clipboard: String::new(),
+                last_autosave: Instant::now(),
+                pending_quit: false,
+                screenshot: Some(PathBuf::from("test.png")),
+                shot_start: Instant::now(),
+                frame_no: 0,
+                shot_requested: false,
+                shot_taken: false,
+            };
+            let chunks = app.collect_code_chunks();
+            app_opt = Some(chunks);
+        });
+        let chunks = app_opt.unwrap();
+        assert!(
+            chunks.iter().any(|c| c.text == "[Dingbat:0x61 'a']"),
+            "dingbat code chip missing"
+        );
+        assert!(chunks.iter().any(|c| c.text.contains("Zapf Dingbats")));
     }
 }

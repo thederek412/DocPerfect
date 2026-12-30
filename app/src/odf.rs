@@ -3238,4 +3238,16 @@ mod tests {
         assert!((lines[0].indent - 14.4).abs() < 0.05, "first line {}", lines[0].indent);
         assert!((lines[1].indent - 36.0).abs() < 0.05, "continuation {}", lines[1].indent);
     }
+
+    #[test]
+    fn odt_round_trip_preserves_zapf_dingbat_character_and_font() {
+        let d = Doc::from_markup("DING.ODT", "\\F{ZapfDingbats}a\\F{}");
+        let bytes = export_odt(&d).expect("export odt");
+        let imp = import_odt("DING.ODT", &bytes).expect("import odt");
+        assert_eq!(imp.doc.paras[0].text(), "a");
+        assert_eq!(
+            imp.doc.paras[0].chars[0].style.font,
+            Some(theme::ZAPF_DINGBATS)
+        );
+    }
 }

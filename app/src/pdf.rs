@@ -1451,4 +1451,24 @@ Left cell\n\
         assert!(compact.contains("a. Details"), "missing nested outline prefix: {extracted:?}");
         assert!(compact.contains("Body of details."), "missing body text: {extracted:?}");
     }
+
+    #[test]
+    fn test_export_pdf_embeds_zapf_dingbats_symbol_font() {
+        let mut d = Doc::new("DING.ODT");
+        d.insert_text(
+            "a",
+            Style {
+                font: Some(crate::theme::ZAPF_DINGBATS),
+                ..Style::default()
+            },
+        );
+        let preview = crate::preview::build_for_test(&d);
+        let bytes = export_pdf(&preview).expect("pdf export dingbat");
+        let parsed = lopdf::Document::load_mem(&bytes).expect("valid PDF");
+        let dump = format!("{:?}", parsed.objects);
+        assert!(
+            dump.contains("ZapfDingbats"),
+            "PDF did not reference builtin ZapfDingbats font"
+        );
+    }
 }

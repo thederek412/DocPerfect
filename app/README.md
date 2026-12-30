@@ -63,8 +63,8 @@ what is built, what is not, and where to make changes.
   (`Alt+F7` / `Ctrl+F7`), automatic outline numbering (`Layout > Outline 1/2/3`),
   generated tables of contents (`Layout > Table of Contents...`), newspaper
   columns (`Layout > Columns...`, 1-4 columns with an optional vertical rule and
-  `Column Break`), and recordable/replayable keystroke macros (`Ctrl+F10` /
-  `Ctrl+F11`).
+  `Column Break`), a Zapf Dingbats glyph picker (`Tools > Insert Dingbat...`),
+  and recordable/replayable keystroke macros (`Ctrl+F10` / `Ctrl+F11`).
 - Block selection by word, sentence, paragraph or whole document, case
   conversion, copy/cut/paste, undo and redo.
 - Save and retrieve in a small readable text format; Text Out writes a clean
@@ -236,6 +236,7 @@ cargo run --release -- study.wpd
 | Layout > Table of Contents... | insert or update a generated table of contents |
 | Ctrl+F10 | start / stop recording a keystroke macro |
 | Ctrl+F11 | play a saved macro |
+| Tools > Insert Dingbat... | pick or type a single Zapf Dingbats character |
 | Edit > Select Sentence / Select Paragraph | block a whole sentence or paragraph |
 | Edit > Convert Case | change the block or word to upper or lower case |
 | Search > Go to Page | jump to a numbered page |

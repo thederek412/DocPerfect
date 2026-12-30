@@ -3475,4 +3475,24 @@ mod tests {
             qline.indent
         );
     }
+
+    #[test]
+    fn dingbat_character_keeps_zapf_dingbats_font_in_preview_run() {
+        let mut d = Doc::new("DING.ODT");
+        d.insert_text(
+            "a",
+            Style {
+                font: Some(theme::ZAPF_DINGBATS),
+                ..Style::default()
+            },
+        );
+        let prev = build_for_test(&d);
+        let line = prev.pages[0].text_lines().next().unwrap();
+        assert_eq!(
+            line.runs[0].style.font,
+            Some(theme::ZAPF_DINGBATS),
+            "dingbat run lost its font"
+        );
+        assert!(line.runs[0].width > 0.0, "dingbat run measured as zero width");
+    }
 }

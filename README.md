@@ -62,7 +62,9 @@ each computer, what is built, what is not, and where to make changes.
   paragraphs (persisting across `Enter` with a `Justify` status indicator),
   indents (`F4` / `Shift+Tab`), line spacing, hard page breaks, and **real tab
   stops** (`Layout > Tab Set...`: Left, Center, Right, Decimal with Dots,
-  Dashes, or Underline leaders).
+  Dashes, or Underline leaders). **Tools > Insert Dingbat...** opens a glyph
+  picker for the bundled Zapf Dingbats face (with manual character-code entry)
+  and inserts the chosen dingbat as a `Zapf Dingbats` character run.
 - **Headers, Footers & Page Numbering**: Header/Footer A & B (Every, Odd, or
   Even pages, `^B` / `{page}` / `{pages}` placeholders, Page 1 suppression) and
   configurable Page Numbering (9 positions including Alternating Top/Bottom,
@@ -190,6 +192,7 @@ cargo run --release -- study.wpd
 | `Layout > Table of Contents...` | insert or update a generated table of contents |
 | `Ctrl+F10` | record a macro / stop and save the current recording |
 | `Ctrl+F11` | play a saved macro (also selectable in `Tools > Play Macro...`) |
+| `Tools > Insert Dingbat...` | pick or type a single Zapf Dingbats character and insert it |
 | `Layout > Tab Set...` | configure Left/Center/Right/Decimal tabs & leaders |
 | `Layout > Headers / Footers...` | Header/Footer A & B, odd/even, suppress P1 |
 | `Layout > Page Numbering...` | position, Roman/Alpha/Arabic, start #, format |

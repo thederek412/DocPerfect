@@ -277,6 +277,32 @@ pub fn urw_display(index: usize) -> &'static str {
     URW_FACES[index.min(URW_FACES.len() - 1)].wp_name
 }
 
+/// Index of the bundled Zapf Dingbats face in `URW_FACES`.
+pub const ZAPF_DINGBATS: usize = 34;
+
+/// The Zapf Dingbats face encodes its ornaments in the font's own 8-bit
+/// slots (as listed by `D050000L.otf`'s cmap), not the Unicode dingbat block.
+pub fn is_zapf_dingbat_char(ch: char) -> bool {
+    matches!(
+        ch as u32,
+        0x21..=0x7E | 0x80..=0x8D | 0xA1..=0xEF | 0xF1..=0xFE
+    )
+}
+
+/// Every printable Zapf Dingbats slot, in ascending code order.
+pub fn zapf_dingbat_codes() -> Vec<char> {
+    (0x21u32..=0xFE)
+        .filter_map(char::from_u32)
+        .filter(|c| is_zapf_dingbat_char(*c))
+        .collect()
+}
+
+pub fn is_dingbat_face(index: usize) -> bool {
+    URW_FACES
+        .get(index)
+        .is_some_and(|face| face.family == "ZapfDingbats")
+}
+
 pub fn urw_index(name: &str) -> Option<usize> {
     let name = name.trim();
     URW_FACES
@@ -1243,6 +1269,43 @@ mod tests {
                 third_uv, q_uv,
                 "wpmono ⅓ rendered with the '?' replacement glyph uv_rect"
             );
+        });
+    }
+
+    #[test]
+    fn zapf_dingbats_codes_and_font_render_in_egui() {
+        assert_eq!(ZAPF_DINGBATS, urw_index("ZapfDingbats").unwrap());
+        assert!(is_dingbat_face(ZAPF_DINGBATS));
+        assert!(!is_dingbat_face(DEFAULT_FONT));
+        assert!(is_zapf_dingbat_char('!'));
+        assert!(is_zapf_dingbat_char('a'));
+        assert!(is_zapf_dingbat_char('\u{00A1}'));
+        assert!(!is_zapf_dingbat_char(' '));
+        assert!(!is_zapf_dingbat_char('✂'));
+        let codes = zapf_dingbat_codes();
+        assert_eq!(codes.len(), 201);
+        assert_eq!(codes.first().copied(), Some('!'));
+        assert_eq!(codes.last().copied(), Some('\u{00FE}'));
+
+        let ctx = eframe::egui::Context::default();
+        install_fonts(&ctx);
+        let _ = ctx.run(Default::default(), |ctx| {
+            let font = eframe::egui::FontId::new(
+                24.0,
+                FontFamily::Name(URW_FACES[ZAPF_DINGBATS].ps_name.into()),
+            );
+            for c in [codes[0], codes[40], *codes.last().unwrap()] {
+                let galley = ctx.fonts(|f| {
+                    f.layout_no_wrap(c.to_string(), font.clone(), Color32::WHITE)
+                });
+                assert!(galley.size().x > 0.0, "dingbat {c:?} did not measure");
+                let row = &galley.rows[0];
+                let glyph = &row.glyphs[0];
+                assert!(
+                    glyph.uv_rect.size.x > 0.0 && glyph.uv_rect.size.y > 0.0,
+                    "dingbat {c:?} has empty glyph rect"
+                );
+            }
         });
     }
 }
