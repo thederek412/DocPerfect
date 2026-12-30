@@ -11,6 +11,9 @@ use std::sync::Arc;
 
 const FOOTER: f32 = 34.0;
 const LINE_LEADING: f32 = 1.25;
+/// One WordPerfect indentation cell is 0.1 inch (10 characters per inch),
+/// matching the tab-stop grid and the .odt margin/text-indent conversion.
+pub const INDENT_CELL_PT: f32 = 7.2;
 
 pub fn line_height_for(size: f32, spacing: u8) -> f32 {
     size * LINE_LEADING * (spacing as f32 / 100.0)
@@ -1701,7 +1704,7 @@ pub fn build(ctx: &egui::Context, doc: &Doc, title: &str) -> Preview {
             level_extra_px = lvl.saturating_sub(1) as f32 * size * 0.75;
         }
 
-        let base_indent_px = eff_indent as f32 * size * 0.5 + level_extra_px;
+        let base_indent_px = eff_indent as f32 * INDENT_CELL_PT + level_extra_px;
         let hang_px = if prefix_len > 0 {
             measure_chars(
                 ctx,
@@ -1713,24 +1716,8 @@ pub fn build(ctx: &egui::Context, doc: &Doc, title: &str) -> Preview {
                 base_size,
                 &global_fn_labels,
             )
-        } else if para.hanging > 0 {
-            let n = (para.hanging as usize).min(resolved_chars.len());
-            if n > 0 {
-                measure_chars(
-                    ctx,
-                    &resolved_chars,
-                    0,
-                    n,
-                    size,
-                    base_font,
-                    base_size,
-                    &global_fn_labels,
-                )
-            } else {
-                para.hanging as f32 * size * 0.5
-            }
         } else {
-            0.0
+            para.hanging as f32 * INDENT_CELL_PT
         };
         let cont_indent_px = base_indent_px + hang_px;
         let ranges = wrap_measured_with_tabs(
@@ -3438,5 +3425,54 @@ mod tests {
         xs.sort_by(|a, b| a.partial_cmp(b).unwrap());
         xs.dedup_by(|a, b| (*a - *b).abs() < 0.5);
         assert!(xs.len() >= 2 && xs[0] < 1.0 && xs[1] > 100.0, "columns x: {xs:?}");
+    }
+
+    #[test]
+    fn indents_use_0_1_inch_cells_and_honour_page_margins() {
+        let mut d = Doc::new("IND.ODT");
+        d.paras[0].indent = 2;
+        d.paras[0].hanging = 3;
+        d.insert_text(
+            &"2. In a large sauté pan, cook the bacon over medium heat, stirring frequently, until it turns golden brown. ".repeat(5),
+            Style::default(),
+        );
+        let prev = build_for_test(&d);
+        let lines: Vec<_> = prev
+            .pages
+            .iter()
+            .flat_map(|p| p.text_lines().filter(|l| l.para == 0))
+            .collect();
+        assert!(lines.len() >= 2);
+        // First line: indent 2 cells = 0.2in = 14.4pt.
+        assert!(
+            (lines[0].indent - 14.4).abs() < 0.05,
+            "first-line indent {} != 14.4",
+            lines[0].indent
+        );
+        // Continuation lines: indent + hanging = 5 cells = 0.5in = 36pt.
+        assert!(
+            (lines[1].indent - 36.0).abs() < 0.05,
+            "hanging indent {} != 36.0",
+            lines[1].indent
+        );
+        for l in &lines {
+            assert!(
+                l.indent + l.width <= l.flow_w + 0.25,
+                "line exceeds right margin: indent {} + width {} > flow {}",
+                l.indent,
+                l.width,
+                l.flow_w
+            );
+        }
+        // Built-in Block Quote (5 cells) sits at 0.5in from the page margin.
+        let mut q = Doc::from_plain("QUOTE.ODT", "A quoted passage.");
+        q.apply_style("Block Quote");
+        let qp = build_for_test(&q);
+        let qline = qp.pages[0].text_lines().next().unwrap();
+        assert!(
+            (qline.indent - 36.0).abs() < 0.05,
+            "block quote indent {} != 36.0",
+            qline.indent
+        );
     }
 }

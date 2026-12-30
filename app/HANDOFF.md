@@ -9,7 +9,7 @@ clean-room rebuild: it contains no code or data from the original.
 checking spelling, saving, page setup, print previewing, printing to a printer,
 and exporting to PDF. The window starts on the classic empty dark screen shown
 in `shots/now.png` with a default document font of **Times Roman 12pt**. The
-release build passes with zero warnings, all 99 unit tests pass, and the
+release build passes with zero warnings, all 101 unit tests pass, and the
 startup, table, table preview, table Reveal Codes, Create Table, Table Edit,
 spelling correction list, Reveal Codes, Font chooser, Print Preview, Print,
 About, Page Setup, outline/column/macro dialogs have been visually verified.
@@ -350,7 +350,7 @@ Useful commands, run from `app/`:
 
 ```sh
 cargo build --release                                      # build
-cargo test --release                                       # run all 99 tests
+cargo test --release                                       # run all 101 tests
 cargo run --release                                        # start GUI
 cargo run -- --export-pdf=out.pdf                          # headless PDF export
 xvfb-run -a -s "-screen 0 1280x800x24" cargo run -- --screenshot=shots/now.png

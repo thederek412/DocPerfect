@@ -966,9 +966,8 @@ pub struct Para {
     pub page_break: bool,
     /// Extra indentation in character cells.
     pub indent: u16,
-    /// Extra hanging indentation for wrapped continuation lines (in character
-    /// cells on screen, and measured width of the first `hanging` chars in
-    /// Print Preview / PDF).
+    /// Extra hanging indentation for wrapped continuation lines, in 0.1in
+    /// character cells (matching the .odt margin/text-indent conversion).
     pub hanging: u16,
     /// Extra vertical space after this paragraph in quarter-lines for Print
     /// Preview / PDF (`2` = half-line).

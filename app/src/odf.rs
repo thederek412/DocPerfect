@@ -3213,4 +3213,29 @@ mod tests {
         let styles = build_styles_xml(&d, &[d.base_font]);
         assert!(styles.contains("fo:column-count=\"3\""), "missing columns in styles.xml");
     }
+
+    #[test]
+    fn odt_indent_and_hanging_roundtrip_matches_preview_geometry() {
+        let markup = format!(
+            "\\>2\\H{{3}}{}",
+            "2. In a large saute pan, cook the bacon over medium heat, stirring frequently, until it turns golden brown. ".repeat(5)
+        );
+        let d = Doc::from_markup("IND.ODT", &markup);
+        let xml = build_content_xml(&d, &[d.base_font]);
+        assert!(xml.contains("fo:margin-left=\"0.500in\""), "missing margin-left: {xml}");
+        assert!(xml.contains("fo:text-indent=\"-0.300in\""), "missing text-indent: {xml}");
+        let bytes = export_odt(&d).expect("export odt");
+        let imp = import_odt("IND.ODT", &bytes).expect("import odt");
+        assert_eq!(imp.doc.paras[0].indent, 2);
+        assert_eq!(imp.doc.paras[0].hanging, 3);
+        let prev = crate::preview::build_for_test(&imp.doc);
+        let lines: Vec<_> = prev
+            .pages
+            .iter()
+            .flat_map(|p| p.text_lines().filter(|l| l.para == 0))
+            .collect();
+        assert!(lines.len() >= 2);
+        assert!((lines[0].indent - 14.4).abs() < 0.05, "first line {}", lines[0].indent);
+        assert!((lines[1].indent - 36.0).abs() < 0.05, "continuation {}", lines[1].indent);
+    }
 }
