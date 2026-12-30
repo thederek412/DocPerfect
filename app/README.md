@@ -123,12 +123,12 @@ therefore prints with its own natural spacing and line lengths, not the typing
 screen's columns. Print Preview, the PDF and the printer all use that same
 measured page; the character screen remains the place where you type.
 
-The page width comes from the paper and margins: letter paper with one-inch
-margins gives about 78 characters in Times Roman 12pt, but the exact number of
-words on a line depends on the face and size. Changing the paper, margins, base
-point size or line spacing changes the page, and the preview is the authority
-on where its lines end. The window can stay any size without changing the
-printed page.
+The page width comes from the paper and margins: letter paper with the standard
+0.75-inch margins gives about 84 characters in Times Roman 12pt, but the exact
+number of words on a line depends on the face and size. Changing the paper,
+margins, base point size or line spacing changes the page, and the preview is
+the authority on where its lines end. The window can stay any size without
+changing the printed page.
 
 **Layout > Justify Full** evens both margins on the printed page by widening
 inter-word spaces cleanly across mixed fonts, point sizes, continuous

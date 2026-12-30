@@ -301,7 +301,8 @@ conversion, and `Text Out` writes a clean plain-text copy.
   numbered list; `1`-`6` pick a spelling, `I` ignores, `A` adds, `Esc` closes.
   A built-in thesaurus.
 - Reveal Codes, Document Summary, **Page Setup** (Letter / Legal / A4,
-  Portrait / Landscape, and 0.25"-step Top/Bottom/Left/Right margins), and
+  Portrait / Landscape, and 0.25"-step Top/Bottom/Left/Right margins, with a
+  0.75" default), and
   Print Preview (`Shift+F7`) with **1.2×** baseline-to-baseline line leading,
   measured wrapping in the chosen face, 100% / Full / Fit-width views and
   scrolling.

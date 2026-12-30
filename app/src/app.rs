@@ -12510,8 +12510,8 @@ fn draw_tab_set(
     let font = ui_font(m);
     let ruler_rect = Rect::from_min_size(inner.min, Vec2::new(inner.width(), 38.0));
     painter.rect_filled(ruler_rect, 0.0, pal.sel_bg);
-    let max_in = 6.5_f32;
-    for half in 0..=13 {
+    let max_in = 7.0_f32;
+    for half in 0..=14 {
         let pos_in = half as f32 * 0.5;
         let rx = ruler_rect.left() + 12.0 + (pos_in / max_in) * (ruler_rect.width() - 24.0);
         let is_inch = half % 2 == 0;

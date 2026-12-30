@@ -1295,13 +1295,20 @@ pub struct Margins {
     pub right: f32,
 }
 
+/// Default page margin in inches.  Three quarters of an inch matches the
+/// common report/resume margin and Word's "Moderate" horizontal margin: less
+/// wasteful than the formal one-inch default, while still leaving room for
+/// headers, footers, and printer non-printable edges (unlike a 0.5" narrow
+/// margin).
+pub const DEFAULT_MARGIN_IN: f32 = 0.75;
+
 impl Default for Margins {
     fn default() -> Self {
         Self {
-            top: 1.0,
-            bottom: 1.0,
-            left: 1.0,
-            right: 1.0,
+            top: DEFAULT_MARGIN_IN,
+            bottom: DEFAULT_MARGIN_IN,
+            left: DEFAULT_MARGIN_IN,
+            right: DEFAULT_MARGIN_IN,
         }
     }
 }
@@ -1414,7 +1421,7 @@ impl Doc {
 
     /// The classic character-cell page width for this paper and base size.
     /// One screen cell is half the point size wide, so 12pt letter paper
-    /// gives the familiar 78 columns between one-inch margins.
+    /// gives 84 columns between the standard 0.75-inch margins.
     pub fn page_columns(&self) -> usize {
         let (w, _) = self.page_dimensions();
         let usable = (w - (self.margins.left + self.margins.right) * 72.0).max(72.0);
@@ -1496,10 +1503,10 @@ impl Doc {
                             .unwrap_or(def)
                     };
                     d.margins = Margins {
-                        top: parse_m(2, 1.0),
-                        bottom: parse_m(3, 1.0),
-                        left: parse_m(4, 1.0),
-                        right: parse_m(5, 1.0),
+                        top: parse_m(2, DEFAULT_MARGIN_IN),
+                        bottom: parse_m(3, DEFAULT_MARGIN_IN),
+                        left: parse_m(4, DEFAULT_MARGIN_IN),
+                        right: parse_m(5, DEFAULT_MARGIN_IN),
                     };
                 }
                 text = tail;
@@ -5181,7 +5188,7 @@ mod tests {
 
         d.ensure_toc_tab_stop();
         assert!(d.tab_stops.iter().any(|t| {
-            (t.pos_in - 6.5).abs() < 0.02 && t.kind == TabKind::Right && t.leader == TabLeader::Dots
+            (t.pos_in - 7.0).abs() < 0.02 && t.kind == TabKind::Right && t.leader == TabLeader::Dots
         }));
         let (entries, heading_indices) = d.insert_toc_block("Contents", &headings, 0);
         assert_eq!(entries.len(), 2);

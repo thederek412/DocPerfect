@@ -3025,7 +3025,7 @@ mod tests {
     #[test]
     fn letter_page_at_twelve_point_has_classic_columns() {
         let doc = Doc::new("T.WPD");
-        assert_eq!(doc.page_columns(), 78);
+        assert_eq!(doc.page_columns(), 84);
     }
 
     #[test]

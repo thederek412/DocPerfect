@@ -1244,10 +1244,16 @@ Left cell\n\
             }
         }
 
-        // Line 0 (with 5 leading spaces in Times Roman): starts at 72 + 15 = 87pt and ends at 540pt.
-        assert!((lines[0].1[0].0 - 87.0).abs() < 0.15, "leading indent altered: {}", lines[0].1[0].0);
+        // Line 0 (with 5 leading spaces in Times Roman) starts one leading
+        // indent inside the left margin and ends at the right margin.
+        let leading_indent = preview.margin_left + 15.0;
+        assert!(
+            (lines[0].1[0].0 - leading_indent).abs() < 0.15,
+            "leading indent altered: {} instead of {leading_indent}",
+            lines[0].1[0].0
+        );
         let right_margin = preview.paper_w - preview.margin_right;
-        // Body justified lines: check Times Roman, Courier, and mixed-size lines all reach 540pt.
+        // Body justified lines: check Times Roman, Courier, and mixed-size lines all reach the right margin.
         let line0_end = lines[0].1.last().unwrap().1;
         assert!(
             (line0_end - right_margin).abs() < 0.15,
@@ -1264,7 +1270,7 @@ Left cell\n\
             let end_x = row.last().unwrap().1;
             assert!((end_x - right_margin).abs() < 0.15, "Courier line ended at {end_x} instead of {right_margin}");
         }
-        // Check justified table cell wrapped line (column 0 inner right = 72 + 234 - 5 = 301pt).
+        // Check justified table cell wrapped line (column 0 inner right at half the text width minus padding).
         let cell_right_x = preview.margin_left + (right_margin - preview.margin_left) * 0.5 - 5.0;
         let cell_justified = lines
             .iter()
