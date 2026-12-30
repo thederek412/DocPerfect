@@ -15649,6 +15649,7 @@ mod tests {
         assert_eq!(theme_from_setting("1"), Some(theme::DEFAULT_THEME));
         assert_eq!(theme_from_setting("WordPerfect Blue"), Some(0));
         assert_eq!(theme_from_setting("Terminal"), Some(1));
+        assert_eq!(theme_from_setting("Tokyo Night"), Some(5));
         assert_eq!(theme_from_setting("Amber"), Some(2));
         assert_eq!(
             make_palette(theme::DEFAULT_THEME).bg,

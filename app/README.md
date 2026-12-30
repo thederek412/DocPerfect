@@ -42,8 +42,8 @@ what is built, what is not, and where to make changes.
 
 - The classic WordPerfect writing view: white letters on VGA blue, with the
   menu bar, the right-aligned document position line along the bottom and a
-  block cursor. Terminal, amber, mono and paper colour schemes, and an
-  optional function-key guide, are under Setup.
+  block cursor. Terminal, Tokyo Night, amber, mono and paper colour schemes, and
+  an optional function-key guide, are under Setup.
 - A font chooser with a searchable list of all 35 faces from the URW Base 35
   set (Courier, Helvetica, Helvetica Narrow, New Century Schoolbook, Symbol,
   Times Roman, URW Bookman, URW Chancery, URW Gothic and URW Palatino), in the

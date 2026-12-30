@@ -56,7 +56,7 @@ impl Palette {
 /// white letters on the standard VGA blue (0, 0, 170).
 pub const DEFAULT_THEME: usize = 0;
 
-pub const PALETTES: [Palette; 5] = [
+pub const PALETTES: [Palette; 6] = [
     Palette {
         name: "WordPerfect Blue",
         bg: Color32::from_rgb(0, 0, 170),
@@ -169,6 +169,31 @@ pub const PALETTES: [Palette; 5] = [
         ui_hi: Color32::from_rgb(232, 227, 216),
         codes_bg: Color32::from_rgb(224, 219, 207),
         paper: Color32::WHITE,
+        paper_ink: Color32::from_rgb(32, 32, 38),
+        paper_dim: Color32::from_rgb(120, 120, 125),
+    },
+    // Tokyo Night (Night variant) using the palette's canonical midnight
+    // blue-black, soft periwinkle text, blue selection, and purple accents.
+    Palette {
+        name: "Tokyo Night",
+        bg: Color32::from_rgb(26, 27, 38),
+        fg: Color32::from_rgb(192, 202, 245),
+        bright: Color32::from_rgb(215, 222, 255),
+        dim: Color32::from_rgb(169, 177, 214),
+        sel_bg: Color32::from_rgb(122, 162, 247),
+        sel_fg: Color32::from_rgb(26, 27, 38),
+        mark: Color32::from_rgb(247, 118, 142),
+        ui_bg: Color32::from_rgb(36, 40, 59),
+        ui_fg: Color32::from_rgb(192, 202, 245),
+        ui_bright: Color32::WHITE,
+        ui_dim: Color32::from_rgb(169, 177, 214),
+        ui_hotkey: Color32::from_rgb(187, 154, 247),
+        ui_sel_bg: Color32::from_rgb(122, 162, 247),
+        ui_sel_fg: Color32::from_rgb(26, 27, 38),
+        ui_border: Color32::from_rgb(65, 72, 104),
+        ui_hi: Color32::from_rgb(84, 92, 126),
+        codes_bg: Color32::from_rgb(22, 22, 30),
+        paper: Color32::from_rgb(252, 250, 243),
         paper_ink: Color32::from_rgb(32, 32, 38),
         paper_dim: Color32::from_rgb(120, 120, 125),
     },
@@ -1078,6 +1103,21 @@ mod tests {
             assert_ne!(p.codes_bg, p.bg, "{} codes_bg must differ from bg", p.name);
         }
         assert_eq!(PALETTES[DEFAULT_THEME].ui_hotkey, Color32::from_rgb(176, 0, 0));
+    }
+
+    #[test]
+    fn tokyo_night_palette_uses_canonical_colours() {
+        let tokyo = PALETTES
+            .iter()
+            .find(|p| p.name == "Tokyo Night")
+            .expect("Tokyo Night palette");
+        assert_eq!(tokyo.bg, Color32::from_rgb(26, 27, 38));
+        assert_eq!(tokyo.fg, Color32::from_rgb(192, 202, 245));
+        assert_eq!(tokyo.sel_bg, Color32::from_rgb(122, 162, 247));
+        assert_eq!(tokyo.mark, Color32::from_rgb(247, 118, 142));
+        assert_eq!(tokyo.ui_sel_bg, Color32::from_rgb(122, 162, 247));
+        assert_eq!(tokyo.ui_hotkey, Color32::from_rgb(187, 154, 247));
+        assert_eq!(tokyo.paper, Color32::from_rgb(252, 250, 243));
     }
 
     #[test]

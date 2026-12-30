@@ -274,7 +274,7 @@ conversion, and `Text Out` writes a clean plain-text copy.
 - Menus that open with `Esc` `=` or `Alt+=`, work with arrow keys and mouse,
   and display bold key-press shortcuts across menus, legends, buttons, and
   dialog footers.
-- Five colour schemes (WordPerfect Blue, Terminal, Amber, Mono, Paper) and an
+- Six colour schemes (WordPerfect Blue, Terminal, Amber, Mono, Paper, Tokyo Night) and an
   optional function-key guide, under `File > Setup...` (`Shift+F1`). The
   program opens on WordPerfect Blue: white letters on VGA blue, with the
   `Doc / Pg / Ln / Pos` status line along the bottom.

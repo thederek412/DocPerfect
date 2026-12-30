@@ -47,9 +47,9 @@ each computer, what is built, what is not, and where to make changes.
 - **Classic WordPerfect Blue writing view**: white letters on VGA blue (`0, 0, 170`)
   framed by classic grey program chrome with crimson menu accelerators
   (`File Edit View Search Layout Tools Font Table Help`), right-aligned
-  `Doc / Pg / Ln / Pos` status bar, and block cursor. Terminal, Amber, Mono,
-  and Paper themes are under **File > Setup**; toggle the optional function-key
-  bar under **View > Function Key Bar**.
+  `Doc / Pg / Ln / Pos` status bar, and block cursor. Terminal, Tokyo Night,
+  Amber, Mono, and Paper themes are under **File > Setup**; toggle the optional
+  function-key bar under **View > Function Key Bar**.
 - **Base Font Chooser (`Ctrl+F8` / `Font > Base Font`)**: searchable list of all
   35 faces from the URW Base 35 set (Courier, Helvetica, Helvetica Narrow, New
   Century Schoolbook, Symbol, Times Roman, URW Bookman, URW Chancery, URW Gothic,
