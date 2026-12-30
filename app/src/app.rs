@@ -10803,6 +10803,11 @@ fn ui_button_y(rect: Rect, m: &Metrics) -> f32 {
     rect.bottom() - ui_btn_h(m) - 34.0
 }
 
+/// Bottom action-button row for a dialog that has no footer hint.
+fn ui_button_y_bare(rect: Rect, m: &Metrics) -> f32 {
+    rect.bottom() - ui_btn_h(m) - UI_PAD
+}
+
 fn ui_button_width(painter: &egui::Painter, m: &Metrics, key: &str, label: &str) -> f32 {
     let galley = painter.layout_job(key_label_job(
         ui_text_size(m),
@@ -11127,9 +11132,8 @@ fn draw_files(
         m,
         pal,
         &[
+            ("Up / Dn", "choose"),
             ("Enter", "open/save"),
-            ("Bksp", "up a folder"),
-            ("F5", "refresh"),
             ("Esc", "cancel"),
         ],
     );
@@ -11206,7 +11210,6 @@ fn draw_help(
         m,
         pal,
         &[
-            ("Left / Right", "page"),
             ("F3", "next page"),
             ("Esc", "close"),
         ],
@@ -11320,7 +11323,7 @@ fn draw_spell_fix(
         painter.text(
             Pos2::new(inner_left + 12.0, yy),
             Align2::LEFT_TOP,
-            "(no suggestions - press I to ignore)",
+            "(no suggestions)",
             font.clone(),
             pal.fg,
         );
@@ -11466,7 +11469,7 @@ fn draw_spell(
             painter.text(
                 Pos2::new(inner.left() + 24.0, y),
                 Align2::LEFT_TOP,
-                "(no suggestions - press I to ignore)",
+                "(no suggestions)",
                 font.clone(),
                 pal.fg,
             );
@@ -11535,12 +11538,7 @@ fn draw_spell(
             rect,
             m,
             pal,
-            &[
-                ("Enter", "change"),
-                ("I", "ignore"),
-                ("A", "add word"),
-                ("Esc", "close"),
-            ],
+            &[("Up / Dn", "choose"), ("1-9", "pick")],
         );
     } else {
         painter.text(
@@ -11663,7 +11661,6 @@ fn draw_thesaurus(
         &[
             ("Type", "look up"),
             ("Up / Dn", "pick"),
-            ("Enter", "use"),
             ("Esc", "close"),
         ],
     );
@@ -11952,8 +11949,6 @@ fn draw_print(
         &[
             ("Up / Dn", "printer"),
             ("Tab", "field"),
-            ("Enter", "print"),
-            ("Esc", "close"),
         ],
     );
 }
@@ -12071,8 +12066,6 @@ fn draw_table_create(
         &[
             ("Up / Dn", "row"),
             ("Lt / Rt", "edit"),
-            ("Enter", "create"),
-            ("Esc", "close"),
         ],
     );
 }
@@ -12567,7 +12560,7 @@ fn draw_tab_set(
         painter.text(
             Pos2::new(inner.left() + 12.0, list_top + 12.0),
             Align2::LEFT_TOP,
-            "(no tab stops - press A to add or R to reset)",
+            "(no tab stops)",
             font.clone(),
             pal.dim,
         );
@@ -12653,7 +12646,6 @@ fn draw_tab_set(
         &[
             ("Up / Dn", "pick"),
             ("Lt / Rt", "0.25\""),
-            ("Enter", "apply"),
             ("Esc", "close"),
         ],
     );
@@ -12746,7 +12738,6 @@ fn draw_footnote(
                 m,
                 pal,
                 &[
-                    ("Enter / F7", "save"),
                     ("Shift+Enter", "newline"),
                     ("Esc", "cancel"),
                 ],
@@ -12769,7 +12760,7 @@ fn draw_footnote(
                 painter.text(
                     Pos2::new(inner.left() + 12.0, y),
                     Align2::LEFT_TOP,
-                    "(no footnotes yet - press N to insert at cursor)",
+                    "(no footnotes yet)",
                     font.clone(),
                     pal.dim,
                 );
@@ -12897,9 +12888,6 @@ fn draw_footnote(
                 pal,
                 &[
                     ("Enter", "edit"),
-                    ("N", "new"),
-                    ("G", "goto"),
-                    ("D", "del"),
                     ("Esc", "close"),
                 ],
             );
@@ -13060,12 +13048,8 @@ fn draw_styles(
                 m,
                 pal,
                 &[
-                    ("Enter", "use"),
-                    ("N", "new"),
-                    ("E", "edit"),
-                    ("D", "del"),
-                    ("C", "clear"),
-                    ("Esc", ""),
+                    ("Up / Dn", "choose"),
+                    ("Esc", "close"),
                 ],
             );
         }
@@ -13148,10 +13132,8 @@ fn draw_styles(
                 m,
                 pal,
                 &[
-                    ("Up / Down", "row"),
-                    ("Left / Right", "change"),
-                    ("Enter", "save"),
-                    ("Esc", "back"),
+                    ("Up / Dn", "row"),
+                    ("Lt / Rt", "change"),
                 ],
             );
         }
@@ -13374,24 +13356,16 @@ fn draw_dingbat(
         );
     }
     y = field.bottom() + 10.0;
-    let msg = if st.message.is_empty() {
-        "Pick a glyph or type its font code, then press Enter."
-    } else {
-        &st.message
-    };
-    let msg_color = if st.message.is_empty() {
-        pal.dim
-    } else {
-        pal.ui_hotkey
-    };
-    let msg_galley = painter.layout(
-        msg.to_owned(),
-        font.clone(),
-        msg_color,
-        side_w.max(80.0),
-    );
-    if y + msg_galley.size().y <= button_y - 4.0 {
-        painter.galley(Pos2::new(side_x, y), msg_galley, msg_color);
+    if !st.message.is_empty() {
+        let msg_galley = painter.layout(
+            st.message.clone(),
+            font.clone(),
+            pal.ui_hotkey,
+            side_w.max(80.0),
+        );
+        if y + msg_galley.size().y <= button_y - 4.0 {
+            painter.galley(Pos2::new(side_x, y), msg_galley, pal.ui_hotkey);
+        }
     }
     let x2 = draw_key_button(
         ui,
@@ -13424,12 +13398,7 @@ fn draw_dingbat(
         rect,
         m,
         pal,
-        &[
-            ("Arrows", "pick"),
-            ("Type", "code"),
-            ("Enter", "insert"),
-            ("Esc", "cancel"),
-        ],
+        &[("Arrows", "pick")],
     );
 }
 
@@ -13611,7 +13580,7 @@ fn draw_macros(
             pal.fg,
         );
         let g = painter.layout(
-            "Press Record (or Ctrl+F10 while editing) to record one.".to_owned(),
+            "Use Ctrl+F10 while editing to record one.".to_owned(),
             font.clone(),
             pal.dim,
             inner.width(),
@@ -13685,12 +13654,7 @@ fn draw_macros(
         rect,
         m,
         pal,
-        &[
-            ("Enter", "play"),
-            ("R", "record"),
-            ("D", "delete"),
-            ("Esc", "close"),
-        ],
+        &[("Up / Dn", "pick")],
     );
 }
 
@@ -14642,7 +14606,7 @@ fn draw_summary(
             if doc.dirty { "unsaved changes" } else { "up to date" }
         ),
     ];
-    let button_y = ui_button_y(rect, m);
+    let button_y = ui_button_y_bare(rect, m);
     let mut y = inner.top();
     let step = ui_row_step(m).max(font.size * 1.4);
     for line in lines {
@@ -14671,13 +14635,6 @@ fn draw_summary(
         "summary-close",
         Act::OverlayClose,
         acts,
-    );
-    footer_hint(
-        painter,
-        rect,
-        m,
-        pal,
-        &[("Enter / Esc", "close")],
     );
 }
 
@@ -14747,7 +14704,7 @@ fn draw_about(
         "Spelling uses an everyday word list; add your own",
         "words with the A key during a spell check.",
     ];
-    let button_y = ui_button_y(rect, m);
+    let button_y = ui_button_y_bare(rect, m);
     let body_top = header_top + header_h + 16.0;
     let help_g = painter.layout(
         "Press F3 for help.   Alt+= opens the menu.".to_owned(),
@@ -14805,13 +14762,6 @@ fn draw_about(
         "about-close",
         Act::OverlayClose,
         acts,
-    );
-    footer_hint(
-        painter,
-        rect,
-        m,
-        pal,
-        &[("S", "splash"), ("Enter / Esc", "close")],
     );
 }
 
@@ -14911,11 +14861,7 @@ fn draw_replace(
         rect,
         m,
         pal,
-        &[
-            ("Enter", "replace"),
-            ("Ctrl+Enter", "all"),
-            ("Esc", "close"),
-        ],
+        &[("Tab", "next field")],
     );
 }
 
@@ -14928,24 +14874,17 @@ fn draw_confirm(
     doc: &Doc,
     acts: &mut Vec<Act>,
 ) {
-    let (rect, inner) = panel(painter, geo.screen, m, pal, "Unsaved changes", 560.0, 250.0);
-    let font = ui_font(m);
+    let (rect, inner) = panel(painter, geo.screen, m, pal, "Unsaved changes", 560.0, 190.0);
     let bold = ui_bold_font(m);
+    let button_y = ui_button_y_bare(rect, m);
+    let question_y = inner.top() + ((button_y - inner.top() - ui_row_h(m)) * 0.5).max(0.0);
     painter.text(
-        Pos2::new(inner.center().x, inner.top()),
+        Pos2::new(inner.center().x, question_y),
         Align2::CENTER_TOP,
         format!("Save changes to {}?", doc.name),
         bold,
         pal.bright,
     );
-    painter.text(
-        Pos2::new(inner.center().x, inner.top() + ui_row_h(m) + 6.0),
-        Align2::CENTER_TOP,
-        "Choose Save, Discard, or Cancel.",
-        font,
-        pal.dim,
-    );
-    let button_y = ui_button_y(rect, m);
     let buttons = [
         ("Y", "Save", Act::ConfirmSave, "confirm-y"),
         ("N", "Discard", Act::ConfirmDiscard, "confirm-n"),
@@ -14961,17 +14900,6 @@ fn draw_confirm(
         let right = draw_key_button(ui, painter, m, pal, x, button_y, key, label, id, act, acts);
         x = right + UI_BTN_GAP;
     }
-    footer_hint(
-        painter,
-        rect,
-        m,
-        pal,
-        &[
-            ("Y", "save"),
-            ("N", "discard"),
-            ("Esc", "cancel"),
-        ],
-    );
 }
 
 fn inches(v: f32) -> String {
