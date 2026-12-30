@@ -1182,6 +1182,10 @@ enum Act {
     ConfirmDiscard,
     DingbatPick(usize),
     DingbatInsert,
+    MacroPick(usize),
+    MacroPlay,
+    MacroRecord,
+    MacroDelete,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -2243,7 +2247,7 @@ impl App {
     fn open_macros(&mut self) {
         let names = macros::list_macros(&self.cfg_dir);
         let message = if names.is_empty() {
-            "No saved macros yet - press R or Ctrl+F10 to record one".to_string()
+            String::new()
         } else {
             format!("{} saved macro(s)", names.len())
         };
@@ -4678,7 +4682,7 @@ impl App {
                     st.names = macros::list_macros(&self.cfg_dir);
                     st.sel = st.sel.min(st.names.len().saturating_sub(1));
                     st.message = if st.names.is_empty() {
-                        "No saved macros yet - press R or Ctrl+F10 to record one".to_string()
+                        String::new()
                     } else {
                         format!("Deleted '{}'", name)
                     };
@@ -7167,6 +7171,44 @@ impl App {
                         self.insert_dingbat_char(ch);
                     } else if let Overlay::Dingbat(st) = &mut self.overlay {
                         st.message = "Type a valid Zapf Dingbats code or pick a glyph".to_string();
+                    }
+                }
+                Act::MacroPick(idx) => {
+                    if let Overlay::Macros(st) = &mut self.overlay {
+                        if idx < st.names.len() {
+                            st.sel = idx;
+                        }
+                    }
+                }
+                Act::MacroPlay => {
+                    let name = match &self.overlay {
+                        Overlay::Macros(st) => st.names.get(st.sel).cloned(),
+                        _ => None,
+                    };
+                    if let Some(name) = name {
+                        self.play_macro(ctx, &name);
+                    }
+                }
+                Act::MacroRecord => {
+                    self.overlay = Overlay::None;
+                    self.prompt(PromptKind::MacroName, "Record macro as:", "");
+                }
+                Act::MacroDelete => {
+                    let name = match &self.overlay {
+                        Overlay::Macros(st) => st.names.get(st.sel).cloned(),
+                        _ => None,
+                    };
+                    if let Some(name) = name {
+                        macros::delete_macro(&self.cfg_dir, &name);
+                        if let Overlay::Macros(st) = &mut self.overlay {
+                            st.names = macros::list_macros(&self.cfg_dir);
+                            st.sel = st.sel.min(st.names.len().saturating_sub(1));
+                            st.message = if st.names.is_empty() {
+                                String::new()
+                            } else {
+                                format!("Deleted '{}'", name)
+                            };
+                        }
                     }
                 }
             }
@@ -9763,9 +9805,11 @@ impl App {
             _ => 0,
         };
         painter.rect_filled(geo.screen, 0.0, Color32::from_rgb(28, 28, 34));
+        let top_y = geo.screen.top() + 3.0;
+        let btn_h = ui_btn_h(m);
         let area = Rect::from_min_max(
-            Pos2::new(geo.screen.left(), geo.screen.top() + 34.0),
-            Pos2::new(geo.screen.right(), geo.screen.bottom() - 46.0),
+            Pos2::new(geo.screen.left(), top_y + btn_h + 4.0),
+            Pos2::new(geo.screen.right(), geo.screen.bottom() - btn_h - 12.0),
         );
         preview::draw(
             ui.ctx(),
@@ -9783,66 +9827,55 @@ impl App {
             2 => "Fit width",
             _ => "100%",
         };
-        let left = Rect::from_min_size(
-            Pos2::new(geo.screen.left() + 10.0, geo.screen.top() + 8.0),
-            Vec2::new(112.0, 26.0),
-        );
-        if ui
-            .interact(left, Id::new("preview-close"), Sense::click())
-            .clicked()
-        {
-            acts.push(Act::OverlayClose);
-        }
-        paint_key_label(
+        let close_w = ui_button_width(painter, m, "Esc", "close");
+        if draw_dark_button(
+            ui,
             painter,
-            left.center(),
-            m.size * 0.75,
+            m,
+            geo.screen.left() + 8.0,
+            top_y,
+            close_w,
             "Esc",
             "close",
-            Color32::from_rgb(225, 225, 238),
-            Color32::from_rgb(180, 180, 195),
-        );
-        let right = Rect::from_min_size(
-            Pos2::new(geo.screen.right() - 142.0, geo.screen.top() + 8.0),
-            Vec2::new(132.0, 26.0),
-        );
-        if ui
-            .interact(right, Id::new("preview-pdf"), Sense::click())
-            .clicked()
-        {
-            acts.push(Act::Cmd(Cmd::PrintPdf));
+            false,
+            "preview-close",
+        ) {
+            acts.push(Act::OverlayClose);
         }
-        paint_key_label(
+        let pdf_w = ui_button_width(painter, m, "E", "Save PDF");
+        let print_w = ui_button_width(painter, m, "P", "Print");
+        let pdf_x = geo.screen.right() - 8.0 - pdf_w;
+        let print_x = pdf_x - UI_BTN_GAP - print_w;
+        if draw_dark_button(
+            ui,
             painter,
-            right.center(),
-            m.size * 0.75,
+            m,
+            pdf_x,
+            top_y,
+            pdf_w,
             "E",
             "Save PDF",
-            Color32::from_rgb(225, 225, 238),
-            Color32::from_rgb(180, 180, 195),
-        );
-        let print = Rect::from_min_size(
-            Pos2::new(geo.screen.right() - 286.0, geo.screen.top() + 8.0),
-            Vec2::new(136.0, 26.0),
-        );
-        if ui
-            .interact(print, Id::new("preview-print"), Sense::click())
-            .clicked()
-        {
-            acts.push(Act::PrintFromPreview(page));
+            false,
+            "preview-pdf",
+        ) {
+            acts.push(Act::Cmd(Cmd::PrintPdf));
         }
-        paint_key_label(
+        if draw_dark_button(
+            ui,
             painter,
-            print.center(),
-            m.size * 0.75,
+            m,
+            print_x,
+            top_y,
+            print_w,
             "P",
             "Print",
-            Color32::from_rgb(225, 225, 238),
-            Color32::from_rgb(180, 180, 195),
-        );
-
-        let title_left = left.right() + 12.0;
-        let title_right = print.left() - 12.0;
+            false,
+            "preview-print",
+        ) {
+            acts.push(Act::PrintFromPreview(page));
+        }
+        let title_left = geo.screen.left() + 8.0 + close_w + 12.0;
+        let title_right = print_x - 12.0;
         if title_right > title_left + 40.0 {
             let label = if title_right - title_left >= 470.0 {
                 format!(
@@ -9864,93 +9897,73 @@ impl App {
                 painter,
                 &label,
                 theme::mono_family(Style::default()),
-                m.size * 0.9,
+                ui_text_size(m),
                 title_right - title_left,
                 Color32::from_rgb(210, 210, 210),
             );
             painter.galley(
                 Pos2::new(
                     title_left + (title_right - title_left - galley.size().x) * 0.5,
-                    geo.screen.top() + 18.0 - galley.size().y * 0.5,
+                    top_y + btn_h * 0.5 - galley.size().y * 0.5,
                 ),
                 galley,
                 Color32::from_rgb(210, 210, 210),
             );
         }
-        let zoom_y = geo.screen.bottom() - 23.0;
-        let zoom_cx = geo.screen.center().x;
+        let bottom_y = geo.screen.bottom() - btn_h - 4.0;
+        let zoom_w = ui_button_width(painter, m, "", "100%");
+        let zoom_gap = UI_BTN_GAP;
+        let zoom_total = zoom_w * 3.0 + zoom_gap * 2.0;
+        let zoom_x0 = geo.screen.center().x - zoom_total * 0.5;
         for (i, label) in ["Full", "100%", "Fit"].iter().enumerate() {
-            let r = Rect::from_center_size(
-                Pos2::new(zoom_cx + (i as f32 - 1.0) * 54.0, zoom_y),
-                Vec2::new(50.0, 22.0),
-            );
+            let r_x = zoom_x0 + i as f32 * (zoom_w + zoom_gap);
             let active = self.preview_zoom as usize == i;
-            if active {
-                painter.rect_filled(r, 3.0, Color32::from_rgb(64, 64, 82));
-                painter.rect_stroke(
-                    r,
-                    3.0,
-                    Stroke::new(1.0_f32, Color32::from_rgb(140, 140, 160)),
-                    egui::StrokeKind::Inside,
-                );
-            }
-            if ui
-                .interact(r, Id::new(("previewzoom", i)), Sense::click())
-                .clicked()
-            {
+            if draw_dark_button(
+                ui,
+                painter,
+                m,
+                r_x,
+                bottom_y,
+                zoom_w,
+                "",
+                label,
+                active,
+                ("previewzoom", i),
+            ) {
                 acts.push(Act::PreviewZoom(i as u8));
             }
-            painter.text(
-                r.center(),
-                Align2::CENTER_CENTER,
-                *label,
-                FontId::new(m.size * 0.62, theme::mono_family(Style::default())),
-                if active {
-                    Color32::from_rgb(240, 240, 250)
-                } else {
-                    Color32::from_rgb(170, 170, 185)
-                },
-            );
         }
-        let prev = Rect::from_min_size(
-            Pos2::new(geo.screen.center().x - 260.0, geo.screen.bottom() - 34.0),
-            Vec2::new(90.0, 22.0),
-        );
-        let next = Rect::from_min_size(
-            Pos2::new(geo.screen.center().x + 170.0, geo.screen.bottom() - 34.0),
-            Vec2::new(90.0, 22.0),
-        );
-        for (r, key, desc, key_first, delta) in [
-            (prev, "PgUp", "<", false, -1),
-            (next, "PgDn", ">", true, 1),
-        ] {
-            if key_first {
-                paint_key_label(
-                    painter,
-                    r.center(),
-                    m.size * 0.9,
-                    key,
-                    desc,
-                    Color32::from_rgb(235, 235, 245),
-                    Color32::from_rgb(190, 190, 205),
-                );
-            } else {
-                paint_key_label(
-                    painter,
-                    r.center(),
-                    m.size * 0.9,
-                    desc,
-                    key,
-                    Color32::from_rgb(190, 190, 205),
-                    Color32::from_rgb(235, 235, 245),
-                );
-            }
-            if ui
-                .interact(r, Id::new(("previewpage", delta)), Sense::click())
-                .clicked()
-            {
-                acts.push(Act::PreviewPage(delta));
-            }
+        let prev_w = ui_button_width(painter, m, "PgUp", "<");
+        let next_w = ui_button_width(painter, m, "PgDn", ">");
+        let prev_x = zoom_x0 - 16.0 - prev_w;
+        let next_x = zoom_x0 + zoom_total + 16.0;
+        if draw_dark_button(
+            ui,
+            painter,
+            m,
+            prev_x,
+            bottom_y,
+            prev_w,
+            "PgUp",
+            "<",
+            false,
+            ("previewpage", -1),
+        ) {
+            acts.push(Act::PreviewPage(-1));
+        }
+        if draw_dark_button(
+            ui,
+            painter,
+            m,
+            next_x,
+            bottom_y,
+            next_w,
+            "PgDn",
+            ">",
+            false,
+            ("previewpage", 1),
+        ) {
+            acts.push(Act::PreviewPage(1));
         }
     }
 }
@@ -10544,6 +10557,59 @@ const HELP: &[(&str, &[&str])] = &[
     ),
 ];
 
+fn draw_dark_button(
+    ui: &mut egui::Ui,
+    painter: &egui::Painter,
+    m: &Metrics,
+    x: f32,
+    y: f32,
+    w: f32,
+    key: &str,
+    label: &str,
+    active: bool,
+    id: impl std::hash::Hash,
+) -> bool {
+    let r = Rect::from_min_size(Pos2::new(x, y), Vec2::new(w, ui_btn_h(m)));
+    let resp = ui.interact(r, Id::new(id), Sense::click());
+    let hovered = resp.hovered();
+    let fill = if active || hovered {
+        Color32::from_rgb(64, 64, 82)
+    } else {
+        Color32::from_rgb(28, 28, 34)
+    };
+    painter.rect_filled(r, 2.0, fill);
+    painter.rect_stroke(
+        r,
+        2.0,
+        Stroke::new(
+            1.0_f32,
+            if active || hovered {
+                Color32::from_rgb(150, 150, 172)
+            } else {
+                Color32::from_rgb(92, 92, 112)
+            },
+        ),
+        egui::StrokeKind::Inside,
+    );
+    let fg = if active || hovered {
+        Color32::from_rgb(242, 242, 252)
+    } else {
+        Color32::from_rgb(190, 190, 208)
+    };
+    let dim = Color32::from_rgb(170, 170, 190);
+    let galley = painter.layout_job(key_label_job(ui_text_size(m), key, label, fg, fg));
+    painter.galley(
+        Pos2::new(
+            r.center().x - galley.size().x * 0.5,
+            r.center().y - galley.size().y * 0.5,
+        ),
+        galley,
+        fg,
+    );
+    let _ = dim;
+    resp.clicked()
+}
+
 fn draw_dim(painter: &egui::Painter, screen: Rect) {
     painter.rect_filled(screen, 0.0, Color32::from_black_alpha(115));
 }
@@ -10573,7 +10639,7 @@ fn panel(
         Stroke::new(1.0_f32, pal.ui_border),
         egui::StrokeKind::Inside,
     );
-    let title_h = m.cell_h + 7.0;
+    let title_h = m.cell_h + 8.0;
     let trect = Rect::from_min_size(rect.min, Vec2::new(rect.width(), title_h));
     painter.rect_filled(trect, 0.0, pal.sel_bg);
     painter.rect_stroke(
@@ -10590,21 +10656,15 @@ fn panel(
         Stroke::new(1.0_f32, pal.ui_hi),
     );
     painter.text(
-        Pos2::new(trect.left() + 10.0, trect.center().y),
+        Pos2::new(trect.left() + UI_PAD, trect.center().y),
         Align2::LEFT_CENTER,
         title,
-        FontId::new(
-            m.size * 0.92,
-            theme::mono_family(Style {
-                bold: true,
-                ..Style::default()
-            }),
-        ),
+        ui_bold_font(m),
         pal.sel_fg,
     );
     let inner = Rect::from_min_max(
-        Pos2::new(rect.left() + 16.0, rect.top() + title_h + 12.0),
-        Pos2::new(rect.right() - 16.0, rect.bottom() - 12.0),
+        Pos2::new(rect.left() + UI_PAD, rect.top() + title_h + 14.0),
+        Pos2::new(rect.right() - UI_PAD, rect.bottom() - 14.0),
     );
     (rect, inner)
 }
@@ -10650,16 +10710,16 @@ fn footer_hint(
         }
         job
     };
-    let mut size = m.size * 0.75;
+    let mut size = ui_text_size(m);
     let mut galley = painter.layout_job(build_job(size));
-    let max_w = (rect.width() - 24.0).max(80.0);
+    let max_w = (rect.width() - 32.0).max(80.0);
     if galley.size().x > max_w {
         size = (size * (max_w / galley.size().x)).max(9.0);
         galley = painter.layout_job(build_job(size));
     }
     let pos = Pos2::new(
         rect.center().x - galley.size().x * 0.5,
-        rect.bottom() - 14.0 - galley.size().y * 0.5,
+        rect.bottom() - 15.0 - galley.size().y * 0.5,
     );
     painter.galley(pos, galley, pal.dim);
 }
@@ -10700,50 +10760,104 @@ fn key_label_job(
     job
 }
 
-fn paint_key_label(
-    painter: &egui::Painter,
-    center: Pos2,
-    size: f32,
-    key: &str,
-    label: &str,
-    key_color: Color32,
-    label_color: Color32,
-) {
-    let galley = painter.layout_job(key_label_job(size, key, label, key_color, label_color));
-    let pos = Pos2::new(
-        center.x - galley.size().x * 0.5,
-        center.y - galley.size().y * 0.5,
-    );
-    painter.galley(pos, galley, label_color);
+
+
+const UI_PAD: f32 = 16.0;
+const UI_BTN_MIN_W: f32 = 112.0;
+const UI_BTN_PAD_X: f32 = 14.0;
+const UI_BTN_GAP: f32 = 8.0;
+
+/// One type size for dialog labels, rows, messages, hints and buttons.
+fn ui_text_size(m: &Metrics) -> f32 {
+    (m.size * 0.75).clamp(12.0, 19.0)
 }
 
-#[allow(clippy::too_many_arguments)]
+fn ui_font(m: &Metrics) -> FontId {
+    FontId::new(ui_text_size(m), theme::mono_family(Style::default()))
+}
+
+fn ui_bold_font(m: &Metrics) -> FontId {
+    FontId::new(
+        ui_text_size(m),
+        theme::mono_family(Style {
+            bold: true,
+            ..Style::default()
+        }),
+    )
+}
+
+fn ui_btn_h(m: &Metrics) -> f32 {
+    (ui_text_size(m) * 1.55).round().max(24.0)
+}
+
+fn ui_row_h(m: &Metrics) -> f32 {
+    (ui_text_size(m) * 1.45).round().max(22.0)
+}
+
+fn ui_row_step(m: &Metrics) -> f32 {
+    (ui_text_size(m) * 1.6).round().max(24.0)
+}
+
+/// Standard y for the bottom action-button row, leaving room for the footer hint.
+fn ui_button_y(rect: Rect, m: &Metrics) -> f32 {
+    rect.bottom() - ui_btn_h(m) - 34.0
+}
+
+fn ui_button_width(painter: &egui::Painter, m: &Metrics, key: &str, label: &str) -> f32 {
+    let galley = painter.layout_job(key_label_job(
+        ui_text_size(m),
+        key,
+        label,
+        Color32::WHITE,
+        Color32::WHITE,
+    ));
+    (galley.size().x + UI_BTN_PAD_X * 2.0).max(UI_BTN_MIN_W)
+}
+
+/// Standard dialog action button: one font size, height, padding and hover
+/// treatment everywhere.
 fn draw_key_button(
     ui: &mut egui::Ui,
     painter: &egui::Painter,
+    m: &Metrics,
+    pal: &Palette,
     x: f32,
     y: f32,
-    h: f32,
-    pad: f32,
-    size: f32,
     key: &str,
     label: &str,
     id: impl std::hash::Hash,
-    border: Color32,
-    text_color: Color32,
     act: Act,
     acts: &mut Vec<Act>,
 ) -> f32 {
-    let galley = painter.layout_job(key_label_job(size, key, label, text_color, text_color));
-    let w = galley.size().x + pad;
+    let w = ui_button_width(painter, m, key, label);
+    let h = ui_btn_h(m);
     let r = Rect::from_min_size(Pos2::new(x, y), Vec2::new(w, h));
-    painter.rect_stroke(r, 0.0, Stroke::new(1.0_f32, border), egui::StrokeKind::Inside);
+    let resp = ui.interact(r, Id::new(id), Sense::click());
+    let hovered = resp.hovered();
+    if hovered {
+        painter.rect_filled(r, 1.0, pal.sel_bg);
+    }
+    painter.rect_stroke(
+        r,
+        1.0,
+        Stroke::new(1.0_f32, if hovered { pal.bright } else { pal.dim }),
+        egui::StrokeKind::Inside,
+    );
+    let key_color = if hovered { pal.sel_fg } else { pal.bright };
+    let label_color = if hovered { pal.sel_fg } else { pal.fg };
+    let galley = painter.layout_job(key_label_job(
+        ui_text_size(m),
+        key,
+        label,
+        key_color,
+        label_color,
+    ));
     let pos = Pos2::new(
         r.center().x - galley.size().x * 0.5,
         r.center().y - galley.size().y * 0.5,
     );
-    painter.galley(pos, galley, text_color);
-    if ui.interact(r, Id::new(id), Sense::click()).clicked() {
+    painter.galley(pos, galley, label_color);
+    if resp.clicked() {
         acts.push(act);
     }
     r.right()
@@ -10769,9 +10883,9 @@ fn draw_prompt(
         ],
         Stroke::new(1.0_f32, pal.ui_border),
     );
-    let font = FontId::new(m.size * 0.9, theme::mono_family(Style::default()));
+    let font = ui_font(m);
     painter.text(
-        Pos2::new(rect.left() + 10.0, rect.center().y),
+        Pos2::new(rect.left() + UI_PAD, rect.center().y),
         Align2::LEFT_CENTER,
         &p.label,
         font.clone(),
@@ -10781,7 +10895,7 @@ fn draw_prompt(
         .layout_no_wrap(p.label.clone(), font.clone(), pal.ui_sel_fg)
         .size()
         .x;
-    let tx = rect.left() + 22.0 + lw;
+    let tx = rect.left() + UI_PAD + 12.0 + lw;
     painter.text(
         Pos2::new(tx, rect.center().y),
         Align2::LEFT_CENTER,
@@ -10804,7 +10918,7 @@ fn draw_prompt(
         );
     }
     painter.text(
-        Pos2::new(rect.right() - 10.0, rect.center().y),
+        Pos2::new(rect.right() - UI_PAD, rect.center().y),
         Align2::RIGHT_CENTER,
         "Enter confirm   Esc cancel",
         font,
@@ -10834,62 +10948,81 @@ fn draw_files(
         760.0,
         540.0,
     );
-    let font = FontId::new(m.size * 0.86, theme::mono_family(Style::default()));
-    painter.text(
-        Pos2::new(inner.left(), inner.top()),
-        Align2::LEFT_TOP,
-        format!("Folder: {}", short_path(&f.dir)),
-        font.clone(),
+    let font = ui_font(m);
+    let btn_h = ui_btn_h(m);
+    let refresh_w = ui_button_width(painter, m, "F5", "Refresh");
+    let up_w = ui_button_width(painter, m, "Bksp", "Up");
+    let btn_y = inner.top();
+    let folder_max_w =
+        (inner.width() - up_w - refresh_w - UI_BTN_GAP * 3.0).max(80.0);
+    let folder_text = format!("Folder: {}", short_path(&f.dir));
+    let folder_g = elided_galley(
+        painter,
+        &folder_text,
+        theme::mono_family(Style::default()),
+        font.size,
+        folder_max_w,
         pal.bright,
     );
-    let up = Rect::from_min_size(
-        Pos2::new(inner.right() - 150.0, inner.top() - 2.0),
-        Vec2::new(66.0, m.line_h + 2.0),
+    painter.galley(
+        Pos2::new(inner.left(), btn_y + btn_h * 0.5 - folder_g.size().y * 0.5),
+        folder_g,
+        pal.bright,
     );
-    let refresh = Rect::from_min_size(
-        Pos2::new(inner.right() - 78.0, inner.top() - 2.0),
-        Vec2::new(78.0, m.line_h + 2.0),
+    draw_key_button(
+        ui,
+        painter,
+        m,
+        pal,
+        inner.right() - refresh_w,
+        btn_y,
+        "F5",
+        "Refresh",
+        "files-refresh",
+        Act::FileRefresh,
+        acts,
     );
-    for (r, label, id, act) in [
-        (up, "Up", "files-up", Act::FileParent),
-        (refresh, "Refresh", "files-refresh", Act::FileRefresh),
-    ] {
-        painter.rect_stroke(
-            r,
-            0.0,
-            Stroke::new(1.0_f32, pal.dim),
-            egui::StrokeKind::Inside,
-        );
-        painter.text(r.center(), Align2::CENTER_CENTER, label, font.clone(), pal.fg);
-        if ui.interact(r, Id::new(id), Sense::click()).clicked() {
-            acts.push(act);
-        }
-    }
-    let header_y = inner.top() + m.line_h * 1.6;
+    draw_key_button(
+        ui,
+        painter,
+        m,
+        pal,
+        inner.right() - refresh_w - UI_BTN_GAP - up_w,
+        btn_y,
+        "Bksp",
+        "Up",
+        "files-up",
+        Act::FileParent,
+        acts,
+    );
+    let header_y = btn_y + btn_h + 12.0;
+    let right_name = inner.right() - 220.0;
+    let right_mod = inner.right() - 130.0;
     painter.text(
-        Pos2::new(inner.left(), header_y),
+        Pos2::new(inner.left() + 12.0, header_y),
         Align2::LEFT_TOP,
         "Name",
         font.clone(),
         pal.dim,
     );
     painter.text(
-        Pos2::new(inner.right() - 220.0, header_y),
+        Pos2::new(right_name, header_y),
         Align2::LEFT_TOP,
         "Size",
         font.clone(),
         pal.dim,
     );
     painter.text(
-        Pos2::new(inner.right() - 130.0, header_y),
+        Pos2::new(right_mod, header_y),
         Align2::LEFT_TOP,
         "Modified",
         font.clone(),
         pal.dim,
     );
-    let list_top = header_y + m.line_h * 1.3;
-    let row_h = m.line_h + 2.0;
-    let rows = (((inner.bottom() - list_top - m.line_h * 3.0) / row_h).floor() as usize).max(3);
+    let list_top = header_y + font.size * 1.5;
+    let row_h = ui_row_h(m);
+    let name_y = inner.bottom() - ui_row_h(m) * 2.0 - 6.0;
+    let rows = (((name_y - 12.0 - list_top) / row_h).floor() as usize).max(3);
     let mut first = f.scroll;
     if f.sel < first {
         first = f.sel;
@@ -10900,8 +11033,8 @@ fn draw_files(
     for (i, e) in f.entries.iter().enumerate().skip(first).take(rows) {
         let y = list_top + (i - first) as f32 * row_h;
         let r = Rect::from_min_size(
-            Pos2::new(inner.left() - 4.0, y),
-            Vec2::new(inner.width() + 8.0, row_h),
+            Pos2::new(inner.left(), y),
+            Vec2::new(inner.width(), row_h),
         );
         let active = i == f.sel;
         if active {
@@ -10909,8 +11042,8 @@ fn draw_files(
         }
         let color = if active { pal.sel_fg } else { pal.fg };
         painter.text(
-            Pos2::new(r.left() + 6.0, y),
-            Align2::LEFT_TOP,
+            Pos2::new(r.left() + 12.0, r.center().y),
+            Align2::LEFT_CENTER,
             &e.name,
             font.clone(),
             color,
@@ -10922,25 +11055,21 @@ fn draw_files(
                 format!("{}K", e.size / 1024)
             };
             painter.text(
-                Pos2::new(inner.right() - 220.0, y),
-                Align2::LEFT_TOP,
+                Pos2::new(right_name, r.center().y),
+                Align2::LEFT_CENTER,
                 size,
                 font.clone(),
                 color,
             );
         }
         painter.text(
-            Pos2::new(inner.right() - 130.0, y),
-            Align2::LEFT_TOP,
+            Pos2::new(right_mod, r.center().y),
+            Align2::LEFT_CENTER,
             &e.modified,
             font.clone(),
             color,
         );
-        let resp = ui.interact(
-            r,
-            Id::new(("file", i)),
-            Sense::click(),
-        );
+        let resp = ui.interact(r, Id::new(("file", i)), Sense::click());
         if resp.clicked() {
             acts.push(Act::FileSelect(i));
         }
@@ -10951,18 +11080,17 @@ fn draw_files(
     }
     if f.entries.is_empty() {
         painter.text(
-            Pos2::new(inner.left() + 6.0, list_top),
+            Pos2::new(inner.left() + 12.0, list_top),
             Align2::LEFT_TOP,
             "(no documents in this folder)",
             font.clone(),
             pal.dim,
         );
     }
-    let name_y = inner.bottom() - m.line_h * 2.3;
     painter.line_segment(
         [
-            Pos2::new(inner.left(), name_y - 6.0),
-            Pos2::new(inner.right(), name_y - 6.0),
+            Pos2::new(inner.left(), name_y - 8.0),
+            Pos2::new(inner.right(), name_y - 8.0),
         ],
         Stroke::new(1.0_f32, pal.dim),
     );
@@ -10973,8 +11101,9 @@ fn draw_files(
         font.clone(),
         pal.bright,
     );
+    let name_x = inner.left() + text_width(painter, "Name:", &font, pal.bright) + 12.0;
     painter.text(
-        Pos2::new(inner.left() + m.char_w * 7.0, name_y),
+        Pos2::new(name_x, name_y),
         Align2::LEFT_TOP,
         &f.name,
         font.clone(),
@@ -10986,8 +11115,8 @@ fn draw_files(
         .x;
     painter.rect_filled(
         Rect::from_min_size(
-            Pos2::new(inner.left() + m.char_w * 7.0 + nw + 2.0, name_y - 1.0),
-            Vec2::new(8.0, m.line_h),
+            Pos2::new(name_x + nw + 2.0, name_y),
+            Vec2::new(8.0, font.size * 1.35),
         ),
         0.0,
         pal.bright,
@@ -11016,65 +11145,61 @@ fn draw_help(
     page: usize,
     acts: &mut Vec<Act>,
 ) {
-    let (rect, inner) = panel(painter, geo.screen, m, pal, "Help", 720.0, 560.0);
     let (title, lines) = HELP[page.min(HELP.len() - 1)];
-    let content_top = inner.top() + m.line_h * 1.8;
-    let content_bottom = rect.bottom() - 62.0;
+    let (rect, inner) = panel(painter, geo.screen, m, pal, title, 760.0, 540.0);
+    let font = ui_font(m);
+    let button_y = ui_button_y(rect, m);
+    let content_top = inner.top();
+    let content_bottom = button_y - 10.0;
     let avail = (content_bottom - content_top).max(24.0);
-    let line_count = lines.len().max(1) as f32;
-    let lh_fit = avail / line_count;
-    let body_size = (m.size * 0.9)
-        .min(13.0)
-        .min(lh_fit / 1.55)
-        .max(6.0);
-    let lh = (body_size * 1.55).min(lh_fit);
-    let font = FontId::new(body_size, theme::mono_family(Style::default()));
-    painter.text(
-        Pos2::new(inner.left(), inner.top()),
-        Align2::LEFT_TOP,
-        title,
-        FontId::new(m.size, theme::mono_family(Style::default())),
-        pal.bright,
-    );
+    let units: f32 = lines
+        .iter()
+        .map(|l| if l.is_empty() { 0.55 } else { 1.0 })
+        .sum::<f32>()
+        .max(1.0);
+    let lh = (avail / units).min(font.size * 1.45);
     let mut y = content_top;
     for line in lines {
-        painter.text(
-            Pos2::new(inner.left(), y),
-            Align2::LEFT_TOP,
-            *line,
-            font.clone(),
-            pal.fg,
-        );
-        y += lh;
+        if !line.is_empty() {
+            painter.text(
+                Pos2::new(inner.left(), y),
+                Align2::LEFT_TOP,
+                *line,
+                font.clone(),
+                pal.fg,
+            );
+        }
+        y += if line.is_empty() { lh * 0.55 } else { lh };
     }
-    let prev = Rect::from_min_size(
-        Pos2::new(rect.left() + 16.0, rect.bottom() - 50.0),
-        Vec2::new(80.0, 24.0),
+    let prev_w = ui_button_width(painter, m, "Left", "Previous");
+    let next_w = ui_button_width(painter, m, "Right", "Next");
+    draw_key_button(
+        ui,
+        painter,
+        m,
+        pal,
+        inner.left(),
+        button_y,
+        "Left",
+        "Previous",
+        "help-prev",
+        Act::HelpPage(-1),
+        acts,
     );
-    let next = Rect::from_min_size(
-        Pos2::new(rect.right() - 96.0, rect.bottom() - 50.0),
-        Vec2::new(80.0, 24.0),
+    draw_key_button(
+        ui,
+        painter,
+        m,
+        pal,
+        inner.right() - next_w,
+        button_y,
+        "Right",
+        "Next",
+        "help-next",
+        Act::HelpPage(1),
+        acts,
     );
-    painter.text(
-        prev.center(),
-        Align2::CENTER_CENTER,
-        "< Prev",
-        FontId::new(m.size * 0.8, theme::mono_family(Style::default())),
-        pal.dim,
-    );
-    painter.text(
-        next.center(),
-        Align2::CENTER_CENTER,
-        "Next >",
-        FontId::new(m.size * 0.8, theme::mono_family(Style::default())),
-        pal.dim,
-    );
-    if ui.interact(prev, Id::new("help-prev"), Sense::click()).clicked() {
-        acts.push(Act::HelpPage(-1));
-    }
-    if ui.interact(next, Id::new("help-next"), Sense::click()).clicked() {
-        acts.push(Act::HelpPage(1));
-    }
+    let _ = prev_w;
     footer_hint(
         painter,
         rect,
@@ -11102,14 +11227,34 @@ fn draw_spell_fix(
     anchor: Pos2,
     acts: &mut Vec<Act>,
 ) {
-    let row_h = m.line_h + 2.0;
-    let title_h = m.line_h + 6.0;
-    let head_h = m.line_h + 10.0;
-    let footer_h = m.line_h + 12.0;
+    let font = ui_font(m);
+    let bold = ui_bold_font(m);
+    let row_h = ui_row_h(m) + 2.0;
+    let title_h = ui_row_h(m) + 10.0;
+    let head_h = ui_row_h(m) + 12.0;
+    let footer_h = ui_row_h(m) + 16.0;
     let rows = st.sugg.len().max(1) as f32;
     let longest = st.sugg.iter().map(|s| s.chars().count()).max().unwrap_or(12) as f32;
-    let w = ((longest + 12.0) * m.char_w + 32.0)
-        .clamp(380.0, 520.0)
+    let char_w = ui_text_size(m) * 0.6;
+    let footer_items: &[(&str, &str)] = if st.sugg.is_empty() {
+        &[("I", "skip"), ("A", "add"), ("Esc", "close")]
+    } else {
+        &[
+            ("1-6", "pick"),
+            ("Enter", "take"),
+            ("I", "skip"),
+            ("A", "add"),
+            ("Esc", "close"),
+        ]
+    };
+    let hint_chars: usize = footer_items
+        .iter()
+        .map(|(k, d)| k.chars().count() + if d.is_empty() { 0 } else { 1 + d.chars().count() })
+        .sum::<usize>()
+        + footer_items.len().saturating_sub(1) * 4;
+    let w = ((longest + 14.0) * char_w + 32.0)
+        .max(hint_chars as f32 * char_w + 32.0)
+        .clamp(360.0, 620.0)
         .min(geo.screen.width() - 24.0);
     let h = title_h + head_h + rows * row_h + footer_h + 8.0;
 
@@ -11153,44 +11298,30 @@ fn draw_spell_fix(
         Stroke::new(1.0_f32, pal.ui_hi),
     );
     painter.text(
-        Pos2::new(trect.left() + 10.0, trect.center().y),
+        Pos2::new(trect.left() + UI_PAD * 0.75, trect.center().y),
         Align2::LEFT_CENTER,
         "Spelling",
-        FontId::new(
-            m.size * 0.9,
-            theme::mono_family(Style {
-                bold: true,
-                ..Style::default()
-            }),
-        ),
+        bold.clone(),
         pal.sel_fg,
     );
 
-    let inner_left = rect.left() + 12.0;
-    let inner_right = rect.right() - 12.0;
-    let mut yy = rect.top() + title_h + 8.0;
+    let inner_left = rect.left() + UI_PAD * 0.75;
+    let inner_right = rect.right() - UI_PAD * 0.75;
+    let mut yy = rect.top() + title_h + 10.0;
     painter.text(
         Pos2::new(inner_left, yy),
         Align2::LEFT_TOP,
         &st.miss.word,
-        FontId::new(
-            m.size * 1.05,
-            theme::mono_family(Style {
-                bold: true,
-                ..Style::default()
-            }),
-        ),
+        bold,
         pal.bright,
     );
     yy += head_h;
-
-    let small = FontId::new(m.size * 0.85, theme::mono_family(Style::default()));
     if st.sugg.is_empty() {
         painter.text(
-            Pos2::new(inner_left + 4.0, yy + m.text_dy),
+            Pos2::new(inner_left + 12.0, yy),
             Align2::LEFT_TOP,
             "(no suggestions - press I to ignore)",
-            small,
+            font.clone(),
             pal.fg,
         );
     } else {
@@ -11204,14 +11335,12 @@ fn draw_spell_fix(
                 painter.rect_filled(r, 0.0, pal.sel_bg);
             }
             let color = if active { pal.sel_fg } else { pal.fg };
-            paint_cells(
-                painter,
-                r.left() + 8.0,
-                r.top() + m.text_dy,
-                &format!("{}  {}", i + 1, s),
-                &FontId::new(m.glyph, theme::mono_family(Style::default())),
+            painter.text(
+                Pos2::new(r.left() + 12.0, r.center().y),
+                Align2::LEFT_CENTER,
+                format!("{}  {}", i + 1, s),
+                font.clone(),
                 color,
-                m.char_w,
             );
             if ui
                 .interact(r, Id::new(("fixpick", i)), Sense::click())
@@ -11227,18 +11356,7 @@ fn draw_spell_fix(
         Pos2::new(rect.left() + 6.0, rect.bottom() - footer_h),
         Pos2::new(rect.right() - 6.0, rect.bottom() - 2.0),
     );
-    let items: &[(&str, &str)] = if st.sugg.is_empty() {
-        &[("I", "Ignore"), ("A", "Add word"), ("Esc", "Close")]
-    } else {
-        &[
-            ("1-6", "Pick"),
-            ("Enter", "Change"),
-            ("I", "Ignore"),
-            ("A", "Add"),
-            ("Esc", "Close"),
-        ]
-    };
-    footer_hint(painter, frect, m, pal, items);
+    footer_hint(painter, frect, m, pal, footer_items);
 }
 
 fn draw_spell(
@@ -11252,25 +11370,29 @@ fn draw_spell(
     acts: &mut Vec<Act>,
 ) {
     let (rect, inner) = panel(painter, geo.screen, m, pal, "Spell Check", 700.0, 470.0);
-    let font = FontId::new(m.size, theme::mono_family(Style::default()));
-    let small = FontId::new(m.size * 0.85, theme::mono_family(Style::default()));
+    let font = ui_font(m);
+    let bold = ui_bold_font(m);
     let miss = st.list.get(st.idx);
+    let button_y = ui_button_y(rect, m);
     if let Some(mi) = miss {
+        let row_h = ui_row_h(m) + 2.0;
+        let mut y = inner.top();
         painter.text(
-            Pos2::new(inner.center().x, inner.top() + 4.0),
+            Pos2::new(inner.center().x, y),
             Align2::CENTER_TOP,
             format!("Word {} of {}", st.idx + 1, st.total),
-            small.clone(),
+            font.clone(),
             pal.dim,
         );
-        let y = inner.top() + m.line_h * 2.0;
+        y += ui_row_h(m);
         painter.text(
             Pos2::new(inner.center().x, y),
             Align2::CENTER_TOP,
             &mi.word,
-            FontId::new(m.size * 1.25, theme::mono_family(Style::default())),
+            bold,
             pal.bright,
         );
+        y += ui_row_h(m) + 6.0;
         let para = doc.paras.get(mi.p);
         if let Some(para) = para {
             let len = para.chars.len();
@@ -11290,78 +11412,80 @@ fn draw_spell(
             if end < len {
                 after.push_str(" ...");
             }
-            let word = para.chars
-                [mi.start.min(len)..mi.end.min(len)]
+            let word = para.chars[mi.start.min(len)..mi.end.min(len)]
                 .iter()
                 .map(|c| c.c)
                 .collect::<String>();
-            let wb = text_width(painter, &before, &small, pal.fg);
-            let ww = text_width(painter, &word, &small, pal.bright);
-            let wa = text_width(painter, &after, &small, pal.fg);
+            let wb = text_width(painter, &before, &font, pal.fg);
+            let ww = text_width(painter, &word, &font, pal.bright);
+            let wa = text_width(painter, &after, &font, pal.fg);
             let mut x = inner.center().x - (wb + ww + wa) * 0.5;
-            let cy = y + m.line_h * 2.0;
             painter.text(
-                Pos2::new(x, cy),
+                Pos2::new(x, y),
                 Align2::LEFT_TOP,
                 &before,
-                small.clone(),
+                font.clone(),
                 pal.fg,
             );
             x += wb;
             painter.rect_filled(
                 Rect::from_min_size(
-                    Pos2::new(x - 2.0, cy - 1.0),
-                    Vec2::new(ww + 4.0, m.line_h * 0.95),
+                    Pos2::new(x - 2.0, y - 1.0),
+                    Vec2::new(ww + 4.0, ui_row_h(m)),
                 ),
                 0.0,
                 pal.sel_bg,
             );
             painter.text(
-                Pos2::new(x, cy),
+                Pos2::new(x, y),
                 Align2::LEFT_TOP,
                 &word,
-                small.clone(),
+                font.clone(),
                 pal.sel_fg,
             );
             x += ww;
             painter.text(
-                Pos2::new(x, cy),
+                Pos2::new(x, y),
                 Align2::LEFT_TOP,
                 &after,
-                small.clone(),
+                font.clone(),
                 pal.fg,
             );
         }
+        y += ui_row_h(m) + 8.0;
         painter.text(
-            Pos2::new(inner.left(), y + m.line_h * 3.3),
+            Pos2::new(inner.left() + 12.0, y),
             Align2::LEFT_TOP,
             "Suggestions:",
-            small.clone(),
+            font.clone(),
             pal.dim,
         );
-        let mut yy = y + m.line_h * 4.2;
+        y += ui_row_h(m);
+        let list_bottom = button_y - 12.0 - if st.message.is_empty() { 0.0 } else { ui_row_h(m) + 6.0 };
         if st.sugg.is_empty() {
             painter.text(
-                Pos2::new(inner.left() + 20.0, yy),
+                Pos2::new(inner.left() + 24.0, y),
                 Align2::LEFT_TOP,
                 "(no suggestions - press I to ignore)",
                 font.clone(),
                 pal.fg,
             );
-            yy += m.line_h;
         }
         for (i, s) in st.sugg.iter().enumerate() {
+            if y + row_h > list_bottom {
+                break;
+            }
             let r = Rect::from_min_size(
-                Pos2::new(inner.left() + 10.0, yy - 2.0),
-                Vec2::new(inner.width() - 20.0, m.line_h + 2.0),
+                Pos2::new(inner.left(), y),
+                Vec2::new(inner.width(), row_h),
             );
             let active = i == st.sel;
             if active {
                 painter.rect_filled(r, 0.0, pal.sel_bg);
             }
             painter.text(
-                Pos2::new(r.left() + 10.0, yy),
-                Align2::LEFT_TOP,
+                Pos2::new(r.left() + 12.0, r.center().y),
+                Align2::LEFT_CENTER,
                 format!("{}. {}", i + 1, s),
                 font.clone(),
                 if active { pal.sel_fg } else { pal.fg },
@@ -11372,9 +11496,8 @@ fn draw_spell(
             {
                 acts.push(Act::SpellSelect(i));
             }
-            yy += m.line_h;
+            y += row_h;
         }
-        let base = rect.bottom() - 62.0;
         let labels = [
             ("Enter", "Change", Act::SpellChange),
             ("I", "Ignore", Act::SpellIgnore),
@@ -11386,30 +11509,39 @@ fn draw_spell(
             let right = draw_key_button(
                 ui,
                 painter,
+                m,
+                pal,
                 x,
-                base,
-                m.line_h + 4.0,
-                18.0,
-                small.size,
+                button_y,
                 key,
                 label,
                 ("spellbtn", key),
-                pal.dim,
-                pal.fg,
                 act,
                 acts,
             );
-            x = right + 10.0;
+            x = right + UI_BTN_GAP;
         }
         if !st.message.is_empty() {
             painter.text(
-                Pos2::new(inner.left(), base - m.line_h * 1.6),
+                Pos2::new(inner.left(), button_y - ui_row_h(m) - 6.0),
                 Align2::LEFT_TOP,
                 &st.message,
-                small,
+                font.clone(),
                 pal.dim,
             );
         }
+        footer_hint(
+            painter,
+            rect,
+            m,
+            pal,
+            &[
+                ("Enter", "change"),
+                ("I", "ignore"),
+                ("A", "add word"),
+                ("Esc", "close"),
+            ],
+        );
     } else {
         painter.text(
             inner.center(),
@@ -11438,17 +11570,18 @@ fn draw_thesaurus(
     acts: &mut Vec<Act>,
 ) {
     let (rect, inner) = panel(painter, geo.screen, m, pal, "Thesaurus", 640.0, 450.0);
-    let font = FontId::new(m.size, theme::mono_family(Style::default()));
-    let small = FontId::new(m.size * 0.85, theme::mono_family(Style::default()));
+    let font = ui_font(m);
+    let label = "Look up:";
+    let lw = text_width(painter, label, &font, pal.dim);
     painter.text(
         Pos2::new(inner.left(), inner.top()),
         Align2::LEFT_TOP,
-        "Look up:",
-        small.clone(),
+        label,
+        font.clone(),
         pal.dim,
     );
     painter.text(
-        Pos2::new(inner.left() + m.char_w * 10.0, inner.top()),
+        Pos2::new(inner.left() + lw + 12.0, inner.top()),
         Align2::LEFT_TOP,
         &t.query,
         font.clone(),
@@ -11456,20 +11589,22 @@ fn draw_thesaurus(
     );
     painter.line_segment(
         [
-            Pos2::new(inner.left(), inner.top() + m.line_h + 2.0),
-            Pos2::new(inner.left() + m.char_w * 40.0, inner.top() + m.line_h + 2.0),
+            Pos2::new(inner.left(), inner.top() + ui_row_h(m) + 2.0),
+            Pos2::new(inner.right(), inner.top() + ui_row_h(m) + 2.0),
         ],
         Stroke::new(1.0_f32, pal.dim),
     );
-    let mut y = inner.top() + m.line_h * 2.0;
+    let mut y = inner.top() + ui_row_h(m) + 14.0;
     painter.text(
         Pos2::new(inner.left(), y),
         Align2::LEFT_TOP,
         format!("Synonyms for '{}':", t.original),
-        small.clone(),
+        font.clone(),
         pal.dim,
     );
-    y += m.line_h * 1.6;
+    y += ui_row_h(m);
+    let button_y = ui_button_y(rect, m);
+    let row_h = ui_row_h(m) + 2.0;
     if t.results.is_empty() {
         painter.text(
             Pos2::new(inner.left() + 12.0, y),
@@ -11480,17 +11615,20 @@ fn draw_thesaurus(
         );
     }
     for (i, r) in t.results.iter().enumerate() {
+        if y + row_h > button_y - 10.0 {
+            break;
+        }
         let rr = Rect::from_min_size(
-            Pos2::new(inner.left() + 8.0, y - 2.0),
-            Vec2::new(inner.width() - 16.0, m.line_h + 2.0),
+            Pos2::new(inner.left(), y),
+            Vec2::new(inner.width(), row_h),
         );
         let active = i == t.sel;
         if active {
             painter.rect_filled(rr, 0.0, pal.sel_bg);
         }
         painter.text(
-            Pos2::new(rr.left() + 8.0, y),
-            Align2::LEFT_TOP,
+            Pos2::new(rr.left() + 12.0, rr.center().y),
+            Align2::LEFT_CENTER,
             r,
             font.clone(),
             if active { pal.sel_fg } else { pal.fg },
@@ -11502,22 +11640,18 @@ fn draw_thesaurus(
             acts.push(Act::ThSelect(i));
             acts.push(Act::ThApply);
         }
-        y += m.line_h;
+        y += row_h;
     }
-    let base = rect.bottom() - 56.0;
     draw_key_button(
         ui,
         painter,
+        m,
+        pal,
         inner.left(),
-        base,
-        m.line_h + 4.0,
-        20.0,
-        small.size,
+        button_y,
         "Enter",
         "Replace",
         "th-apply",
-        pal.dim,
-        pal.fg,
         Act::ThApply,
         acts,
     );
@@ -11527,17 +11661,16 @@ fn draw_thesaurus(
         m,
         pal,
         &[
-            ("", "Type to look up"),
-            ("Up / Down", "choose"),
-            ("Enter", "replace"),
+            ("Type", "look up"),
+            ("Up / Dn", "pick"),
+            ("Enter", "use"),
             ("Esc", "close"),
         ],
     );
     let _ = &t.word_start;
 }
 
-#[allow(clippy::too_many_arguments)]
-#[allow(clippy::too_many_arguments)]
+
 fn draw_print(
     ui: &mut egui::Ui,
     painter: &egui::Painter,
@@ -11548,13 +11681,9 @@ fn draw_print(
     acts: &mut Vec<Act>,
 ) {
     const VISIBLE: usize = 5;
-    let (rect, inner) = panel(painter, geo.screen, m, pal, "Print", 800.0, 420.0);
-    let family = theme::mono_family(Style::default());
-    let font = FontId::new((m.size * 0.88).min(21.0), family.clone());
-    let small = FontId::new((m.size * 0.7).max(9.0), family.clone());
-    let label_font = FontId::new((m.size * 0.78).max(9.0), family.clone());
-    let row_font = FontId::new((m.size * 0.8).min(20.0), family.clone());
-    let row_h = (m.line_h * 1.1).clamp(22.0, 30.0);
+    let (rect, inner) = panel(painter, geo.screen, m, pal, "Print", 800.0, 430.0);
+    let font = ui_font(m);
+    let row_h = ui_row_h(m) + 2.0;
     let total_rows = st.printers.len() + 1;
     let start = st.scroll.min(total_rows.saturating_sub(1));
 
@@ -11562,34 +11691,31 @@ fn draw_print(
         Pos2::new(inner.left(), inner.top()),
         Align2::LEFT_TOP,
         "Printer",
-        label_font.clone(),
+        font.clone(),
         pal.dim,
     );
     painter.text(
         Pos2::new(inner.right(), inner.top()),
         Align2::RIGHT_TOP,
-        format!(
-            "{}",
-            if st.loading {
-                "looking...".to_string()
-            } else {
-                format!(
-                    "{} printer{}",
-                    st.printers.len(),
-                    if st.printers.len() == 1 { "" } else { "s" }
-                )
-            }
-        ),
-        small.clone(),
+        if st.loading {
+            "looking...".to_string()
+        } else {
+            format!(
+                "{} printer{}",
+                st.printers.len(),
+                if st.printers.len() == 1 { "" } else { "s" }
+            )
+        },
+        font.clone(),
         pal.dim,
     );
 
-    let mut y = inner.top() + label_font.size * 1.45;
+    let mut y = inner.top() + ui_row_h(m) + 10.0;
     let end = (start + VISIBLE).min(total_rows);
     for i in start..end {
         let r = Rect::from_min_size(
-            Pos2::new(inner.left() - 6.0, y),
-            Vec2::new(inner.width() + 12.0, row_h),
+            Pos2::new(inner.left(), y),
+            Vec2::new(inner.width(), row_h),
         );
         let selected = i == st.sel;
         if selected {
@@ -11597,31 +11723,30 @@ fn draw_print(
         }
         let color = if selected { pal.sel_fg } else { pal.fg };
         let quiet = if selected { pal.sel_fg } else { pal.dim };
-
         if let Some(printer) = st.printers.get(i) {
             let status = if printer.is_default {
                 format!("{}, default", printer.status)
             } else {
                 printer.status.clone()
             };
-            let sg = painter.layout_no_wrap(status, small.clone(), quiet);
-            let max_name = (r.width() - sg.size().x - 34.0).max(70.0);
+            let sg = painter.layout_no_wrap(status, font.clone(), quiet);
+            let max_name = (r.width() - sg.size().x - 36.0).max(70.0);
             let ng = elided_galley(
                 painter,
                 &printer.name,
-                family.clone(),
-                row_font.size,
+                theme::mono_family(Style::default()),
+                font.size,
                 max_name,
                 color,
             );
             painter.galley(
-                Pos2::new(r.left() + 10.0, r.center().y - ng.size().y * 0.5),
+                Pos2::new(r.left() + 12.0, r.center().y - ng.size().y * 0.5),
                 ng,
                 color,
             );
             painter.galley(
                 Pos2::new(
-                    r.right() - 10.0 - sg.size().x,
+                    r.right() - 12.0 - sg.size().x,
                     r.center().y - sg.size().y * 0.5,
                 ),
                 sg,
@@ -11629,21 +11754,20 @@ fn draw_print(
             );
         } else {
             painter.text(
-                Pos2::new(r.left() + 10.0, r.center().y),
+                Pos2::new(r.left() + 12.0, r.center().y),
                 Align2::LEFT_CENTER,
                 "Save as PDF file...",
-                row_font.clone(),
+                font.clone(),
                 color,
             );
             painter.text(
-                Pos2::new(r.right() - 10.0, r.center().y),
+                Pos2::new(r.right() - 12.0, r.center().y),
                 Align2::RIGHT_CENTER,
                 "PDF",
-                small.clone(),
+                font.clone(),
                 quiet,
             );
         }
-
         if ui
             .interact(r, Id::new(("print-row", i)), Sense::click())
             .clicked()
@@ -11653,30 +11777,29 @@ fn draw_print(
         y += row_h;
     }
 
-    let fields_y = y + (m.line_h * 0.65).max(10.0);
-    let field_h = (m.line_h * 1.1).max(24.0);
+    let fields_y = y + 14.0;
+    let field_h = ui_btn_h(m);
     let cy = fields_y + field_h * 0.5;
-
+    let copies_label = "Copies";
+    let copies_label_w = text_width(painter, copies_label, &font, pal.fg);
     painter.text(
         Pos2::new(inner.left(), cy),
         Align2::LEFT_CENTER,
-        "Copies",
-        label_font.clone(),
+        copies_label,
+        font.clone(),
         pal.fg,
     );
     let copies_box = Rect::from_min_size(
-        Pos2::new(inner.left() + 74.0, fields_y),
-        Vec2::new(54.0, field_h),
+        Pos2::new(inner.left() + copies_label_w + 12.0, fields_y),
+        Vec2::new(64.0, field_h),
     );
-    let copies_border = if st.focus == PrintFocus::Copies {
-        pal.bright
-    } else {
-        pal.dim
-    };
     painter.rect_stroke(
         copies_box,
-        2.0,
-        Stroke::new(1.0_f32, copies_border),
+        1.0,
+        Stroke::new(
+            1.0_f32,
+            if st.focus == PrintFocus::Copies { pal.bright } else { pal.dim },
+        ),
         egui::StrokeKind::Inside,
     );
     let copies_text = if st.copies.is_empty() {
@@ -11685,76 +11808,80 @@ fn draw_print(
         st.copies.clone()
     };
     painter.text(
-        Pos2::new(copies_box.left() + 8.0, copies_box.center().y),
+        Pos2::new(copies_box.left() + 10.0, copies_box.center().y),
         Align2::LEFT_CENTER,
         copies_text,
         font.clone(),
         if st.copies.is_empty() { pal.dim } else { pal.fg },
     );
     if ui
-        .interact(
-            copies_box,
-            Id::new("print-copies-field"),
-            Sense::click(),
-        )
+        .interact(copies_box, Id::new("print-copies-field"), Sense::click())
         .clicked()
     {
         acts.push(Act::PrintFocus(PrintFocus::Copies));
     }
-    for (offset, label, delta, id) in [
-        (copies_box.right() + 5.0, "-", -1, "print-copies-down"),
-        (copies_box.right() + 31.0, "+", 1, "print-copies-up"),
-    ] {
+    let step_w = 32.0;
+    for (idx, (label, delta, id)) in [
+        ("-", -1, "print-copies-down"),
+        ("+", 1, "print-copies-up"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
         let r = Rect::from_min_size(
-            Pos2::new(offset, fields_y + 3.0),
-            Vec2::new(22.0, field_h - 6.0),
+            Pos2::new(copies_box.right() + 4.0 + idx as f32 * (step_w + 4.0), fields_y),
+            Vec2::new(step_w, field_h),
         );
+        let resp = ui.interact(r, Id::new(id), Sense::click());
+        if resp.hovered() {
+            painter.rect_filled(r, 1.0, pal.sel_bg);
+        }
         painter.rect_stroke(
             r,
-            2.0,
-            Stroke::new(1.0_f32, pal.dim),
+            1.0,
+            Stroke::new(1.0_f32, if resp.hovered() { pal.bright } else { pal.dim }),
             egui::StrokeKind::Inside,
         );
         painter.text(
             r.center(),
             Align2::CENTER_CENTER,
             label,
-            font.clone(),
-            pal.fg,
+            ui_bold_font(m),
+            if resp.hovered() { pal.sel_fg } else { pal.fg },
         );
-        if ui.interact(r, Id::new(id), Sense::click()).clicked() {
+        if resp.clicked() {
             acts.push(Act::PrintCopies(delta));
         }
     }
 
-    let pages_label_x = inner.left() + 268.0;
+    let pages_label_x = copies_box.right() + 4.0 + step_w * 2.0 + 4.0 + 24.0;
+    let pages_label = format!("Pages 1-{}", st.total_pages);
+    let pages_label_w = text_width(painter, &pages_label, &font, pal.fg);
     painter.text(
         Pos2::new(pages_label_x, cy),
         Align2::LEFT_CENTER,
-        format!("Pages 1-{}", st.total_pages),
-        label_font.clone(),
+        &pages_label,
+        font.clone(),
         pal.fg,
     );
     let pages_box = Rect::from_min_size(
-        Pos2::new(pages_label_x + 112.0, fields_y),
+        Pos2::new(pages_label_x + pages_label_w + 12.0, fields_y),
         Vec2::new(
-            (inner.right() - (pages_label_x + 112.0)).clamp(110.0, 260.0),
+            (inner.right() - (pages_label_x + pages_label_w + 12.0)).max(90.0),
             field_h,
         ),
     );
-    let pages_border = if st.focus == PrintFocus::Pages {
-        pal.bright
-    } else {
-        pal.dim
-    };
     painter.rect_stroke(
         pages_box,
-        2.0,
-        Stroke::new(1.0_f32, pages_border),
+        1.0,
+        Stroke::new(
+            1.0_f32,
+            if st.focus == PrintFocus::Pages { pal.bright } else { pal.dim },
+        ),
         egui::StrokeKind::Inside,
     );
     painter.text(
-        Pos2::new(pages_box.left() + 8.0, pages_box.center().y),
+        Pos2::new(pages_box.left() + 10.0, pages_box.center().y),
         Align2::LEFT_CENTER,
         if st.pages.is_empty() {
             "All".to_string()
@@ -11771,98 +11898,62 @@ fn draw_print(
         acts.push(Act::PrintFocus(PrintFocus::Pages));
     }
 
+    let button_y = ui_button_y(rect, m);
+    let mut info_y = fields_y + field_h + 10.0;
     if !st.message.is_empty() {
         let color = if st.message_error { pal.bright } else { pal.dim };
-        let msg = elided_galley(
-            painter,
-            &st.message,
-            family.clone(),
-            small.size,
-            inner.width(),
-            color,
-        );
-        painter.galley(
-            Pos2::new(inner.left(), fields_y + field_h + 10.0),
-            msg,
-            color,
-        );
+        let msg = painter.layout(st.message.clone(), font.clone(), color, inner.width());
+        let mh = msg.size().y;
+        if info_y + mh < button_y - 6.0 {
+            painter.galley(Pos2::new(inner.left(), info_y), msg, color);
+        }
+        info_y += mh + 4.0;
+    }
+    let note = "Printed as shown in Print Preview; paper size and margins come from Page Setup.";
+    let note_g = painter.layout(note.to_owned(), font.clone(), pal.dim, inner.width());
+    if info_y + note_g.size().y < button_y - 8.0 {
+        painter.galley(Pos2::new(inner.left(), info_y), note_g, pal.dim);
     }
 
-    let note_y = fields_y + field_h + if st.message.is_empty() { 14.0 } else { 34.0 };
-    if note_y + small.size * 1.4 < rect.bottom() - 74.0 {
-        let note = "Printed as shown in Print Preview; paper size and margins come from Page Setup.";
-        let g = elided_galley(
-            painter,
-            note,
-            family.clone(),
-            small.size,
-            inner.width(),
-            pal.dim,
-        );
-        painter.galley(Pos2::new(inner.left(), note_y), g, pal.dim);
-    }
-
-    let button_size = (m.size * 0.78).max(10.0);
-    let gap = 18.0;
-    let g1 = painter.layout_job(key_label_job(
-        button_size,
-        "Enter",
-        "Print",
-        pal.bright,
-        pal.bright,
-    ));
-    let g2 = painter.layout_job(key_label_job(
-        button_size,
-        "Esc",
-        "Cancel",
-        pal.fg,
-        pal.fg,
-    ));
-    let total_w = g1.size().x + g2.size().x + gap + 48.0;
-    let bx = inner.center().x - total_w * 0.5;
+    let print_w = ui_button_width(painter, m, "Enter", "Print");
+    let cancel_w = ui_button_width(painter, m, "Esc", "Cancel");
+    let bx = inner.center().x - (print_w + cancel_w + UI_BTN_GAP) * 0.5;
     let right = draw_key_button(
         ui,
         painter,
+        m,
+        pal,
         bx,
-        rect.bottom() - 58.0,
-        m.line_h + 4.0,
-        24.0,
-        button_size,
+        button_y,
         "Enter",
         "Print",
         "print-go",
-        pal.bright,
-        pal.bright,
         Act::PrintNow,
         acts,
     );
     draw_key_button(
         ui,
         painter,
-        right + gap,
-        rect.bottom() - 58.0,
-        m.line_h + 4.0,
-        24.0,
-        button_size,
+        m,
+        pal,
+        right + UI_BTN_GAP,
+        button_y,
         "Esc",
         "Cancel",
         "print-cancel",
-        pal.dim,
-        pal.fg,
         Act::PrintClose,
         acts,
     );
-
     footer_hint(
         painter,
         rect,
         m,
         pal,
         &[
-            ("Up / Down", "choose printer"),
-            ("Tab", "next field"),
+            ("Up / Dn", "printer"),
+            ("Tab", "field"),
             ("Enter", "print"),
-            ("Esc", "cancel"),
+            ("Esc", "close"),
         ],
     );
 }
@@ -11886,9 +11977,8 @@ fn draw_table_create(
     st: &TableCreateState,
     acts: &mut Vec<Act>,
 ) {
-    let (rect, inner) = panel(painter, geo.screen, m, pal, "Create Table", 560.0, 350.0);
-    let font = FontId::new((m.size * 0.9).min(19.0), theme::mono_family(Style::default()));
-    let small = FontId::new(m.size * 0.76, theme::mono_family(Style::default()));
+    let (rect, inner) = panel(painter, geo.screen, m, pal, "Create Table", 640.0, 360.0);
+    let font = ui_font(m);
     let labels = ["Columns", "Rows", "Grid lines", "Header rule"];
     let values = [
         format!("{}", st.cols),
@@ -11896,13 +11986,13 @@ fn draw_table_create(
         if st.borders { "On".to_string() } else { "Off".to_string() },
         if st.header_rule { "On".to_string() } else { "Off".to_string() },
     ];
-    let row_step = ((inner.height() - 108.0) / 4.0).clamp(m.line_h + 4.0, m.line_h * 1.7);
-    let row_h = (row_step - 4.0).max(m.line_h + 2.0);
-    let mut y = inner.top() + 4.0;
+    let row_step = ui_row_step(m);
+    let row_h = ui_row_h(m);
+    let mut y = inner.top();
     for i in 0..4 {
         let r = Rect::from_min_size(
-            Pos2::new(inner.left() - 6.0, y - 2.0),
-            Vec2::new(inner.width() + 12.0, row_h),
+            Pos2::new(inner.left(), y),
+            Vec2::new(inner.width(), row_h),
         );
         let active = i == st.sel;
         if active {
@@ -11910,7 +12000,7 @@ fn draw_table_create(
         }
         let color = if active { pal.sel_fg } else { pal.fg };
         painter.text(
-            Pos2::new(r.left() + 10.0, r.center().y),
+            Pos2::new(r.left() + 12.0, r.center().y),
             Align2::LEFT_CENTER,
             labels[i],
             font.clone(),
@@ -11927,7 +12017,7 @@ fn draw_table_create(
         let resp = ui.interact(r, Id::new(("tblcreate", i)), Sense::click());
         if resp.clicked() {
             let delta = if let Some(pos) = resp.interact_pointer_pos() {
-                if pos.x < r.right() - 80.0 && pos.x > r.center().x {
+                if pos.x < r.right() - 100.0 && pos.x > r.center().x {
                     -1
                 } else {
                     1
@@ -11939,61 +12029,50 @@ fn draw_table_create(
         }
         y += row_step;
     }
-
+    let button_y = ui_button_y(rect, m);
     painter.text(
-        Pos2::new(inner.left(), rect.bottom() - 86.0),
+        Pos2::new(inner.left(), button_y - ui_row_h(m) - 8.0),
         Align2::LEFT_TOP,
         "Tab moves to the next cell; Tab in the last cell adds a row.",
-        small,
+        font,
         pal.dim,
     );
-
-    let btn_y = rect.bottom() - 60.0;
-    let btn_h = (m.line_h + 4.0).min(28.0);
-    let btn_sz = (m.size * 0.78).min(16.0);
     let x_next = draw_key_button(
         ui,
         painter,
+        m,
+        pal,
         inner.left(),
-        btn_y,
-        btn_h,
-        20.0,
-        btn_sz,
+        button_y,
         "Enter",
         "Create",
         "tblcreate-ok",
-        pal.bright,
-        pal.fg,
         Act::TableCreateConfirm,
         acts,
     );
     draw_key_button(
         ui,
         painter,
-        x_next + 12.0,
-        btn_y,
-        btn_h,
-        20.0,
-        btn_sz,
+        m,
+        pal,
+        x_next + UI_BTN_GAP,
+        button_y,
         "Esc",
         "Cancel",
         "tblcreate-cancel",
-        pal.dim,
-        pal.fg,
         Act::OverlayClose,
         acts,
     );
-
     footer_hint(
         painter,
         rect,
         m,
         pal,
         &[
-            ("Up / Down", "choose"),
-            ("Left / Right", "change"),
+            ("Up / Dn", "row"),
+            ("Lt / Rt", "edit"),
             ("Enter", "create"),
-            ("Esc", "cancel"),
+            ("Esc", "close"),
         ],
     );
 }
@@ -12022,12 +12101,13 @@ fn draw_table_edit(
         cur.col + 1,
         table.cols
     );
-    let (rect, inner) = panel(painter, geo.screen, m, pal, &title, 620.0, 440.0);
-    let row_step = ((inner.height() - 34.0) / 11.0).clamp(18.0, m.line_h + 6.0);
-    let row_h = (row_step - 3.0).max(16.0);
-    let font_sz = (row_h * 0.68).min((m.size * 0.88).min(18.0)).max(11.0);
-    let font = FontId::new(font_sz, theme::mono_family(Style::default()));
-
+    let (rect, inner) = panel(painter, geo.screen, m, pal, &title, 640.0, 440.0);
+    let font = ui_font(m);
+    let list_bottom = rect.bottom() - 46.0;
+    let row_step = ((list_bottom - inner.top()) / 11.0)
+        .min(ui_row_step(m))
+        .max(ui_row_h(m));
+    let row_h = ui_row_h(m);
     let align_label = match table.rows[cur.row][cur.col].align {
         Align::Left => "Left",
         Align::Center => "Center",
@@ -12040,7 +12120,6 @@ fn draw_table_edit(
         (false, _) => "No borders",
     };
     let width_pct = table.col_width_percent(cur.col);
-
     let items: [(&str, Option<String>); 11] = [
         ("Insert Row Above", None),
         ("Insert Row Below", None),
@@ -12054,12 +12133,11 @@ fn draw_table_edit(
         ("Borders", Some(format!("< {} >", borders_label))),
         ("Delete Table", None),
     ];
-
-    let mut y = inner.top() + 2.0;
+    let mut y = inner.top();
     for (i, (label, val)) in items.iter().enumerate() {
         let r = Rect::from_min_size(
-            Pos2::new(inner.left() - 6.0, y),
-            Vec2::new(inner.width() + 12.0, row_h),
+            Pos2::new(inner.left(), y),
+            Vec2::new(inner.width(), row_h),
         );
         let active = i == sel;
         if active {
@@ -12067,7 +12145,7 @@ fn draw_table_edit(
         }
         let color = if active { pal.sel_fg } else { pal.fg };
         painter.text(
-            Pos2::new(r.left() + 10.0, r.center().y),
+            Pos2::new(r.left() + 12.0, r.center().y),
             Align2::LEFT_CENTER,
             *label,
             font.clone(),
@@ -12086,7 +12164,7 @@ fn draw_table_edit(
         if resp.clicked() {
             let delta = if val.is_some() {
                 if let Some(pos) = resp.interact_pointer_pos() {
-                    if pos.x < r.right() - 80.0 && pos.x > r.center().x {
+                    if pos.x < r.right() - 100.0 && pos.x > r.center().x {
                         -1
                     } else {
                         1
@@ -12101,15 +12179,14 @@ fn draw_table_edit(
         }
         y += row_step;
     }
-
     footer_hint(
         painter,
         rect,
         m,
         pal,
         &[
-            ("Up / Down", "choose"),
-            ("Left / Right", "adjust"),
+            ("Up / Dn", "pick"),
+            ("Lt / Rt", "edit"),
             ("Enter", "apply"),
             ("Esc", "close"),
         ],
@@ -12157,7 +12234,8 @@ fn draw_header_footer(
     doc: &Doc,
     acts: &mut Vec<Act>,
 ) {
-    let (rect, inner) = panel(painter, geo.screen, m, pal, "Headers / Footers", 680.0, 420.0);
+    let (rect, inner) = panel(painter, geo.screen, m, pal, "Headers / Footers", 680.0, 430.0);
+    let font = ui_font(m);
     let slot_names = ["Header A", "Header B", "Footer A", "Footer B"];
     let hf = hf_slot_ref(doc, st.slot);
     let align_name = match hf.align {
@@ -12173,47 +12251,59 @@ fn draw_header_footer(
         ("Suppress Headers P1", format!("< {} >", if doc.suppress_header_first { "Yes" } else { "No" })),
         ("Suppress Footers P1", format!("< {} >", if doc.suppress_footer_first { "Yes" } else { "No" })),
     ];
-    let row_step = ((inner.height() - 62.0) / 6.0).clamp(20.0, m.line_h + 10.0);
-    let row_h = (row_step - 4.0).max(18.0);
-    let font_sz = (row_h * 0.65).min((m.size * 0.88).min(18.0)).max(11.0);
-    let font = FontId::new(font_sz, theme::mono_family(Style::default()));
-    let small = FontId::new((m.size * 0.72).max(10.0), theme::mono_family(Style::default()));
-
-    let mut y = inner.top() + 2.0;
+    let row_step = ui_row_step(m);
+    let row_h = ui_row_h(m);
+    let mut y = inner.top();
     for (i, (label, val)) in rows.iter().enumerate() {
         let r = Rect::from_min_size(
-            Pos2::new(inner.left() - 6.0, y),
-            Vec2::new(inner.width() + 12.0, row_h),
+            Pos2::new(inner.left(), y),
+            Vec2::new(inner.width(), row_h),
         );
         let active = i == st.sel;
         if active {
             painter.rect_filled(r, 0.0, pal.sel_bg);
         }
         let color = if active { pal.sel_fg } else { pal.fg };
-        painter.text(Pos2::new(r.left() + 8.0, r.center().y), Align2::LEFT_CENTER, *label, font.clone(), color);
+        painter.text(
+            Pos2::new(r.left() + 12.0, r.center().y),
+            Align2::LEFT_CENTER,
+            *label,
+            font.clone(),
+            color,
+        );
         if i == 3 {
-            let max_chars = ((r.width() - 120.0) / (font_sz * 0.6)).floor().max(12.0) as usize;
+            let box_x = r.left() + 92.0;
+            let max_chars = {
+                let cw = (font.size * 0.6).max(1.0);
+                ((r.right() - 12.0 - box_x - 12.0) / cw).floor().max(8.0) as usize
+            };
             let shown = elide_chars(val, max_chars);
             let box_rect = Rect::from_min_size(
-                Pos2::new(r.left() + 95.0, r.top() + 2.0),
-                Vec2::new(r.width() - 105.0, r.height() - 4.0),
+                Pos2::new(box_x, r.top() + 1.0),
+                Vec2::new(r.right() - 12.0 - box_x, r.height() - 2.0),
             );
             painter.rect_stroke(box_rect, 0.0, Stroke::new(1.0_f32, color), egui::StrokeKind::Inside);
             painter.text(
-                Pos2::new(box_rect.left() + 6.0, box_rect.center().y),
+                Pos2::new(box_rect.left() + 8.0, box_rect.center().y),
                 Align2::LEFT_CENTER,
                 if shown.is_empty() && !active { "(empty)" } else { &shown },
                 font.clone(),
                 if shown.is_empty() && !active { pal.dim } else { color },
             );
         } else {
-            painter.text(Pos2::new(r.right() - 10.0, r.center().y), Align2::RIGHT_CENTER, val, font.clone(), color);
+            painter.text(
+                Pos2::new(r.right() - 12.0, r.center().y),
+                Align2::RIGHT_CENTER,
+                val,
+                font.clone(),
+                color,
+            );
         }
         let resp = ui.interact(r, Id::new(("hf", i)), Sense::click());
         if resp.clicked() {
             let delta = if i != 3 {
                 resp.interact_pointer_pos()
-                    .map(|p| if p.x > r.center().x && p.x < r.right() - 90.0 { -1 } else { 1 })
+                    .map(|p| if p.x > r.center().x && p.x < r.right() - 100.0 { -1 } else { 1 })
                     .unwrap_or(1)
             } else {
                 0
@@ -12223,10 +12313,10 @@ fn draw_header_footer(
         y += row_step;
     }
     painter.text(
-        Pos2::new(inner.left(), rect.bottom() - 48.0),
+        Pos2::new(inner.left(), rect.bottom() - 52.0),
         Align2::LEFT_TOP,
         "Placeholders: ^B or {page} = page #,  {pages} = total pages",
-        small,
+        font,
         pal.dim,
     );
     footer_hint(
@@ -12234,7 +12324,12 @@ fn draw_header_footer(
         rect,
         m,
         pal,
-        &[("Up/Down", "row"), ("Left/Right", "change"), ("Ctrl+D", "clear"), ("Enter/Esc", "close")],
+        &[
+            ("Up / Dn", "row"),
+            ("Lt / Rt", "change"),
+            ("Ctrl+D", "clear"),
+            ("Esc", "close"),
+        ],
     );
 }
 
@@ -12248,7 +12343,8 @@ fn draw_page_number(
     doc: &Doc,
     acts: &mut Vec<Act>,
 ) {
-    let (rect, inner) = panel(painter, geo.screen, m, pal, "Page Numbering", 680.0, 410.0);
+    let (rect, inner) = panel(painter, geo.screen, m, pal, "Page Numbering", 680.0, 420.0);
+    let font = ui_font(m);
     let pn = &doc.page_numbering;
     let rows: [(&str, String); 5] = [
         ("Position", format!("< {} >", pn.position.name())),
@@ -12257,39 +12353,54 @@ fn draw_page_number(
         ("Suppress page 1", format!("< {} >", if pn.suppress_first { "Yes" } else { "No" })),
         ("Format", pn.format.clone()),
     ];
-    let row_step = ((inner.height() - 80.0) / 5.0).clamp(22.0, m.line_h + 12.0);
-    let row_h = (row_step - 4.0).max(18.0);
-    let font_sz = (row_h * 0.65).min((m.size * 0.88).min(18.0)).max(11.0);
-    let font = FontId::new(font_sz, theme::mono_family(Style::default()));
-    let small = FontId::new((m.size * 0.74).max(10.0), theme::mono_family(Style::default()));
-
-    let mut y = inner.top() + 2.0;
+    let row_step = ui_row_step(m);
+    let row_h = ui_row_h(m);
+    let mut y = inner.top();
     for (i, (label, val)) in rows.iter().enumerate() {
         let r = Rect::from_min_size(
-            Pos2::new(inner.left() - 6.0, y),
-            Vec2::new(inner.width() + 12.0, row_h),
+            Pos2::new(inner.left(), y),
+            Vec2::new(inner.width(), row_h),
         );
         let active = i == st.sel;
         if active {
             painter.rect_filled(r, 0.0, pal.sel_bg);
         }
         let color = if active { pal.sel_fg } else { pal.fg };
-        painter.text(Pos2::new(r.left() + 8.0, r.center().y), Align2::LEFT_CENTER, *label, font.clone(), color);
+        painter.text(
+            Pos2::new(r.left() + 12.0, r.center().y),
+            Align2::LEFT_CENTER,
+            *label,
+            font.clone(),
+            color,
+        );
         if i == 4 {
+            let box_x = r.left() + 160.0;
             let box_rect = Rect::from_min_size(
-                Pos2::new(r.left() + 150.0, r.top() + 2.0),
-                Vec2::new(r.width() - 160.0, r.height() - 4.0),
+                Pos2::new(box_x, r.top() + 1.0),
+                Vec2::new(r.right() - 12.0 - box_x, r.height() - 2.0),
             );
             painter.rect_stroke(box_rect, 0.0, Stroke::new(1.0_f32, color), egui::StrokeKind::Inside);
-            painter.text(Pos2::new(box_rect.left() + 6.0, box_rect.center().y), Align2::LEFT_CENTER, val, font.clone(), color);
+            painter.text(
+                Pos2::new(box_rect.left() + 8.0, box_rect.center().y),
+                Align2::LEFT_CENTER,
+                val,
+                font.clone(),
+                color,
+            );
         } else {
-            painter.text(Pos2::new(r.right() - 10.0, r.center().y), Align2::RIGHT_CENTER, val, font.clone(), color);
+            painter.text(
+                Pos2::new(r.right() - 12.0, r.center().y),
+                Align2::RIGHT_CENTER,
+                val,
+                font.clone(),
+                color,
+            );
         }
         let resp = ui.interact(r, Id::new(("pgnum", i)), Sense::click());
         if resp.clicked() {
             let delta = if i != 4 {
                 resp.interact_pointer_pos()
-                    .map(|p| if p.x > r.center().x && p.x < r.right() - 90.0 { -1 } else { 1 })
+                    .map(|p| if p.x > r.center().x && p.x < r.right() - 100.0 { -1 } else { 1 })
                     .unwrap_or(1)
             } else {
                 0
@@ -12298,7 +12409,6 @@ fn draw_page_number(
         }
         y += row_step;
     }
-
     let p1 = if pn.position == PageNumPos::None || pn.suppress_first {
         "(hidden)".to_string()
     } else {
@@ -12310,17 +12420,17 @@ fn draw_page_number(
         pn.format_for_page(1, 4)
     };
     painter.text(
-        Pos2::new(inner.left(), rect.bottom() - 62.0),
+        Pos2::new(inner.left(), rect.bottom() - 76.0),
         Align2::LEFT_TOP,
         format!("Preview (of 4):  Page 1: \"{}\"   Page 2: \"{}\"", p1, p2),
-        small.clone(),
+        font.clone(),
         pal.bright,
     );
     painter.text(
-        Pos2::new(inner.left(), rect.bottom() - 44.0),
+        Pos2::new(inner.left(), rect.bottom() - 52.0),
         Align2::LEFT_TOP,
         "Format tokens: # = page #,  {pages} = total pages",
-        small,
+        font,
         pal.dim,
     );
     footer_hint(
@@ -12328,7 +12438,11 @@ fn draw_page_number(
         rect,
         m,
         pal,
-        &[("Up/Down", "row"), ("Left/Right", "change"), ("Enter/Esc", "close")],
+        &[
+            ("Up / Dn", "row"),
+            ("Lt / Rt", "change"),
+            ("Enter / Esc", "close"),
+        ],
     );
 }
 
@@ -12392,11 +12506,9 @@ fn draw_tab_set(
     st: &TabSetState,
     acts: &mut Vec<Act>,
 ) {
-    let (rect, inner) = panel(painter, geo.screen, m, pal, "Tab Set", 680.0, 440.0);
-    let small = FontId::new((m.size * 0.72).max(10.0), theme::mono_family(Style::default()));
-
-    // Visual ruler (0" .. 6.5")
-    let ruler_rect = Rect::from_min_size(inner.min, Vec2::new(inner.width(), 34.0));
+    let (rect, inner) = panel(painter, geo.screen, m, pal, "Tab Set", 680.0, 450.0);
+    let font = ui_font(m);
+    let ruler_rect = Rect::from_min_size(inner.min, Vec2::new(inner.width(), 38.0));
     painter.rect_filled(ruler_rect, 0.0, pal.sel_bg);
     let max_in = 6.5_f32;
     for half in 0..=13 {
@@ -12405,7 +12517,10 @@ fn draw_tab_set(
         let is_inch = half % 2 == 0;
         let tick_h = if is_inch { 10.0 } else { 5.0 };
         painter.line_segment(
-            [Pos2::new(rx, ruler_rect.bottom() - tick_h), Pos2::new(rx, ruler_rect.bottom())],
+            [
+                Pos2::new(rx, ruler_rect.bottom() - tick_h),
+                Pos2::new(rx, ruler_rect.bottom()),
+            ],
             Stroke::new(1.0_f32, pal.sel_fg),
         );
         if is_inch {
@@ -12413,7 +12528,7 @@ fn draw_tab_set(
                 Pos2::new(rx, ruler_rect.top() + 3.0),
                 Align2::CENTER_TOP,
                 format!("{}\"", half / 2),
-                FontId::new(9.5, theme::mono_family(Style::default())),
+                font.clone(),
                 pal.sel_fg,
             );
         }
@@ -12426,26 +12541,31 @@ fn draw_tab_set(
                 stop.kind.short_char(),
                 if stop.leader == TabLeader::None { "" } else { stop.leader.code() }
             );
+            let marker_font = if i == st.sel {
+                ui_bold_font(m)
+            } else {
+                font.clone()
+            };
             painter.text(
                 Pos2::new(rx, ruler_rect.center().y),
                 Align2::CENTER_CENTER,
                 marker,
-                FontId::new(10.0, theme::mono_family(Style { bold: i == st.sel, ..Style::default() })),
+                marker_font,
                 pal.sel_fg,
             );
         }
     }
 
-    let list_top = ruler_rect.bottom() + 8.0;
-    let btn_y = rect.bottom() - 56.0;
-    let list_h = (btn_y - list_top - 8.0).max(60.0);
+    let button_y = ui_button_y(rect, m);
+    let row_top_y = button_y - ui_btn_h(m) - 6.0;
+    let list_top = ruler_rect.bottom() + 10.0;
+    let list_h = (row_top_y - list_top - 8.0).max(60.0);
     let vis = 7usize;
-    let row_h = (list_h / vis as f32).clamp(16.0, m.line_h + 2.0);
-    let font = FontId::new((row_h * 0.72).min(m.size * 0.85).max(10.5), theme::mono_family(Style::default()));
-
+    let row_h = (list_h / vis as f32)
+        .clamp(ui_row_h(m), ui_row_h(m) + 4.0);
     if st.stops.is_empty() {
         painter.text(
-            Pos2::new(inner.left() + 6.0, list_top + 12.0),
+            Pos2::new(inner.left() + 12.0, list_top + 12.0),
             Align2::LEFT_TOP,
             "(no tab stops - press A to add or R to reset)",
             font.clone(),
@@ -12456,7 +12576,7 @@ fn draw_tab_set(
             let stop = st.stops[idx];
             let r = Rect::from_min_size(
                 Pos2::new(inner.left(), list_top + vi as f32 * row_h),
-                Vec2::new(inner.width(), row_h - 1.0),
+                Vec2::new(inner.width(), row_h - 2.0),
             );
             let active = idx == st.sel;
             if active {
@@ -12469,34 +12589,73 @@ fn draw_tab_set(
                 stop.kind.name(),
                 stop.leader.name()
             );
-            painter.text(Pos2::new(r.left() + 8.0, r.center().y), Align2::LEFT_CENTER, txt, font.clone(), color);
+            painter.text(
+                Pos2::new(r.left() + 12.0, r.center().y),
+                Align2::LEFT_CENTER,
+                txt,
+                font.clone(),
+                color,
+            );
             if ui.interact(r, Id::new(("tabstop", idx)), Sense::click()).clicked() {
                 acts.push(Act::TabSetSelect(idx));
             }
         }
     }
 
-    let btns = [
+    let row_a = [
         ("A", "Add", Act::TabSetAdd),
         ("D", "Del", Act::TabSetDelete),
         ("T", "Align", Act::TabSetKind),
         ("L", "Leader", Act::TabSetLeader),
         ("R", "Reset", Act::TabSetReset),
+    ];
+    let row_b = [
         ("C", "Clear", Act::TabSetClear),
         ("Enter", "Apply", Act::TabSetApply),
     ];
     let mut x = inner.left();
-    for (k, lbl, act) in btns {
+    for (k, lbl, act) in row_a {
         x = draw_key_button(
-            ui, painter, x, btn_y, 20.0, 8.0, small.size, k, lbl, ("tabbtn", k), pal.dim, pal.fg, act, acts,
-        ) + 4.0;
+            ui,
+            painter,
+            m,
+            pal,
+            x,
+            row_top_y,
+            k,
+            lbl,
+            ("tabbtn", k),
+            act,
+            acts,
+        ) + UI_BTN_GAP;
+    }
+    let mut x = inner.left();
+    for (k, lbl, act) in row_b {
+        x = draw_key_button(
+            ui,
+            painter,
+            m,
+            pal,
+            x,
+            button_y,
+            k,
+            lbl,
+            ("tabbtn", k),
+            act,
+            acts,
+        ) + UI_BTN_GAP;
     }
     footer_hint(
         painter,
         rect,
         m,
         pal,
-        &[("Up/Dn", "pick"), ("Lt/Rt", "0.25\""), ("Enter", "apply"), ("Esc", "cancel")],
+        &[
+            ("Up / Dn", "pick"),
+            ("Lt / Rt", "0.25\""),
+            ("Enter", "apply"),
+            ("Esc", "close"),
+        ],
     );
 }
 
@@ -12510,6 +12669,8 @@ fn draw_footnote(
     doc: &Doc,
     acts: &mut Vec<Act>,
 ) {
+    let font = ui_font(m);
+    let button_y_base = |rect: Rect| ui_button_y(rect, m);
     match &st.mode {
         FootnoteMode::Edit { id, display_num, text } => {
             let title = if id.is_some() {
@@ -12517,15 +12678,16 @@ fn draw_footnote(
             } else {
                 format!("Insert Footnote {}", display_num)
             };
-            let (rect, inner) = panel(painter, geo.screen, m, pal, &title, 660.0, 320.0);
-            let font = FontId::new((m.size * 0.85).min(18.0), theme::mono_family(Style::default()));
+            let (rect, inner) = panel(painter, geo.screen, m, pal, &title, 660.0, 330.0);
+            let button_y = button_y_base(rect);
             let box_rect = Rect::from_min_max(
-                inner.min + Vec2::new(0.0, 4.0),
-                Pos2::new(inner.right(), rect.bottom() - 62.0),
+                inner.min,
+                Pos2::new(inner.right(), button_y - 12.0),
             );
             painter.rect_filled(box_rect, 0.0, pal.sel_bg);
-            let max_chars = ((box_rect.width() - 16.0) / (font.size * 0.6)).floor().max(16.0) as usize;
-            let mut y = box_rect.top() + 8.0;
+            let char_w = (font.size * 0.6).max(1.0);
+            let max_chars = ((box_rect.width() - 24.0) / char_w).floor().max(16.0) as usize;
+            let mut y = box_rect.top() + 10.0;
             let shown = if text.is_empty() { "_" } else { text.as_str() };
             for raw in shown.split('\n') {
                 let mut rest = raw;
@@ -12534,13 +12696,13 @@ fn draw_footnote(
                     let chunk: String = rest.chars().take(take).collect();
                     let byte_len = chunk.len();
                     painter.text(
-                        Pos2::new(box_rect.left() + 8.0, y),
+                        Pos2::new(box_rect.left() + 12.0, y),
                         Align2::LEFT_TOP,
                         &chunk,
                         font.clone(),
                         pal.sel_fg,
                     );
-                    y += font.size * 1.35;
+                    y += font.size * 1.4;
                     if y > box_rect.bottom() - font.size {
                         break;
                     }
@@ -12550,48 +12712,95 @@ fn draw_footnote(
                     rest = &rest[byte_len..];
                 }
             }
-            let bx = inner.left();
-            let by = rect.bottom() - 52.0;
-            let x2 = draw_key_button(ui, painter, bx, by, 20.0, 12.0, 12.0, "Enter", "Save", ("fn", "save"), pal.dim, pal.fg, Act::FnSave, acts);
+            let x2 = draw_key_button(
+                ui,
+                painter,
+                m,
+                pal,
+                inner.left(),
+                button_y,
+                "Enter",
+                "Save",
+                ("fn", "save"),
+                Act::FnSave,
+                acts,
+            );
             if let Some(fid) = *id {
-                draw_key_button(ui, painter, x2 + 8.0, by, 20.0, 12.0, 12.0, "Ctrl+D", "Delete", ("fn", "del"), pal.dim, pal.fg, Act::FnDelete(fid), acts);
+                draw_key_button(
+                    ui,
+                    painter,
+                    m,
+                    pal,
+                    x2 + UI_BTN_GAP,
+                    button_y,
+                    "Ctrl+D",
+                    "Delete",
+                    ("fn", "del"),
+                    Act::FnDelete(fid),
+                    acts,
+                );
             }
-            footer_hint(painter, rect, m, pal, &[("Enter/F7", "save"), ("Shift+Enter", "newline"), ("Esc", "cancel")]);
+            footer_hint(
+                painter,
+                rect,
+                m,
+                pal,
+                &[
+                    ("Enter / F7", "save"),
+                    ("Shift+Enter", "newline"),
+                    ("Esc", "cancel"),
+                ],
+            );
         }
         FootnoteMode::List { sel } => {
-            let (rect, inner) = panel(painter, geo.screen, m, pal, "Footnotes & Options", 680.0, 440.0);
+            let (rect, inner) = panel(painter, geo.screen, m, pal, "Footnotes & Options", 680.0, 450.0);
             let order = doc.footnote_order();
             let nums = doc.footnote_display_numbers();
-            let total = order.len() + 4;
-            let row_step = ((inner.height() - 62.0) / total.max(5).min(12) as f32).clamp(18.0, m.line_h + 4.0);
-            let row_h = (row_step - 2.0).max(16.0);
-            let font = FontId::new((row_h * 0.68).min(m.size * 0.82).max(10.5), theme::mono_family(Style::default()));
-
-            let mut y = inner.top() + 2.0;
+            let row_h = ui_row_h(m);
+            let button_y = button_y_base(rect);
+            let ostep = ui_row_h(m);
+            let opt_top = button_y - 12.0 - 4.0 * ostep;
+            painter.line_segment(
+                [Pos2::new(inner.left(), opt_top - 6.0), Pos2::new(inner.right(), opt_top - 6.0)],
+                Stroke::new(1.0_f32, pal.dim),
+            );
+            let mut y = inner.top();
             if order.is_empty() {
                 painter.text(
-                    Pos2::new(inner.left() + 6.0, y),
+                    Pos2::new(inner.left() + 12.0, y),
                     Align2::LEFT_TOP,
                     "(no footnotes yet - press N to insert at cursor)",
                     font.clone(),
                     pal.dim,
                 );
-                y += row_step;
             } else {
                 for (i, (fid, _)) in order.iter().enumerate() {
-                    if y + row_h > rect.bottom() - 150.0 {
+                    if y + row_h > opt_top - 12.0 {
                         break;
                     }
-                    let r = Rect::from_min_size(Pos2::new(inner.left(), y), Vec2::new(inner.width(), row_h));
+                    let r = Rect::from_min_size(
+                        Pos2::new(inner.left(), y),
+                        Vec2::new(inner.width(), row_h),
+                    );
                     let active = *sel == i;
                     if active {
                         painter.rect_filled(r, 0.0, pal.sel_bg);
                     }
                     let color = if active { pal.sel_fg } else { pal.fg };
                     let lbl = nums.get(fid).map(|s| s.as_str()).unwrap_or("1");
-                    let body = doc.footnote_by_id(*fid).map(|f| f.text.replace('\n', " ")).unwrap_or_default();
-                    let line = elide_chars(&format!("{}. {}", lbl, body), 62);
-                    painter.text(Pos2::new(r.left() + 6.0, r.center().y), Align2::LEFT_CENTER, line, font.clone(), color);
+                    let body = doc
+                        .footnote_by_id(*fid)
+                        .map(|f| f.text.replace('\n', " "))
+                        .unwrap_or_default();
+                    let max_chars = ((r.width() - 24.0) / (font.size * 0.6).max(1.0)).floor().max(12.0) as usize;
+                    let line = elide_chars(&format!("{}. {}", lbl, body), max_chars);
+                    painter.text(
+                        Pos2::new(r.left() + 12.0, r.center().y),
+                        Align2::LEFT_CENTER,
+                        line,
+                        font.clone(),
+                        color,
+                    );
                     let resp = ui.interact(r, Id::new(("fnrow", i)), Sense::click());
                     if resp.clicked() {
                         if active {
@@ -12600,15 +12809,9 @@ fn draw_footnote(
                             acts.push(Act::FnSelect(i));
                         }
                     }
-                    y += row_step;
+                    y += row_h + 2.0;
                 }
             }
-
-            let opt_top = (rect.bottom() - 140.0).max(y + 8.0);
-            painter.line_segment(
-                [Pos2::new(inner.left(), opt_top - 4.0), Pos2::new(inner.right(), opt_top - 4.0)],
-                Stroke::new(1.0_f32, pal.dim),
-            );
             let fo = &doc.footnote_opts;
             let opts: [(&str, String); 4] = [
                 ("Start #", format!("< {} >", fo.start_num)),
@@ -12617,31 +12820,89 @@ fn draw_footnote(
                 ("Separator rule", format!("< {} >", fo.rule.name())),
             ];
             let mut oy = opt_top;
-            let ostep = ((rect.bottom() - 48.0 - opt_top) / 4.0).clamp(17.0, 24.0);
             for (oi, (label, val)) in opts.iter().enumerate() {
-                let r = Rect::from_min_size(Pos2::new(inner.left(), oy), Vec2::new(inner.width(), ostep - 2.0));
+                let r = Rect::from_min_size(
+                    Pos2::new(inner.left(), oy),
+                    Vec2::new(inner.width(), ostep - 2.0),
+                );
                 let active = *sel == order.len() + oi;
                 if active {
                     painter.rect_filled(r, 0.0, pal.sel_bg);
                 }
                 let color = if active { pal.sel_fg } else { pal.fg };
-                painter.text(Pos2::new(r.left() + 6.0, r.center().y), Align2::LEFT_CENTER, *label, font.clone(), color);
-                painter.text(Pos2::new(r.right() - 8.0, r.center().y), Align2::RIGHT_CENTER, val, font.clone(), color);
+                painter.text(
+                    Pos2::new(r.left() + 12.0, r.center().y),
+                    Align2::LEFT_CENTER,
+                    *label,
+                    font.clone(),
+                    color,
+                );
+                painter.text(
+                    Pos2::new(r.right() - 12.0, r.center().y),
+                    Align2::RIGHT_CENTER,
+                    val,
+                    font.clone(),
+                    color,
+                );
                 if ui.interact(r, Id::new(("fnopt", oi)), Sense::click()).clicked() {
                     acts.push(Act::FnOptAdjust(oi, 1));
                 }
                 oy += ostep;
             }
-
-            let bx = inner.left();
-            let by = rect.bottom() - 42.0;
-            let x2 = draw_key_button(ui, painter, bx, by, 18.0, 6.0, 11.0, "N", "New", ("fnl", "n"), pal.dim, pal.fg, Act::FnOpenEdit(None), acts);
+            let x2 = draw_key_button(
+                ui,
+                painter,
+                m,
+                pal,
+                inner.left(),
+                button_y,
+                "N",
+                "New",
+                ("fnl", "n"),
+                Act::FnOpenEdit(None),
+                acts,
+            );
             if let Some(&(fid, _)) = order.get(*sel) {
-                let x3 = draw_key_button(ui, painter, x2 + 4.0, by, 18.0, 6.0, 11.0, "G", "GoTo", ("fnl", "g"), pal.dim, pal.fg, Act::FnGoTo(fid), acts);
-                let x4 = draw_key_button(ui, painter, x3 + 4.0, by, 18.0, 6.0, 11.0, "D", "Del", ("fnl", "d"), pal.dim, pal.fg, Act::FnDelete(fid), acts);
-                let _ = x4;
+                let x3 = draw_key_button(
+                    ui,
+                    painter,
+                    m,
+                    pal,
+                    x2 + UI_BTN_GAP,
+                    button_y,
+                    "G",
+                    "GoTo",
+                    ("fnl", "g"),
+                    Act::FnGoTo(fid),
+                    acts,
+                );
+                draw_key_button(
+                    ui,
+                    painter,
+                    m,
+                    pal,
+                    x3 + UI_BTN_GAP,
+                    button_y,
+                    "D",
+                    "Del",
+                    ("fnl", "d"),
+                    Act::FnDelete(fid),
+                    acts,
+                );
             }
-            footer_hint(painter, rect, m, pal, &[("Enter", "edit"), ("N", "new"), ("G", "goto"), ("D", "del"), ("Esc", "close")]);
+            footer_hint(
+                painter,
+                rect,
+                m,
+                pal,
+                &[
+                    ("Enter", "edit"),
+                    ("N", "new"),
+                    ("G", "goto"),
+                    ("D", "del"),
+                    ("Esc", "close"),
+                ],
+            );
         }
     }
 }
@@ -12719,21 +12980,24 @@ fn draw_styles(
     doc: &Doc,
     acts: &mut Vec<Act>,
 ) {
+    let font = ui_font(m);
+    let button_y = |rect: Rect| ui_button_y(rect, m);
     match &st.mode {
         StylesMode::List { sel } => {
             let (rect, inner) = panel(painter, geo.screen, m, pal, "Styles (Alt+F8)", 680.0, 440.0);
             let cur_style = doc.paras.get(doc.cursor.p).and_then(|p| p.style_name.as_deref());
-            let row_step = ((inner.height() - 62.0) / doc.styles.len().max(7).min(12) as f32).clamp(18.0, m.line_h + 6.0);
-            let row_h = (row_step - 2.0).max(16.0);
-            let font_sz = (row_h * 0.66).min((m.size * 0.85).min(18.0)).max(10.5);
-            let font = FontId::new(font_sz, theme::mono_family(Style::default()));
-
-            let mut y = inner.top() + 2.0;
+            let row_step = ui_row_step(m);
+            let row_h = ui_row_h(m);
+            let by = button_y(rect);
+            let mut y = inner.top();
             for (i, s) in doc.styles.iter().enumerate() {
-                if y + row_h > rect.bottom() - 56.0 {
+                if y + row_h > by - 10.0 {
                     break;
                 }
-                let r = Rect::from_min_size(Pos2::new(inner.left(), y), Vec2::new(inner.width(), row_h));
+                let r = Rect::from_min_size(
+                    Pos2::new(inner.left(), y),
+                    Vec2::new(inner.width(), row_h),
+                );
                 let active = *sel == i;
                 if active {
                     painter.rect_filled(r, 0.0, pal.sel_bg);
@@ -12741,16 +13005,17 @@ fn draw_styles(
                 let color = if active { pal.sel_fg } else { pal.fg };
                 let mark = if cur_style == Some(s.name.as_str()) { "* " } else { "  " };
                 painter.text(
-                    Pos2::new(r.left() + 6.0, r.center().y),
+                    Pos2::new(r.left() + 12.0, r.center().y),
                     Align2::LEFT_CENTER,
                     format!("{}{}", mark, s.name),
                     font.clone(),
                     color,
                 );
-                let max_sum = ((r.width() * 0.52) / (font_sz * 0.6)).floor().max(12.0) as usize;
+                let sum_col_w = r.width() * 0.48;
+                let max_sum = ((sum_col_w) / (font.size * 0.6).max(1.0)).floor().max(10.0) as usize;
                 let sum = elide_chars(&s.summary(), max_sum);
                 painter.text(
-                    Pos2::new(r.right() - 8.0, r.center().y),
+                    Pos2::new(r.right() - 12.0, r.center().y),
                     Align2::RIGHT_CENTER,
                     sum,
                     font.clone(),
@@ -12766,20 +13031,48 @@ fn draw_styles(
                 }
                 y += row_step;
             }
-            let by = rect.bottom() - 48.0;
             let mut x = inner.left();
             if let Some(s) = doc.styles.get(*sel) {
-                x = draw_key_button(ui, painter, x, by, 18.0, 6.0, 11.0, "Enter", "Apply", ("st", "a"), pal.dim, pal.fg, Act::StyleApply(s.name.clone()), acts) + 4.0;
-                x = draw_key_button(ui, painter, x, by, 18.0, 6.0, 11.0, "E", "Edit", ("st", "e"), pal.dim, pal.fg, Act::StyleEdit(s.name.clone()), acts) + 4.0;
-                x = draw_key_button(ui, painter, x, by, 18.0, 6.0, 11.0, "D", "Del", ("st", "d"), pal.dim, pal.fg, Act::StyleDelete(s.name.clone()), acts) + 4.0;
+                x = draw_key_button(
+                    ui, painter, m, pal, x, by, "Enter", "Apply", ("st", "a"),
+                    Act::StyleApply(s.name.clone()), acts,
+                ) + UI_BTN_GAP;
+                x = draw_key_button(
+                    ui, painter, m, pal, x, by, "E", "Edit", ("st", "e"),
+                    Act::StyleEdit(s.name.clone()), acts,
+                ) + UI_BTN_GAP;
+                x = draw_key_button(
+                    ui, painter, m, pal, x, by, "D", "Del", ("st", "d"),
+                    Act::StyleDelete(s.name.clone()), acts,
+                ) + UI_BTN_GAP;
             }
-            x = draw_key_button(ui, painter, x, by, 18.0, 6.0, 11.0, "N", "New", ("st", "n"), pal.dim, pal.fg, Act::StyleNew, acts) + 4.0;
-            draw_key_button(ui, painter, x, by, 18.0, 6.0, 11.0, "C", "Clear", ("st", "c"), pal.dim, pal.fg, Act::StyleClear, acts);
-            footer_hint(painter, rect, m, pal, &[("Enter", "apply"), ("N", "new"), ("E", "edit"), ("D", "del"), ("C", "clear"), ("Esc", "close")]);
+            x = draw_key_button(
+                ui, painter, m, pal, x, by, "N", "New", ("st", "n"),
+                Act::StyleNew, acts,
+            ) + UI_BTN_GAP;
+            draw_key_button(
+                ui, painter, m, pal, x, by, "C", "Clear", ("st", "c"),
+                Act::StyleClear, acts,
+            );
+            footer_hint(
+                painter,
+                rect,
+                m,
+                pal,
+                &[
+                    ("Enter", "use"),
+                    ("N", "new"),
+                    ("E", "edit"),
+                    ("D", "del"),
+                    ("C", "clear"),
+                    ("Esc", ""),
+                ],
+            );
         }
         StylesMode::Edit { draft, sel, orig_name } => {
             let title = if orig_name.is_some() { "Edit Style" } else { "New Style" };
             let (rect, inner) = panel(painter, geo.screen, m, pal, title, 660.0, 450.0);
+            let by = button_y(rect);
             let font_name = draft
                 .font
                 .map(|i| theme::URW_FACES[i.min(theme::URW_FACES.len() - 1)].wp_name)
@@ -12807,30 +13100,60 @@ fn draw_styles(
                 ("Space After (1/4 ln)", format!("< {} >", draft.space_after.unwrap_or(0))),
                 ("Page Break Before", format!("< {} >", yn(draft.page_break_before))),
             ];
-            let row_step = ((inner.height() - 48.0) / 12.0).clamp(16.0, 26.0);
-            let row_h = (row_step - 2.0).max(15.0);
-            let font_sz = (row_h * 0.68).min(16.0).max(10.0);
-            let font = FontId::new(font_sz, theme::mono_family(Style::default()));
-
+            let row_step = ((by - 8.0 - inner.top()) / 12.0)
+                .min(ui_row_step(m))
+                .max(18.0);
+            let row_h = (row_step - 2.0).max(16.0);
             let mut y = inner.top();
             for (i, (label, val)) in rows.iter().enumerate() {
-                let r = Rect::from_min_size(Pos2::new(inner.left(), y), Vec2::new(inner.width(), row_h));
+                let r = Rect::from_min_size(
+                    Pos2::new(inner.left(), y),
+                    Vec2::new(inner.width(), row_h),
+                );
                 let active = *sel == i;
                 if active {
                     painter.rect_filled(r, 0.0, pal.sel_bg);
                 }
                 let color = if active { pal.sel_fg } else { pal.fg };
-                painter.text(Pos2::new(r.left() + 6.0, r.center().y), Align2::LEFT_CENTER, *label, font.clone(), color);
-                painter.text(Pos2::new(r.right() - 8.0, r.center().y), Align2::RIGHT_CENTER, val, font.clone(), color);
+                painter.text(
+                    Pos2::new(r.left() + 12.0, r.center().y),
+                    Align2::LEFT_CENTER,
+                    *label,
+                    font.clone(),
+                    color,
+                );
+                painter.text(
+                    Pos2::new(r.right() - 12.0, r.center().y),
+                    Align2::RIGHT_CENTER,
+                    val,
+                    font.clone(),
+                    color,
+                );
                 if ui.interact(r, Id::new(("stedit", i)), Sense::click()).clicked() {
                     acts.push(Act::StyleEditAdjust(i, 1));
                 }
                 y += row_step;
             }
-            let by = rect.bottom() - 42.0;
-            let x2 = draw_key_button(ui, painter, inner.left(), by, 18.0, 8.0, 11.0, "Enter", "Save", ("ste", "s"), pal.dim, pal.fg, Act::StyleEditSave, acts);
-            draw_key_button(ui, painter, x2 + 6.0, by, 18.0, 8.0, 11.0, "Esc", "Back", ("ste", "b"), pal.dim, pal.fg, Act::StyleBackToList, acts);
-            footer_hint(painter, rect, m, pal, &[("Up/Dn", "row"), ("Lt/Rt", "change"), ("Enter", "save"), ("Esc", "back")]);
+            let x2 = draw_key_button(
+                ui, painter, m, pal, inner.left(), by, "Enter", "Save", ("ste", "s"),
+                Act::StyleEditSave, acts,
+            );
+            draw_key_button(
+                ui, painter, m, pal, x2 + UI_BTN_GAP, by, "Esc", "Back", ("ste", "b"),
+                Act::StyleBackToList, acts,
+            );
+            footer_hint(
+                painter,
+                rect,
+                m,
+                pal,
+                &[
+                    ("Up / Down", "row"),
+                    ("Left / Right", "change"),
+                    ("Enter", "save"),
+                    ("Esc", "back"),
+                ],
+            );
         }
     }
 }
@@ -12929,22 +13252,16 @@ fn draw_dingbat(
 ) {
     let codes = theme::zapf_dingbat_codes();
     let (rect, inner) = panel(painter, geo.screen, m, pal, "Insert Dingbat", 840.0, 520.0);
+    let font = ui_font(m);
+    let button_y = ui_button_y(rect, m);
     let rows = (codes.len() + DINGBAT_COLS - 1) / DINGBAT_COLS;
-    let side_min = 176.0;
+    let side_min = 190.0;
     let grid_avail = (inner.width() - side_min - 18.0).max(180.0);
     let cell_w = (grid_avail / DINGBAT_COLS as f32).floor().clamp(14.0, 40.0);
-    let avail_h = (inner.height() - 24.0).max(120.0);
-    let cell_h = (avail_h / rows.max(1) as f32).floor().clamp(15.0, 32.0);
-    let ding_family =
-        theme::urw_family(theme::ZAPF_DINGBATS, Style::default());
-    let tiny_font = FontId::new(
-        (cell_h * 0.28).clamp(7.0, 10.0),
-        theme::mono_family(Style::default()),
-    );
-    let glyph_font = FontId::new(
-        (cell_h * 0.62).max(10.0),
-        ding_family.clone(),
-    );
+    let grid_h_avail = (button_y - inner.top() - 8.0).max(120.0);
+    let cell_h = (grid_h_avail / rows.max(1) as f32).floor().clamp(15.0, 32.0);
+    let ding_family = theme::urw_family(theme::ZAPF_DINGBATS, Style::default());
+    let glyph_font = FontId::new((cell_h * 0.62).max(10.0), ding_family.clone());
     for (idx, &code) in codes.iter().enumerate() {
         let col = idx % DINGBAT_COLS;
         let row = idx / DINGBAT_COLS;
@@ -12961,26 +13278,13 @@ fn draw_dingbat(
         }
         let color = if active { pal.sel_fg } else { pal.fg };
         painter.text(
-            Pos2::new(cell.center().x, cell.top() + cell_h * 0.40),
+            Pos2::new(cell.center().x, cell.center().y),
             Align2::CENTER_CENTER,
             code.to_string(),
             glyph_font.clone(),
             color,
         );
-        if cell_h >= 24.0 {
-            painter.text(
-                Pos2::new(cell.right() - 2.0, cell.bottom() - 1.0),
-                Align2::RIGHT_BOTTOM,
-                format!("{:02X}", code as u32),
-                tiny_font.clone(),
-                if active { pal.sel_fg } else { pal.dim },
-            );
-        }
-        let resp = ui.interact(
-            cell,
-            Id::new(("dingbat_cell", idx)),
-            Sense::click(),
-        );
+        let resp = ui.interact(cell, Id::new(("dingbat_cell", idx)), Sense::click());
         if resp.clicked() {
             acts.push(Act::DingbatPick(idx));
         }
@@ -12988,7 +13292,9 @@ fn draw_dingbat(
 
     let side_x = inner.left() + cell_w * DINGBAT_COLS as f32 + 18.0;
     let side_w = (inner.right() - side_x).max(120.0);
-    let preview_h = (side_w * 0.72).clamp(80.0, 150.0).min(inner.height() * 0.36);
+    let preview_h = (side_w * 0.72)
+        .clamp(80.0, 150.0)
+        .min(inner.height() * 0.38);
     let preview_rect = Rect::from_min_size(
         Pos2::new(side_x, inner.top()),
         Vec2::new(side_w, preview_h),
@@ -13008,31 +13314,26 @@ fn draw_dingbat(
         FontId::new((preview_h * 0.58).max(24.0), ding_family.clone()),
         pal.bright,
     );
-
-    let label_font = FontId::new(
-        (m.size * 0.72).min(16.0),
-        theme::mono_family(Style::default()),
-    );
     let mut y = preview_rect.bottom() + 10.0;
     painter.text(
         Pos2::new(side_x, y),
         Align2::LEFT_TOP,
         format!("Selected: 0x{:02X}", selected as u32),
-        label_font.clone(),
+        font.clone(),
         pal.dim,
     );
-    y += label_font.size * 1.6;
+    y += ui_row_h(m);
     painter.text(
         Pos2::new(side_x, y),
         Align2::LEFT_TOP,
         "Type a character code:",
-        label_font.clone(),
+        font.clone(),
         pal.fg,
     );
-    y += label_font.size * 1.5;
+    y += ui_row_h(m);
     let field = Rect::from_min_size(
         Pos2::new(side_x, y),
-        Vec2::new(side_w, (m.line_h + 2.0).max(24.0)),
+        Vec2::new(side_w, ui_btn_h(m)),
     );
     painter.rect_filled(field, 0.0, pal.ui_bg);
     painter.rect_stroke(
@@ -13052,23 +13353,23 @@ fn draw_dingbat(
     };
     if let Some(c) = typed_char {
         let field_family = if typed_valid {
-            ding_family.clone()
+            ding_family
         } else {
             theme::mono_family(Style::default())
         };
         painter.text(
-            Pos2::new(field.left() + 8.0, field.center().y),
+            Pos2::new(field.left() + 12.0, field.center().y),
             Align2::LEFT_CENTER,
             c.to_string(),
-            FontId::new((m.size * 0.95).min(22.0), field_family),
+            FontId::new(font.size, field_family),
             field_color,
         );
     } else {
         painter.text(
-            Pos2::new(field.left() + 8.0, field.center().y),
+            Pos2::new(field.left() + 12.0, field.center().y),
             Align2::LEFT_CENTER,
             "(one character)",
-            label_font.clone(),
+            font.clone(),
             pal.dim,
         );
     }
@@ -13085,46 +13386,36 @@ fn draw_dingbat(
     };
     let msg_galley = painter.layout(
         msg.to_owned(),
-        label_font.clone(),
+        font.clone(),
         msg_color,
         side_w.max(80.0),
     );
-    painter.galley(
-        Pos2::new(side_x, y),
-        msg_galley,
-        msg_color,
-    );
-    let by = (rect.bottom() - 48.0).min(inner.bottom() - (m.line_h + 8.0));
-    let mut bx = side_x;
-    bx = draw_key_button(
+    if y + msg_galley.size().y <= button_y - 4.0 {
+        painter.galley(Pos2::new(side_x, y), msg_galley, msg_color);
+    }
+    let x2 = draw_key_button(
         ui,
         painter,
-        bx,
-        by,
-        m.line_h + 2.0,
-        8.0,
-        11.0,
+        m,
+        pal,
+        inner.left(),
+        button_y,
         "Enter",
         "Insert",
         ("dingbat", "insert"),
-        pal.dim,
-        pal.fg,
         Act::DingbatInsert,
         acts,
-    ) + 6.0;
+    );
     draw_key_button(
         ui,
         painter,
-        bx,
-        by,
-        m.line_h + 2.0,
-        8.0,
-        11.0,
+        m,
+        pal,
+        x2 + UI_BTN_GAP,
+        button_y,
         "Esc",
         "Cancel",
         ("dingbat", "cancel"),
-        pal.dim,
-        pal.fg,
         Act::OverlayClose,
         acts,
     );
@@ -13152,28 +13443,22 @@ fn draw_columns(
     doc: &Doc,
     _acts: &mut Vec<Act>,
 ) {
-    let (rect, inner) = panel(painter, geo.screen, m, pal, "Newspaper Columns", 640.0, 320.0);
-    let font = FontId::new((m.size * 0.92).min(20.0), theme::mono_family(Style::default()));
+    let (rect, inner) = panel(painter, geo.screen, m, pal, "Newspaper Columns", 640.0, 340.0);
+    let font = ui_font(m);
     let rows = [
-        (
-            "Columns",
-            format!(
-                "< {} >",
-                doc.columns.clamp(1, 4)
-            ),
-        ),
+        ("Columns", format!("< {} >", doc.columns.clamp(1, 4))),
         (
             "Vertical rule between columns",
             format!("< {} >", if doc.column_rule { "On" } else { "Off" }),
         ),
     ];
-    let row_step = ((inner.height() - 60.0) / 2.0).clamp(m.line_h + 6.0, m.line_h * 2.0);
-    let row_h = (row_step - 6.0).max(m.line_h + 2.0);
-    let mut y = inner.top() + 6.0;
+    let row_step = ui_row_step(m);
+    let row_h = ui_row_h(m);
+    let mut y = inner.top();
     for (i, (label, val)) in rows.iter().enumerate() {
         let r = Rect::from_min_size(
-            Pos2::new(inner.left() - 6.0, y - 2.0),
-            Vec2::new(inner.width() + 12.0, row_h),
+            Pos2::new(inner.left(), y),
+            Vec2::new(inner.width(), row_h),
         );
         let active = i == sel;
         if active {
@@ -13181,7 +13466,7 @@ fn draw_columns(
         }
         let color = if active { pal.sel_fg } else { pal.fg };
         painter.text(
-            Pos2::new(r.left() + 10.0, r.center().y),
+            Pos2::new(r.left() + 12.0, r.center().y),
             Align2::LEFT_CENTER,
             *label,
             font.clone(),
@@ -13196,29 +13481,18 @@ fn draw_columns(
         );
         y += row_step;
     }
-    let small = FontId::new(m.size * 0.78, theme::mono_family(Style::default()));
-    painter.text(
-        Pos2::new(inner.left(), rect.bottom() - 66.0),
-        Align2::LEFT_TOP,
-        "Columns flow top-to-bottom on each page in Print Preview and PDF export.",
-        small.clone(),
-        pal.dim,
-    );
-    painter.text(
-        Pos2::new(inner.left(), rect.bottom() - 48.0),
-        Align2::LEFT_TOP,
-        "Use Layout > Column Break (Ctrl+Shift+Enter) to start the next column.",
-        small,
-        pal.dim,
-    );
+    let note = "Columns flow top-to-bottom on each page in Print Preview and PDF export.\nUse Layout > Column Break (Ctrl+Shift+Enter) to start the next column.";
+    let note_g = painter.layout(note.to_owned(), font, pal.dim, inner.width());
+    let note_y = (rect.bottom() - 42.0 - note_g.size().y).max(y + 8.0);
+    painter.galley(Pos2::new(inner.left(), note_y), note_g, pal.dim);
     footer_hint(
         painter,
         rect,
         m,
         pal,
         &[
-            ("Up / Down", "choose"),
-            ("Left / Right", "change"),
+            ("Up / Dn", "pick"),
+            ("Lt / Rt", "change"),
             ("Enter / Esc", "close"),
         ],
     );
@@ -13235,60 +13509,54 @@ fn draw_toc(
     _acts: &mut Vec<Act>,
 ) {
     let (rect, inner) = panel(painter, geo.screen, m, pal, "Table of Contents", 720.0, 480.0);
-    let font = FontId::new((m.size * 0.86).min(19.0), theme::mono_family(Style::default()));
-    let small = FontId::new(m.size * 0.76, theme::mono_family(Style::default()));
+    let font = ui_font(m);
+    let bold = ui_bold_font(m);
+    let title_label = "Title:";
+    let tw = text_width(painter, title_label, &font, pal.dim);
     painter.text(
-        Pos2::new(inner.left(), inner.top() + 2.0),
+        Pos2::new(inner.left(), inner.top()),
         Align2::LEFT_TOP,
-        "Title:",
+        title_label,
         font.clone(),
         pal.dim,
     );
     painter.text(
-        Pos2::new(inner.left() + 66.0, inner.top() + 2.0),
+        Pos2::new(inner.left() + tw + 12.0, inner.top()),
         Align2::LEFT_TOP,
         format!("{}_", st.title),
-        font.clone(),
+        bold,
         pal.bright,
     );
     let headings = doc.toc_headings();
-    let mut y = inner.top() + font.size * 2.2;
+    let mut y = inner.top() + ui_row_h(m) + 12.0;
+    let bottom_limit = rect.bottom() - 42.0;
     if headings.is_empty() {
-        painter.text(
-            Pos2::new(inner.left(), y),
-            Align2::LEFT_TOP,
-            "No headings yet. Apply Heading 1 / 2 / 3 styles or",
-            small.clone(),
-            pal.fg,
-        );
-        painter.text(
-            Pos2::new(inner.left(), y + small.size * 1.6),
-            Align2::LEFT_TOP,
-            "Layout > Outline 1 / 2 / 3, then generate the table.",
-            small.clone(),
-            pal.fg,
-        );
+        let msg = "No headings yet. Apply Heading 1 / 2 / 3 styles or Layout > Outline 1 / 2 / 3, then generate the table.";
+        let g = painter.layout(msg.to_owned(), font, pal.fg, inner.width());
+        painter.galley(Pos2::new(inner.left(), y), g, pal.fg);
     } else {
         let existing = doc.paras.iter().any(|p| p.toc != 0);
+        let intro = format!(
+            "{} heading(s) will be listed{}:",
+            headings.len(),
+            if existing { " (replacing the old table)" } else { "" }
+        );
         painter.text(
             Pos2::new(inner.left(), y),
             Align2::LEFT_TOP,
-            format!(
-                "{} heading(s) will be listed{}:",
-                headings.len(),
-                if existing { " (replacing the old table)" } else { "" }
-            ),
-            small.clone(),
+            intro,
+            font.clone(),
             pal.dim,
         );
-        y += small.size * 1.9;
+        y += ui_row_h(m);
         for (idx, (_, level, text)) in headings.iter().enumerate() {
-            if idx >= 14 || y + font.size > rect.bottom() - 64.0 {
+            if y + font.size > bottom_limit {
+                let more = format!("... and {} more", headings.len().saturating_sub(idx));
                 painter.text(
                     Pos2::new(inner.left(), y),
                     Align2::LEFT_TOP,
-                    format!("... and {} more", headings.len().saturating_sub(idx)),
-                    small.clone(),
+                    more,
+                    font.clone(),
                     pal.dim,
                 );
                 break;
@@ -13301,7 +13569,7 @@ fn draw_toc(
                 font.clone(),
                 pal.fg,
             );
-            y += font.size * 1.45;
+            y += ui_row_step(m);
         }
     }
     footer_hint(
@@ -13311,50 +13579,58 @@ fn draw_toc(
         pal,
         &[
             ("Type", "title"),
-            ("Backspace", "edit"),
-            ("Enter", "insert / update"),
-            ("Esc", "cancel"),
+            ("Bksp", "edit"),
+            ("Enter", "insert/update"),
+            ("Esc", "close"),
         ],
     );
 }
 
 fn draw_macros(
-    _ui: &mut egui::Ui,
+    ui: &mut egui::Ui,
     painter: &egui::Painter,
     geo: &Geo,
     m: &Metrics,
     pal: &Palette,
     st: &MacroState,
     recording: Option<&Macro>,
-    _acts: &mut Vec<Act>,
+    acts: &mut Vec<Act>,
 ) {
-    let (rect, inner) = panel(painter, geo.screen, m, pal, "Macros", 680.0, 430.0);
-    let font = FontId::new((m.size * 0.84).min(19.0), theme::mono_family(Style::default()));
-    let small = FontId::new(m.size * 0.76, theme::mono_family(Style::default()));
-    let row_step = ((inner.height() - 86.0) / 9.0).clamp(18.0, m.line_h + 4.0);
-    let row_h = (row_step - 2.0).max(16.0);
+    let (rect, inner) = panel(painter, geo.screen, m, pal, "Macros", 680.0, 440.0);
+    let font = ui_font(m);
+    let button_y = ui_button_y(rect, m);
+    let status_y = button_y - ui_row_h(m) - 10.0;
+    let row_h = ui_row_h(m);
+    let row_step = ui_row_step(m);
     if st.names.is_empty() {
         painter.text(
-            Pos2::new(inner.left(), inner.top() + 6.0),
+            Pos2::new(inner.left(), inner.top()),
             Align2::LEFT_TOP,
             "No saved macros yet.",
             font.clone(),
             pal.fg,
         );
-        painter.text(
-            Pos2::new(inner.left(), inner.top() + 6.0 + font.size * 1.7),
-            Align2::LEFT_TOP,
-            "Press R (or Ctrl+F10 while editing) to record a macro.",
-            small.clone(),
+        let g = painter.layout(
+            "Press Record (or Ctrl+F10 while editing) to record one.".to_owned(),
+            font.clone(),
+            pal.dim,
+            inner.width(),
+        );
+        painter.galley(
+            Pos2::new(inner.left(), inner.top() + ui_row_h(m)),
+            g,
             pal.dim,
         );
     } else {
-        let mut y = inner.top() + 2.0;
+        let mut y = inner.top();
         for (i, name) in st.names.iter().enumerate() {
-            if y + row_h > rect.bottom() - 68.0 {
+            if y + row_h > status_y - 8.0 {
                 break;
             }
-            let r = Rect::from_min_size(Pos2::new(inner.left(), y), Vec2::new(inner.width(), row_h));
+            let r = Rect::from_min_size(
+                Pos2::new(inner.left(), y),
+                Vec2::new(inner.width(), row_h),
+            );
             let active = i == st.sel;
             if active {
                 painter.rect_filled(r, 0.0, pal.sel_bg);
@@ -13362,32 +13638,48 @@ fn draw_macros(
             let color = if active { pal.sel_fg } else { pal.fg };
             let mark = if active { "> " } else { "  " };
             painter.text(
-                Pos2::new(r.left() + 6.0, r.left_center().y),
+                Pos2::new(r.left() + 12.0, r.center().y),
                 Align2::LEFT_CENTER,
                 format!("{}{}", mark, name),
                 font.clone(),
                 color,
             );
+            if ui.interact(r, Id::new(("macro_row", i)), Sense::click()).clicked() {
+                acts.push(Act::MacroPick(i));
+            }
             y += row_step;
         }
     }
-    if let Some(rec) = recording {
-        painter.text(
-            Pos2::new(inner.left(), rect.bottom() - 68.0),
-            Align2::LEFT_TOP,
-            format!("RECORDING: {} ({} steps) - Ctrl+F10 to stop", rec.name, rec.events.len()),
-            small.clone(),
-            pal.bright,
-        );
+    let status = if let Some(rec) = recording {
+        format!(
+            "RECORDING: {} ({} steps) - Ctrl+F10 stops and saves",
+            rec.name,
+            rec.events.len()
+        )
     } else {
-        painter.text(
-            Pos2::new(inner.left(), rect.bottom() - 68.0),
-            Align2::LEFT_TOP,
-            &st.message,
-            small.clone(),
-            pal.dim,
-        );
+        st.message.clone()
+    };
+    let status_color = if recording.is_some() { pal.bright } else { pal.dim };
+    let g = painter.layout(status, font.clone(), status_color, inner.width());
+    if status_y + g.size().y <= button_y - 4.0 {
+        painter.galley(Pos2::new(inner.left(), status_y), g, status_color);
     }
+    let x2 = draw_key_button(
+        ui, painter, m, pal, inner.left(), button_y, "Enter", "Play", ("macro", "play"),
+        Act::MacroPlay, acts,
+    );
+    let x3 = draw_key_button(
+        ui, painter, m, pal, x2 + UI_BTN_GAP, button_y, "R", "Record", ("macro", "rec"),
+        Act::MacroRecord, acts,
+    );
+    let x4 = draw_key_button(
+        ui, painter, m, pal, x3 + UI_BTN_GAP, button_y, "D", "Delete", ("macro", "del"),
+        Act::MacroDelete, acts,
+    );
+    draw_key_button(
+        ui, painter, m, pal, x4 + UI_BTN_GAP, button_y, "Esc", "Close", ("macro", "close"),
+        Act::OverlayClose, acts,
+    );
     footer_hint(
         painter,
         rect,
@@ -13413,8 +13705,7 @@ fn draw_page_setup(
     acts: &mut Vec<Act>,
 ) {
     let (rect, inner) = panel(painter, geo.screen, m, pal, "Page Setup", 700.0, 460.0);
-    let font = FontId::new((m.size * 0.92).min(20.0), theme::mono_family(Style::default()));
-    let small = FontId::new(m.size * 0.78, theme::mono_family(Style::default()));
+    let font = ui_font(m);
     let labels = [
         "Paper size",
         "Orientation",
@@ -13431,13 +13722,13 @@ fn draw_page_setup(
         format!("{:.2}\"", doc.margins.left),
         format!("{:.2}\"", doc.margins.right),
     ];
-    let row_step = ((inner.height() - 68.0) / 6.0).clamp(m.line_h + 6.0, m.line_h * 1.9);
-    let row_h = (row_step - 6.0).max(m.line_h + 2.0);
-    let mut y = inner.top() + 4.0;
+    let row_step = ui_row_step(m);
+    let row_h = ui_row_h(m);
+    let mut y = inner.top();
     for i in 0..6 {
         let r = Rect::from_min_size(
-            Pos2::new(inner.left() - 6.0, y - 2.0),
-            Vec2::new(inner.width() + 12.0, row_h),
+            Pos2::new(inner.left(), y),
+            Vec2::new(inner.width(), row_h),
         );
         let active = i == sel;
         if active {
@@ -13445,7 +13736,7 @@ fn draw_page_setup(
         }
         let color = if active { pal.sel_fg } else { pal.fg };
         painter.text(
-            Pos2::new(r.left() + 10.0, r.center().y),
+            Pos2::new(r.left() + 12.0, r.center().y),
             Align2::LEFT_CENTER,
             labels[i],
             font.clone(),
@@ -13475,10 +13766,10 @@ fn draw_page_setup(
         y += row_step;
     }
     painter.text(
-        Pos2::new(inner.left(), rect.bottom() - 46.0),
+        Pos2::new(inner.left(), rect.bottom() - 52.0),
         Align2::LEFT_TOP,
         "Applies to Print Preview and Export to PDF.",
-        small,
+        font,
         pal.dim,
     );
     footer_hint(
@@ -13487,8 +13778,8 @@ fn draw_page_setup(
         m,
         pal,
         &[
-            ("Up / Down", "choose"),
-            ("Left / Right", "change"),
+            ("Up / Dn", "pick"),
+            ("Lt / Rt", "change"),
             ("Enter / Esc", "close"),
         ],
     );
@@ -13639,9 +13930,8 @@ fn draw_setup(
     doc_dir: &Path,
     acts: &mut Vec<Act>,
 ) {
-    let (rect, inner) = panel(painter, geo.screen, m, pal, "Setup", 700.0, 460.0);
-    let font = FontId::new(m.size, theme::mono_family(Style::default()));
-    let small = FontId::new(m.size * 0.8, theme::mono_family(Style::default()));
+    let (rect, inner) = panel(painter, geo.screen, m, pal, "Setup", 700.0, 440.0);
+    let font = ui_font(m);
     let labels = [
         "Display colours",
         "Text size",
@@ -13656,11 +13946,13 @@ fn draw_setup(
         if show_splash { "On".to_string() } else { "Off".to_string() },
         short_path(doc_dir),
     ];
-    let mut y = inner.top() + 2.0;
+    let row_step = ui_row_step(m);
+    let row_h = ui_row_h(m);
+    let mut y = inner.top();
     for i in 0..5 {
         let r = Rect::from_min_size(
-            Pos2::new(inner.left() - 6.0, y - 2.0),
-            Vec2::new(inner.width() + 12.0, m.line_h + 6.0),
+            Pos2::new(inner.left(), y),
+            Vec2::new(inner.width(), row_h),
         );
         let active = i == sel;
         if active {
@@ -13668,17 +13960,13 @@ fn draw_setup(
         }
         let color = if active { pal.sel_fg } else { pal.fg };
         painter.text(
-            Pos2::new(r.left() + 10.0, r.center().y),
+            Pos2::new(r.left() + 12.0, r.center().y),
             Align2::LEFT_CENTER,
             labels[i],
             font.clone(),
             color,
         );
-        let value = if i == 1 || i == 0 {
-            format!("< {} >", values[i])
-        } else {
-            values[i].clone()
-        };
+        let value = if i == 0 { format!("< {} >", values[i]) } else { values[i].clone() };
         painter.text(
             Pos2::new(r.right() - 12.0, r.center().y),
             Align2::RIGHT_CENTER,
@@ -13686,23 +13974,20 @@ fn draw_setup(
             font.clone(),
             color,
         );
-        if ui
-            .interact(r, Id::new(("setup", i)), Sense::click())
-            .clicked()
-        {
+        if ui.interact(r, Id::new(("setup", i)), Sense::click()).clicked() {
             if i == 4 {
                 acts.push(Act::SetupFolder);
             } else {
                 acts.push(Act::SetupAdjust(i, 1));
             }
         }
-        y += m.line_h * 1.72;
+        y += row_step;
     }
     painter.text(
-        Pos2::new(inner.left(), rect.bottom() - 48.0),
+        Pos2::new(inner.left(), rect.bottom() - 52.0),
         Align2::LEFT_TOP,
         "Changes are remembered for next time.",
-        small,
+        font,
         pal.dim,
     );
     footer_hint(
@@ -13711,9 +13996,9 @@ fn draw_setup(
         m,
         pal,
         &[
-            ("Up / Down", "choose"),
-            ("Left / Right", "change"),
-            ("Enter", "opens folder"),
+            ("Up / Dn", "row"),
+            ("Lt / Rt", "change"),
+            ("Enter", "folder"),
             ("Esc", "close"),
         ],
     );
@@ -13795,7 +14080,9 @@ fn draw_fonts(
         .min(avail_h / (300.0 * base_sc))
         .min(1.0);
     let sc = (base_sc * fit).clamp(0.70, 1.25);
-    let text_font = |size: f32| FontId::new(size * sc, theme::mono_family(Style::default()));
+    let ui_f = ui_font(m);
+    let ui_bold = ui_bold_font(m);
+    let ui_sz = ui_text_size(m);
     let tint = |alpha: u8| {
         Color32::from_rgba_unmultiplied(pal.fg.r(), pal.fg.g(), pal.fg.b(), alpha)
     };
@@ -13807,7 +14094,7 @@ fn draw_fonts(
     // The panel already paints "Base Font".  The old top-right "face size"
     // repeated the preview title, so it is gone; a plain close box replaces
     // it and the footer no longer needs a big apply button.
-    let title_h = m.line_h + 7.0;
+    let title_h = m.cell_h + 8.0;
     let close = Rect::from_center_size(
         Pos2::new(rect.right() - 18.0, rect.top() + title_h * 0.5),
         Vec2::new(26.0, (title_h - 10.0).max(16.0)),
@@ -13820,7 +14107,7 @@ fn draw_fonts(
         close.center(),
         Align2::CENTER_CENTER,
         "x",
-        text_font(13.0),
+        ui_bold.clone(),
         pal.sel_fg,
     );
     if close_resp.clicked() {
@@ -13828,17 +14115,17 @@ fn draw_fonts(
     }
 
     // ---- Vertical budget ----------------------------------------------
-    let search_h = 34.0 * sc;
-    let head_gap = 12.0 * sc;
-    let label_h = 18.0 * sc;
-    let footer_h = 22.0 * sc;
-    let size_h = 28.0 * sc;
+    let search_h = (ui_sz * 1.9).max(30.0);
+    let head_gap = 10.0;
+    let label_h = ui_sz * 1.25;
+    let footer_h = ui_sz * 1.55;
+    let size_h = ui_btn_h(m);
 
     let footer_top = inner.bottom() - footer_h;
-    let size_top = footer_top - 10.0 * sc - size_h;
-    let main_bottom = size_top - 12.0 * sc;
+    let size_top = footer_top - 10.0 - size_h;
+    let main_bottom = size_top - 10.0;
     let head_top = inner.top() + search_h + head_gap;
-    let main_top = head_top + label_h + 4.0 * sc;
+    let main_top = head_top + label_h + 4.0;
 
     // ---- Search field -------------------------------------------------
     let search = Rect::from_min_size(inner.min, Vec2::new(avail_w, search_h));
@@ -13864,7 +14151,7 @@ fn draw_fonts(
         (f.query.as_str(), pal.bright)
     };
     let text_x = search.left() + 32.0 * sc;
-    let search_font = text_font(14.5);
+    let search_font = ui_f.clone();
     painter.text(
         Pos2::new(text_x, search.center().y),
         Align2::LEFT_CENTER,
@@ -13910,7 +14197,7 @@ fn draw_fonts(
             clear.center(),
             Align2::CENTER_CENTER,
             "x",
-            text_font(12.5),
+            ui_f.clone(),
             if resp.hovered() { pal.bright } else { pal.dim },
         );
         if resp.clicked() {
@@ -13934,21 +14221,21 @@ fn draw_fonts(
         Pos2::new(inner.left(), head_top),
         Align2::LEFT_TOP,
         "TYPEFACE",
-        text_font(10.0),
+        ui_f.clone(),
         pal.dim,
     );
     painter.text(
         Pos2::new(inner.left() + list_w, head_top),
         Align2::RIGHT_TOP,
         count_label,
-        text_font(10.0),
+        ui_f.clone(),
         pal.dim,
     );
     painter.text(
         Pos2::new(right_left, head_top),
         Align2::LEFT_TOP,
         "PREVIEW",
-        text_font(10.0),
+        ui_f.clone(),
         pal.dim,
     );
 
@@ -13965,7 +14252,7 @@ fn draw_fonts(
         egui::StrokeKind::Inside,
     );
     let rows_rect = list.shrink(2.0 * sc);
-    let visible = ((rows_rect.height() / (30.0 * sc)).floor() as usize).clamp(2, 18);
+    let visible = ((rows_rect.height() / ui_row_h(m)).floor() as usize).clamp(2, 18);
     let row_h = rows_rect.height() / visible as f32;
     let sel_pos = faces.iter().position(|&i| i == f.sel).unwrap_or(0);
     let mut scroll = f.scroll.min(faces.len().saturating_sub(visible));
@@ -14000,10 +14287,10 @@ fn draw_fonts(
         }
         let color = if selected { pal.sel_fg } else { pal.fg };
         let current = i == doc_font;
-        let left_pad = if current { 15.0 * sc } else { 9.0 * sc };
+        let left_pad = if current { 18.0 } else { 12.0 };
         if current {
             clip.circle_filled(
-                Pos2::new(r.left() + 7.0 * sc, r.center().y),
+                Pos2::new(r.left() + 8.0, r.center().y),
                 2.0 * sc,
                 if selected { pal.sel_fg } else { pal.dim },
             );
@@ -14018,7 +14305,7 @@ fn draw_fonts(
             .layout_no_wrap(sample.to_owned(), sample_font.clone(), color)
             .size()
             .x;
-        let name_font_size = 13.0 * sc;
+        let name_font_size = ui_sz;
         let natural_name = painter
             .layout_no_wrap(
                 face.wp_name.to_owned(),
@@ -14066,17 +14353,17 @@ fn draw_fonts(
     }
     if faces.is_empty() {
         painter.text(
-            list.center() + Vec2::new(0.0, -7.0 * sc),
+            list.center() + Vec2::new(0.0, -ui_sz * 0.65),
             Align2::CENTER_CENTER,
             "No fonts match",
-            text_font(13.0),
+            ui_f.clone(),
             pal.dim,
         );
         painter.text(
             list.center() + Vec2::new(0.0, 11.0 * sc),
             Align2::CENTER_CENTER,
             "Try another word, or clear the search.",
-            text_font(10.0),
+            ui_f.clone(),
             pal.dim,
         );
     }
@@ -14132,7 +14419,7 @@ fn draw_fonts(
             card.center(),
             Align2::CENTER_CENTER,
             "Choose a typeface",
-            text_font(14.0),
+            ui_f.clone(),
             pal.paper_dim,
         );
     } else {
@@ -14252,7 +14539,7 @@ fn draw_fonts(
     // ---- Point size ---------------------------------------------------
     let size_label = painter.layout_no_wrap(
         "SIZE".to_owned(),
-        text_font(10.0),
+        ui_f.clone(),
         pal.dim,
     );
     let n = FONT_SIZES.len() as f32;
@@ -14296,7 +14583,7 @@ fn draw_fonts(
             r.center(),
             Align2::CENTER_CENTER,
             size.to_string(),
-            text_font(10.5),
+            ui_f.clone(),
             if on { pal.sel_fg } else { pal.fg },
         );
         if resp.clicked() {
@@ -14315,9 +14602,9 @@ fn draw_fonts(
         m,
         pal,
         &[
-            ("", "Click a face to use it"),
-            ("Up / Down", "browse"),
-            ("Enter", "use and close"),
+            ("Click", "a face"),
+            ("Up / Dn", "browse"),
+            ("Enter", "use"),
             ("Esc", "close"),
         ],
     );
@@ -14332,8 +14619,8 @@ fn draw_summary(
     pages: usize,
     acts: &mut Vec<Act>,
 ) {
-    let (rect, inner) = panel(painter, geo.screen, m, pal, "Document Summary", 720.0, 440.0);
-    let font = FontId::new(m.size * 0.8, theme::mono_family(Style::default()));
+    let (rect, inner) = panel(painter, geo.screen, m, pal, "Document Summary", 720.0, 450.0);
+    let font = ui_font(m);
     let lines = vec![
         format!("Document:    {}", doc.name),
         format!(
@@ -14355,34 +14642,42 @@ fn draw_summary(
             if doc.dirty { "unsaved changes" } else { "up to date" }
         ),
     ];
-    let mut y = inner.top() + 6.0;
+    let button_y = ui_button_y(rect, m);
+    let mut y = inner.top();
+    let step = ui_row_step(m).max(font.size * 1.4);
     for line in lines {
+        if y + font.size > button_y - 8.0 {
+            break;
+        }
         painter.text(
-            Pos2::new(inner.left(), y),
+            Pos2::new(inner.left() + 12.0, y),
             Align2::LEFT_TOP,
             line,
             font.clone(),
             pal.fg,
         );
-        y += font.size * 1.55;
+        y += step;
     }
-    let galley = painter.layout_job(key_label_job(font.size, "Enter", "Close", pal.bright, pal.fg));
-    let w = galley.size().x + 24.0;
+    let close_w = ui_button_width(painter, m, "Enter", "Close");
     draw_key_button(
         ui,
         painter,
-        inner.center().x - w * 0.5,
-        rect.bottom() - 52.0,
-        m.line_h + 4.0,
-        24.0,
-        font.size,
+        m,
+        pal,
+        inner.center().x - close_w * 0.5,
+        button_y,
         "Enter",
         "Close",
         "summary-close",
-        pal.dim,
-        pal.fg,
         Act::OverlayClose,
         acts,
+    );
+    footer_hint(
+        painter,
+        rect,
+        m,
+        pal,
+        &[("Enter / Esc", "close")],
     );
 }
 
@@ -14404,18 +14699,11 @@ fn draw_about(
         760.0,
         520.0,
     );
-    let big = FontId::new(
-        m.size * 1.15,
-        theme::mono_family(Style {
-            bold: true,
-            ..Style::default()
-        }),
-    );
-    let font = FontId::new((m.size * 0.70).min(17.0), theme::mono_family(Style::default()));
+    let font = ui_font(m);
+    let bold = ui_bold_font(m);
     let (ver_line, os_line) = theme::version_os_lines();
-
     let icon_sz = 52.0_f32;
-    let title_g = painter.layout_no_wrap("DOCPERFECT".to_owned(), big, pal.bright);
+    let title_g = painter.layout_no_wrap("DOCPERFECT".to_owned(), bold.clone(), pal.bright);
     let sub_g = painter.layout_no_wrap(
         format!("{}  ·  {}", ver_line, os_line),
         font.clone(),
@@ -14447,23 +14735,30 @@ fn draw_about(
         sub_g,
         pal.dim,
     );
-
     let lines = [
-        "A portable character-mode word processor".to_string(),
-        "inspired by WordPerfect for UNIX.".to_string(),
-        String::new(),
-        "One window, ordinary files, no installer,".to_string(),
-        "no account and no cloud.".to_string(),
-        String::new(),
-        "Built with Rust and egui.".to_string(),
-        "Typefaces: Adwaita Mono and the URW Base 35 (free licences).".to_string(),
-        "Spelling uses an everyday word list; add your own".to_string(),
-        "words with the A key during a spell check.".to_string(),
+        "A portable character-mode word processor",
+        "inspired by WordPerfect for UNIX.",
+        "",
+        "One window, ordinary files, no installer,",
+        "no account and no cloud.",
+        "",
+        "Built with Rust and egui.",
+        "Typefaces: Adwaita Mono and the URW Base 35 (free licences).",
+        "Spelling uses an everyday word list; add your own",
+        "words with the A key during a spell check.",
     ];
-    let body_top = header_top + header_h + 18.0;
-    let btn_h = m.cell_h + 6.0;
-    let btn_y = rect.bottom() - btn_h - 14.0;
-    let line_step = ((btn_y - 38.0 - body_top) / lines.len() as f32).min(font.size * 1.38);
+    let button_y = ui_button_y(rect, m);
+    let body_top = header_top + header_h + 16.0;
+    let help_g = painter.layout(
+        "Press F3 for help.   Alt+= opens the menu.".to_owned(),
+        font.clone(),
+        pal.fg,
+        inner.width(),
+    );
+    let help_y = button_y - help_g.size().y - 10.0;
+    let line_step = ((help_y - 12.0 - body_top) / lines.len() as f32)
+        .min(font.size * 1.45)
+        .max(font.size * 1.15);
     let mut y = body_top;
     for line in lines {
         if !line.is_empty() {
@@ -14477,88 +14772,46 @@ fn draw_about(
         }
         y += line_step;
     }
-    let key_fmt = egui::TextFormat {
-        font_id: FontId::new(
-            font.size,
-            theme::mono_family(Style {
-                bold: true,
-                ..Style::default()
-            }),
-        ),
-        color: pal.bright,
-        ..Default::default()
-    };
-    let text_fmt = egui::TextFormat {
-        font_id: font.clone(),
-        color: pal.fg,
-        ..Default::default()
-    };
-    let mut help_job = egui::text::LayoutJob::default();
-    help_job.append("Press ", 0.0, text_fmt.clone());
-    help_job.append("F3", 0.0, key_fmt.clone());
-    help_job.append(" for help.   ", 0.0, text_fmt.clone());
-    help_job.append("Alt+=", 0.0, key_fmt);
-    help_job.append(" opens the menu.", 0.0, text_fmt);
-    let help_galley = painter.layout_job(help_job);
     painter.galley(
-        Pos2::new(
-            inner.center().x - help_galley.size().x * 0.5,
-            (y + 6.0).min(btn_y - help_galley.size().y - 10.0),
-        ),
-        help_galley,
+        Pos2::new(inner.center().x - help_g.size().x * 0.5, help_y),
+        help_g,
         pal.fg,
     );
-
-    let btn_size = (m.size * 0.78).min(18.0);
-    let splash_w = painter
-        .layout_job(key_label_job(btn_size, "S", "Splash", pal.bright, pal.fg))
-        .size()
-        .x
-        + 26.0;
-    let close_w = painter
-        .layout_job(key_label_job(
-            btn_size,
-            "Enter / Esc",
-            "Close",
-            pal.bright,
-            pal.fg,
-        ))
-        .size()
-        .x
-        + 28.0;
-    let gap = 14.0;
-    let bx = inner.center().x - (splash_w + gap + close_w) * 0.5;
+    let splash_w = ui_button_width(painter, m, "S", "Splash");
+    let close_w = ui_button_width(painter, m, "Enter / Esc", "Close");
+    let bx = inner.center().x - (splash_w + UI_BTN_GAP + close_w) * 0.5;
     let after_splash = draw_key_button(
         ui,
         painter,
+        m,
+        pal,
         bx,
-        btn_y,
-        btn_h,
-        26.0,
-        btn_size,
+        button_y,
         "S",
         "Splash",
         "about-splash",
-        pal.dim,
-        pal.fg,
         Act::OpenSplash,
         acts,
     );
     draw_key_button(
         ui,
         painter,
-        after_splash + gap,
-        btn_y,
-        btn_h,
-        28.0,
-        btn_size,
+        m,
+        pal,
+        after_splash + UI_BTN_GAP,
+        button_y,
         "Enter / Esc",
         "Close",
         "about-close",
-        pal.bright,
-        pal.bright,
         Act::OverlayClose,
         acts,
+    );
+    footer_hint(
+        painter,
+        rect,
+        m,
+        pal,
+        &[("S", "splash"), ("Enter / Esc", "close")],
     );
 }
 
@@ -14571,58 +14824,66 @@ fn draw_replace(
     r: &ReplaceState,
     acts: &mut Vec<Act>,
 ) {
-    let (rect, inner) = panel(painter, geo.screen, m, pal, "Find and Replace", 620.0, 330.0);
-    let font = FontId::new(m.size, theme::mono_family(Style::default()));
-    let small = FontId::new(m.size * 0.82, theme::mono_family(Style::default()));
+    let (rect, inner) = panel(painter, geo.screen, m, pal, "Find and Replace", 620.0, 340.0);
+    let font = ui_font(m);
+    let label_w = text_width(painter, "Replace:", &font, pal.dim) + 12.0;
+    let field_h = ui_btn_h(m);
     let mut y = inner.top();
     for (i, (label, value)) in [("Find:", &r.find), ("Replace:", &r.replace)]
         .iter()
         .enumerate()
     {
         let active = r.field as usize == i;
+        let field = Rect::from_min_size(
+            Pos2::new(inner.left() + label_w, y),
+            Vec2::new(inner.width() - label_w, field_h),
+        );
         painter.text(
-            Pos2::new(inner.left(), y + 4.0),
-            Align2::LEFT_TOP,
+            Pos2::new(inner.left(), field.center().y),
+            Align2::LEFT_CENTER,
             *label,
             font.clone(),
             if active { pal.bright } else { pal.dim },
         );
-        let field = Rect::from_min_size(
-            Pos2::new(inner.left() + m.char_w * 11.0, y),
-            Vec2::new(inner.width() - m.char_w * 11.0, m.line_h + 8.0),
-        );
         painter.rect_filled(field, 0.0, pal.sel_bg);
+        painter.rect_stroke(
+            field,
+            1.0,
+            Stroke::new(1.0_f32, if active { pal.bright } else { pal.dim }),
+            egui::StrokeKind::Inside,
+        );
         painter.text(
-            Pos2::new(field.left() + 6.0, y + 4.0),
-            Align2::LEFT_TOP,
+            Pos2::new(field.left() + 12.0, field.center().y),
+            Align2::LEFT_CENTER,
             value,
             font.clone(),
             pal.sel_fg,
         );
         if active {
-            let w = painter
-                .layout_no_wrap(value.to_string(), font.clone(), pal.sel_fg)
-                .size()
-                .x;
+            let w = text_width(painter, value, &font, pal.sel_fg);
             painter.rect_filled(
                 Rect::from_min_size(
-                    Pos2::new(field.left() + 6.0 + w + 1.0, y + 6.0),
-                    Vec2::new(7.0, m.line_h - 4.0),
+                    Pos2::new(field.left() + 12.0 + w + 2.0, field.top() + 5.0),
+                    Vec2::new(2.0, field.height() - 10.0),
                 ),
                 0.0,
                 pal.sel_fg,
             );
         }
-        y += m.line_h * 2.2;
+        y += field_h + 10.0;
     }
-    painter.text(
-        Pos2::new(inner.left(), y + 6.0),
-        Align2::LEFT_TOP,
-        &r.message,
-        small.clone(),
-        pal.bright,
-    );
-    let base = rect.bottom() - 54.0;
+    let button_y = ui_button_y(rect, m);
+    if !r.message.is_empty() {
+        let msg = painter.layout(
+            r.message.clone(),
+            font.clone(),
+            pal.bright,
+            inner.width(),
+        );
+        if y + msg.size().y <= button_y - 6.0 {
+            painter.galley(Pos2::new(inner.left(), y + 2.0), msg, pal.bright);
+        }
+    }
     let buttons = [
         ("Enter", "Replace", Act::ReplaceOne),
         ("Ctrl+Enter", "All", Act::ReplaceAll),
@@ -14633,29 +14894,28 @@ fn draw_replace(
         let right = draw_key_button(
             ui,
             painter,
+            m,
+            pal,
             x,
-            base,
-            m.line_h + 4.0,
-            18.0,
-            small.size,
+            button_y,
             key,
             label,
             ("replace", key),
-            pal.dim,
-            pal.fg,
             act,
             acts,
         );
-        x = right + 8.0;
+        x = right + UI_BTN_GAP;
     }
-    paint_key_label(
+    footer_hint(
         painter,
-        Pos2::new(inner.center().x, rect.bottom() - 88.0),
-        small.size,
-        "Tab",
-        "switches fields",
-        pal.fg,
-        pal.dim,
+        rect,
+        m,
+        pal,
+        &[
+            ("Enter", "replace"),
+            ("Ctrl+Enter", "all"),
+            ("Esc", "close"),
+        ],
     );
 }
 
@@ -14668,41 +14928,50 @@ fn draw_confirm(
     doc: &Doc,
     acts: &mut Vec<Act>,
 ) {
-    let (rect, inner) = panel(painter, geo.screen, m, pal, "Unsaved changes", 560.0, 240.0);
-    let font = FontId::new(m.size, theme::mono_family(Style::default()));
+    let (rect, inner) = panel(painter, geo.screen, m, pal, "Unsaved changes", 560.0, 250.0);
+    let font = ui_font(m);
+    let bold = ui_bold_font(m);
     painter.text(
-        Pos2::new(inner.center().x, inner.top() + 6.0),
+        Pos2::new(inner.center().x, inner.top()),
         Align2::CENTER_TOP,
         format!("Save changes to {}?", doc.name),
-        font.clone(),
+        bold,
         pal.bright,
     );
-    let base = rect.bottom() - 60.0;
+    painter.text(
+        Pos2::new(inner.center().x, inner.top() + ui_row_h(m) + 6.0),
+        Align2::CENTER_TOP,
+        "Choose Save, Discard, or Cancel.",
+        font,
+        pal.dim,
+    );
+    let button_y = ui_button_y(rect, m);
     let buttons = [
-        ("Y", "Save", Act::ConfirmSave),
-        ("N", "Discard", Act::ConfirmDiscard),
-        ("C", "Cancel", Act::OverlayClose),
+        ("Y", "Save", Act::ConfirmSave, "confirm-y"),
+        ("N", "Discard", Act::ConfirmDiscard, "confirm-n"),
+        ("C", "Cancel", Act::OverlayClose, "confirm-c"),
     ];
-    let mut x = inner.left();
-    for (key, label, act) in buttons {
-        let right = draw_key_button(
-            ui,
-            painter,
-            x,
-            base,
-            m.line_h + 4.0,
-            22.0,
-            font.size,
-            key,
-            label,
-            ("confirm", key),
-            pal.dim,
-            pal.fg,
-            act,
-            acts,
-        );
-        x = right + 8.0;
+    let total_w: f32 = buttons
+        .iter()
+        .map(|(k, l, _, _)| ui_button_width(painter, m, k, l))
+        .sum::<f32>()
+        + UI_BTN_GAP * (buttons.len() as f32 - 1.0);
+    let mut x = inner.center().x - total_w * 0.5;
+    for (key, label, act, id) in buttons {
+        let right = draw_key_button(ui, painter, m, pal, x, button_y, key, label, id, act, acts);
+        x = right + UI_BTN_GAP;
     }
+    footer_hint(
+        painter,
+        rect,
+        m,
+        pal,
+        &[
+            ("Y", "save"),
+            ("N", "discard"),
+            ("Esc", "cancel"),
+        ],
+    );
 }
 
 fn inches(v: f32) -> String {
