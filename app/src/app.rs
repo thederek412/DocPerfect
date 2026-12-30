@@ -119,8 +119,21 @@ impl MenuItem {
     }
 }
 
+struct SubmenuDef {
+    label: &'static str,
+    hotkey: usize,
+    rows: Vec<Row>,
+}
+
+impl SubmenuDef {
+    fn hotkey_char(&self) -> Option<char> {
+        self.label.chars().nth(self.hotkey)
+    }
+}
+
 enum Row {
     Item(MenuItem),
+    Submenu(SubmenuDef),
     Sep,
 }
 
@@ -145,12 +158,21 @@ fn item(label: &'static str, hotkey: usize, shortcut: &'static str, cmd: Cmd) ->
     })
 }
 
-fn find_command_title(menus: &[MenuDef], cmd: Cmd) -> Option<String> {
-    for menu in menus {
-        for row in &menu.rows {
-            if let Row::Item(it) = row {
-                if it.cmd == cmd {
-                    return Some(it.label.to_string());
+fn submenu(label: &'static str, hotkey: usize, rows: Vec<Row>) -> Row {
+    Row::Submenu(SubmenuDef { label, hotkey, rows })
+}
+
+fn find_in_rows<'a>(
+    rows: &'a [Row],
+    matches: &mut dyn FnMut(&MenuItem) -> bool,
+) -> Option<&'a MenuItem> {
+    for row in rows {
+        match row {
+            Row::Item(it) if matches(it) => return Some(it),
+            Row::Item(_) | Row::Sep => {}
+            Row::Submenu(sm) => {
+                if let Some(it) = find_in_rows(&sm.rows, matches) {
+                    return Some(it);
                 }
             }
         }
@@ -158,14 +180,19 @@ fn find_command_title(menus: &[MenuDef], cmd: Cmd) -> Option<String> {
     None
 }
 
+fn find_command_title(menus: &[MenuDef], cmd: Cmd) -> Option<String> {
+    for menu in menus {
+        if let Some(it) = find_in_rows(&menu.rows, &mut |it| it.cmd == cmd) {
+            return Some(it.label.to_string());
+        }
+    }
+    None
+}
+
 fn find_cmd_by_title(menus: &[MenuDef], title: &str) -> Option<Cmd> {
     for menu in menus {
-        for row in &menu.rows {
-            if let Row::Item(it) = row {
-                if it.label == title {
-                    return Some(it.cmd);
-                }
-            }
+        if let Some(it) = find_in_rows(&menu.rows, &mut |it| it.label == title) {
+            return Some(it.cmd);
         }
     }
     None
@@ -279,32 +306,61 @@ fn menus() -> Vec<MenuDef> {
             title: "Layout",
             hotkey: 0,
             rows: vec![
-                item("Justify Full", 0, "", Cmd::JustifyFull),
-                item("Center", 0, "Shift+F6", Cmd::Center),
-                item("Flush Right", 0, "Alt+F6", Cmd::FlushRight),
-                item("Align Left", 0, "", Cmd::AlignLeft),
-                Row::Sep,
-                item("Outline 1", 3, "", Cmd::Outline(1)),
-                item("Outline 2", 8, "", Cmd::Outline(2)),
-                item("Outline 3", 8, "", Cmd::Outline(3)),
-                item("Outline Clear", 12, "", Cmd::Outline(0)),
-                Row::Sep,
-                item("Columns...", 4, "", Cmd::Columns),
-                item("Column Break", 11, "", Cmd::ColumnBreak),
-                item("Table of Contents...", 4, "", Cmd::TableOfContents),
-                Row::Sep,
-                item("Tab Set...", 0, "", Cmd::TabSet),
-                item("Headers / Footers...", 0, "", Cmd::HeaderFooter),
-                item("Page Numbering...", 0, "", Cmd::PageNumbering),
-                item("Styles...", 0, "Alt+F8", Cmd::Styles),
-                Row::Sep,
-                item("Footnote...", 4, "Ctrl+Shift+F", Cmd::InsertFootnote),
-                item("Footnotes & Options...", 12, "", Cmd::EditFootnotes),
-                Row::Sep,
-                item("Hard Page Break", 10, "Alt+Enter", Cmd::PageBreak),
-                item("Single Spacing", 1, "", Cmd::Spacing(100)),
-                item("1.5 Line Spacing", 0, "", Cmd::Spacing(150)),
-                item("Double Spacing", 0, "", Cmd::Spacing(200)),
+                submenu(
+                    "Paragraph",
+                    0,
+                    vec![
+                        item("Justify Full", 0, "", Cmd::JustifyFull),
+                        item("Center", 0, "Shift+F6", Cmd::Center),
+                        item("Flush Right", 0, "Alt+F6", Cmd::FlushRight),
+                        item("Align Left", 0, "", Cmd::AlignLeft),
+                        Row::Sep,
+                        item("Single Spacing", 0, "", Cmd::Spacing(100)),
+                        item("1.5 Line Spacing", 0, "", Cmd::Spacing(150)),
+                        item("Double Spacing", 0, "", Cmd::Spacing(200)),
+                        Row::Sep,
+                        item("Hard Page Break", 10, "Alt+Enter", Cmd::PageBreak),
+                    ],
+                ),
+                submenu(
+                    "Outline",
+                    0,
+                    vec![
+                        item("Outline 1", 3, "", Cmd::Outline(1)),
+                        item("Outline 2", 8, "", Cmd::Outline(2)),
+                        item("Outline 3", 8, "", Cmd::Outline(3)),
+                        item("Outline Clear", 12, "", Cmd::Outline(0)),
+                    ],
+                ),
+                submenu(
+                    "Columns",
+                    0,
+                    vec![
+                        item("Columns...", 0, "", Cmd::Columns),
+                        item("Column Break", 7, "", Cmd::ColumnBreak),
+                    ],
+                ),
+                submenu(
+                    "Tabs & Pages",
+                    0,
+                    vec![
+                        item("Tab Set...", 0, "", Cmd::TabSet),
+                        item("Headers / Footers...", 0, "", Cmd::HeaderFooter),
+                        item("Page Numbering...", 0, "", Cmd::PageNumbering),
+                    ],
+                ),
+                submenu(
+                    "Styles & Notes",
+                    0,
+                    vec![
+                        item("Styles...", 0, "Alt+F8", Cmd::Styles),
+                        Row::Sep,
+                        item("Footnote...", 0, "Ctrl+Shift+F", Cmd::InsertFootnote),
+                        item("Footnotes & Options...", 12, "", Cmd::EditFootnotes),
+                        Row::Sep,
+                        item("Table of Contents...", 9, "", Cmd::TableOfContents),
+                    ],
+                ),
             ],
         },
         MenuDef {
@@ -1113,6 +1169,8 @@ enum Act {
     Cmd(Cmd),
     Menu(Option<usize>),
     MenuSel(usize),
+    MenuSub(Option<usize>),
+    MenuSubSel(usize),
     Pointer(Pos, bool),
     DragStart(Pos),
     /// Right-clicking a marked word opens its correction list.
@@ -1188,6 +1246,229 @@ enum Act {
     MacroDelete,
 }
 
+struct MenuMetrics {
+    row_h: f32,
+    sep_h: f32,
+    font_sz: f32,
+    width: f32,
+    height: f32,
+}
+
+fn menu_metrics(
+    painter: &egui::Painter,
+    m: &Metrics,
+    rows: &[Row],
+    max_avail_h: f32,
+) -> MenuMetrics {
+    let sep_count = rows.iter().filter(|r| matches!(r, Row::Sep)).count();
+    let selectable_count = rows
+        .iter()
+        .filter(|r| !matches!(r, Row::Sep))
+        .count();
+    let base_row_h = m.cell_h + 2.0;
+    let sep_h = 7.0_f32;
+    let raw_h =
+        selectable_count as f32 * base_row_h + sep_count as f32 * sep_h + 6.0;
+    let row_h = if raw_h > max_avail_h && selectable_count > 0 {
+        ((max_avail_h - sep_count as f32 * sep_h - 6.0)
+            / selectable_count as f32)
+            .clamp(14.0, base_row_h)
+    } else {
+        base_row_h
+    };
+    let font_sz = (row_h * 0.72).min(m.glyph).max(10.0);
+    let font = FontId::new(font_sz, theme::mono_family(Style::default()));
+    let mut width: f32 = 180.0;
+    for row in rows {
+        match row {
+            Row::Item(it) => {
+                let a = painter
+                    .layout_no_wrap(it.label.to_owned(), font.clone(), Color32::WHITE)
+                    .size()
+                    .x;
+                let b = painter
+                    .layout_no_wrap(
+                        it.shortcut.to_owned(),
+                        font.clone(),
+                        Color32::WHITE,
+                    )
+                    .size()
+                    .x;
+                width = width.max(a + b + 56.0);
+            }
+            Row::Submenu(sm) => {
+                let a = painter
+                    .layout_no_wrap(sm.label.to_owned(), font.clone(), Color32::WHITE)
+                    .size()
+                    .x;
+                width = width.max(a + 48.0);
+            }
+            Row::Sep => {}
+        }
+    }
+    let mut height = 6.0;
+    for row in rows {
+        height += match row {
+            Row::Sep => sep_h,
+            _ => row_h,
+        };
+    }
+    MenuMetrics {
+        row_h,
+        sep_h,
+        font_sz,
+        width,
+        height,
+    }
+}
+
+fn paint_menu_panel(painter: &egui::Painter, pal: &Palette, rect: Rect) {
+    painter.rect_filled(
+        Rect::from_min_max(
+            rect.min + Vec2::new(4.0, 5.0),
+            rect.max + Vec2::new(4.0, 5.0),
+        ),
+        0.0,
+        Color32::from_black_alpha(110),
+    );
+    painter.rect_filled(rect, 0.0, pal.ui_bg);
+    painter.rect_stroke(
+        rect,
+        0.0,
+        Stroke::new(1.0_f32, pal.ui_border),
+        egui::StrokeKind::Inside,
+    );
+    painter.line_segment(
+        [
+            Pos2::new(rect.left() + 1.5, rect.top() + 1.5),
+            Pos2::new(rect.right() - 1.5, rect.top() + 1.5),
+        ],
+        Stroke::new(1.0_f32, pal.ui_hi),
+    );
+    painter.line_segment(
+        [
+            Pos2::new(rect.left() + 1.5, rect.top() + 1.5),
+            Pos2::new(rect.left() + 1.5, rect.bottom() - 1.5),
+        ],
+        Stroke::new(1.0_f32, pal.ui_hi),
+    );
+}
+
+fn paint_menu_separator(
+    painter: &egui::Painter,
+    pal: &Palette,
+    rect: Rect,
+    y: f32,
+) {
+    let rule_color = Color32::from_rgba_unmultiplied(
+        pal.ui_border.r(),
+        pal.ui_border.g(),
+        pal.ui_border.b(),
+        115,
+    );
+    painter.line_segment(
+        [
+            Pos2::new(rect.left() + 8.0, y + 3.0),
+            Pos2::new(rect.right() - 8.0, y + 3.0),
+        ],
+        Stroke::new(1.0_f32, rule_color),
+    );
+    painter.line_segment(
+        [
+            Pos2::new(rect.left() + 8.0, y + 4.0),
+            Pos2::new(rect.right() - 8.0, y + 4.0),
+        ],
+        Stroke::new(1.0_f32, pal.ui_hi),
+    );
+}
+
+#[allow(clippy::too_many_arguments)]
+fn paint_menu_row(
+    painter: &egui::Painter,
+    pal: &Palette,
+    r: Rect,
+    font: &FontId,
+    font_sz: f32,
+    label: &str,
+    hotkey: usize,
+    shortcut: &str,
+    active: bool,
+    checked: bool,
+    submenu_arrow: bool,
+) {
+    if active {
+        painter.rect_filled(r, 0.0, pal.ui_sel_bg);
+    }
+    let fg = if active { pal.ui_sel_fg } else { pal.ui_fg };
+    let hk_fg = if active { pal.ui_sel_fg } else { pal.ui_hotkey };
+    if checked {
+        let cx = r.left() + 5.0;
+        let cy = r.center().y;
+        let ck_stroke = Stroke::new(1.7_f32, hk_fg);
+        painter.line_segment(
+            [Pos2::new(cx, cy + 0.5), Pos2::new(cx + 3.0, cy + 3.5)],
+            ck_stroke,
+        );
+        painter.line_segment(
+            [Pos2::new(cx + 3.0, cy + 3.5), Pos2::new(cx + 8.5, cy - 3.5)],
+            ck_stroke,
+        );
+    }
+    let mut job = egui::text::LayoutJob::default();
+    let norm_fmt = egui::TextFormat {
+        font_id: font.clone(),
+        color: fg,
+        ..Default::default()
+    };
+    let hk_fmt = egui::TextFormat {
+        font_id: FontId::new(
+            font_sz,
+            theme::mono_family(Style {
+                bold: true,
+                ..Style::default()
+            }),
+        ),
+        color: hk_fg,
+        ..Default::default()
+    };
+    for (ci, ch) in label.chars().enumerate() {
+        let mut buf = [0u8; 4];
+        let s = ch.encode_utf8(&mut buf);
+        job.append(
+            s,
+            0.0,
+            if ci == hotkey {
+                hk_fmt.clone()
+            } else {
+                norm_fmt.clone()
+            },
+        );
+    }
+    let galley = painter.layout_job(job);
+    painter.galley(
+        Pos2::new(r.left() + 20.0, r.center().y - galley.size().y * 0.5),
+        galley,
+        fg,
+    );
+    if !shortcut.is_empty() {
+        painter.text(
+            Pos2::new(r.right() - 10.0, r.center().y),
+            Align2::RIGHT_CENTER,
+            shortcut,
+            font.clone(),
+            if active { pal.ui_sel_fg } else { pal.ui_dim },
+        );
+    } else if submenu_arrow {
+        painter.text(
+            Pos2::new(r.right() - 10.0, r.center().y),
+            Align2::RIGHT_CENTER,
+            "\u{25B8}",
+            font.clone(),
+            if active { pal.ui_sel_fg } else { pal.ui_dim },
+        );
+    }
+}
+
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum CodeKind {
     Text,
@@ -1229,6 +1510,8 @@ pub struct App {
     menus: Vec<MenuDef>,
     menu: Option<usize>,
     menu_sel: usize,
+    menu_sub: Option<usize>,
+    menu_sub_sel: usize,
     typing: Style,
     typeover: bool,
     theme_idx: usize,
@@ -1390,6 +1673,8 @@ impl App {
             menus: menus(),
             menu: None,
             menu_sel: 0,
+            menu_sub: None,
+            menu_sub_sel: 0,
             typing: Style::default(),
             typeover: false,
             theme_idx,
@@ -1569,6 +1854,8 @@ impl App {
             }
             app.menu = Some(0);
             app.menu_sel = first_item(&app.menus[0]).unwrap_or(0);
+            app.menu_sub = None;
+            app.menu_sub_sel = 0;
         }
         let open_flags = show_fonts
             || show_preview
@@ -3502,7 +3789,13 @@ impl App {
                     key: Key::Escape | Key::F1,
                     pressed: true,
                     ..
-                } => self.menu = None,
+                } => {
+                    if self.menu_sub.is_some() {
+                        self.menu_sub = None;
+                    } else {
+                        self.menu = None;
+                    }
+                }
                 egui::Event::Key {
                     key: Key::Equals | Key::Plus,
                     pressed: true,
@@ -3523,6 +3816,8 @@ impl App {
                         }) {
                             self.menu = Some(idx);
                             self.menu_sel = first_item(&self.menus[idx]).unwrap_or(0);
+                            self.menu_sub = None;
+                            self.menu_sub_sel = 0;
                         }
                     }
                 }
@@ -3531,65 +3826,130 @@ impl App {
                     pressed: true,
                     ..
                 } => {
-                    let n = self.menus.len();
-                    let next = (cur + n - 1) % n;
-                    self.menu = Some(next);
-                    self.menu_sel = first_item(&self.menus[next]).unwrap_or(0);
+                    if self.menu_sub.is_some() {
+                        self.menu_sub = None;
+                    } else {
+                        let n = self.menus.len();
+                        let next = (cur + n - 1) % n;
+                        self.menu = Some(next);
+                        self.menu_sel = first_item(&self.menus[next]).unwrap_or(0);
+                        self.menu_sub = None;
+                        self.menu_sub_sel = 0;
+                    }
                 }
                 egui::Event::Key {
                     key: Key::ArrowRight,
                     pressed: true,
                     ..
                 } => {
-                    let next = (cur + 1) % self.menus.len();
-                    self.menu = Some(next);
-                    self.menu_sel = first_item(&self.menus[next]).unwrap_or(0);
+                    let open_sub = if self.menu_sub.is_none() {
+                        match self.menus[cur].rows.get(self.menu_sel) {
+                            Some(Row::Submenu(sm)) => {
+                                Some(first_in_rows(&sm.rows).unwrap_or(0))
+                            }
+                            _ => None,
+                        }
+                    } else {
+                        None
+                    };
+                    if let Some(first) = open_sub {
+                        self.menu_sub = Some(self.menu_sel);
+                        self.menu_sub_sel = first;
+                    } else {
+                        let next = (cur + 1) % self.menus.len();
+                        self.menu = Some(next);
+                        self.menu_sel = first_item(&self.menus[next]).unwrap_or(0);
+                        self.menu_sub = None;
+                        self.menu_sub_sel = 0;
+                    }
                 }
                 egui::Event::Key {
                     key: Key::ArrowDown,
                     pressed: true,
                     ..
                 } => {
-                    self.menu_sel = step_item(&self.menus[cur], self.menu_sel, 1);
+                    if let Some(sub) = self.menu_sub {
+                        if let Some(Row::Submenu(sm)) = self.menus[cur].rows.get(sub) {
+                            self.menu_sub_sel = step_in_rows(&sm.rows, self.menu_sub_sel, 1);
+                        }
+                    } else {
+                        self.menu_sel = step_item(&self.menus[cur], self.menu_sel, 1);
+                    }
                 }
                 egui::Event::Key {
                     key: Key::ArrowUp,
                     pressed: true,
                     ..
                 } => {
-                    self.menu_sel = step_item(&self.menus[cur], self.menu_sel, -1);
+                    if let Some(sub) = self.menu_sub {
+                        if let Some(Row::Submenu(sm)) = self.menus[cur].rows.get(sub) {
+                            self.menu_sub_sel = step_in_rows(&sm.rows, self.menu_sub_sel, -1);
+                        }
+                    } else {
+                        self.menu_sel = step_item(&self.menus[cur], self.menu_sel, -1);
+                    }
                 }
                 egui::Event::Key {
                     key: Key::Enter,
                     pressed: true,
                     ..
                 } => {
-                    if let Some(cmd) = self.menus[cur].rows.get(self.menu_sel).and_then(|r| match r {
-                        Row::Item(it) => Some(it.cmd),
-                        Row::Sep => None,
-                    }) {
-                        chosen = Some(cmd);
+                    if let Some(sub) = self.menu_sub {
+                        if let Some(Row::Submenu(sm)) = self.menus[cur].rows.get(sub) {
+                            if let Some(Row::Item(it)) = sm.rows.get(self.menu_sub_sel) {
+                                chosen = Some(it.cmd);
+                            }
+                        }
+                    } else {
+                        match self.menus[cur].rows.get(self.menu_sel) {
+                            Some(Row::Item(it)) => chosen = Some(it.cmd),
+                            Some(Row::Submenu(sm)) => {
+                                self.menu_sub = Some(self.menu_sel);
+                                self.menu_sub_sel = first_in_rows(&sm.rows).unwrap_or(0);
+                            }
+                            _ => {}
+                        }
                     }
                 }
                 egui::Event::Text(t) => {
                     if ctx.input(|i| i.modifiers.alt || i.modifiers.ctrl || i.modifiers.command) {
                         continue;
                     }
-                    if let Some(c) = t.chars().next() {
-                        if let Some(idx) = self.menus[cur].rows.iter().position(|r| match r {
-                            Row::Item(it) => it
-                                .hotkey_char()
-                                .map(|hc| hc.eq_ignore_ascii_case(&c))
-                                .unwrap_or(false),
-                            Row::Sep => false,
-                        }) {
-                            self.menu_sel = idx;
-                            if let Some(cmd) = match &self.menus[cur].rows[idx] {
-                                Row::Item(it) => Some(it.cmd),
-                                Row::Sep => None,
-                            } {
-                                chosen = Some(cmd);
+                    let Some(c) = t.chars().next() else {
+                        continue;
+                    };
+                    if let Some(sub) = self.menu_sub {
+                        if let Some(Row::Submenu(sm)) = self.menus[cur].rows.get(sub) {
+                            if let Some(idx) = sm.rows.iter().position(|r| match r {
+                                Row::Item(it) => it
+                                    .hotkey_char()
+                                    .map(|hc| hc.eq_ignore_ascii_case(&c))
+                                    .unwrap_or(false),
+                                Row::Submenu(_) | Row::Sep => false,
+                            }) {
+                                self.menu_sub_sel = idx;
+                                if let Some(Row::Item(it)) = sm.rows.get(idx) {
+                                    chosen = Some(it.cmd);
+                                }
                             }
+                        }
+                    } else if let Some(idx) = self.menus[cur].rows.iter().position(|r| match r {
+                        Row::Item(it) => it
+                            .hotkey_char()
+                            .map(|hc| hc.eq_ignore_ascii_case(&c))
+                            .unwrap_or(false),
+                        Row::Submenu(sm) => sm
+                            .hotkey_char()
+                            .map(|hc| hc.eq_ignore_ascii_case(&c))
+                            .unwrap_or(false),
+                        Row::Sep => false,
+                    }) {
+                        self.menu_sel = idx;
+                        if let Some(Row::Submenu(sm)) = self.menus[cur].rows.get(idx) {
+                            self.menu_sub = Some(idx);
+                            self.menu_sub_sel = first_in_rows(&sm.rows).unwrap_or(0);
+                        } else if let Some(Row::Item(it)) = self.menus[cur].rows.get(idx) {
+                            chosen = Some(it.cmd);
                         }
                     }
                 }
@@ -3598,6 +3958,8 @@ impl App {
         }
         if let Some(cmd) = chosen {
             self.menu = None;
+            self.menu_sub = None;
+            self.menu_sub_sel = 0;
             self.exec(cmd, ctx);
         }
     }
@@ -3972,6 +4334,8 @@ impl App {
                 }) {
                     self.menu = Some(idx);
                     self.menu_sel = first_item(&self.menus[idx]).unwrap_or(0);
+                    self.menu_sub = None;
+                    self.menu_sub_sel = 0;
                     self.esc_at = None;
                     return;
                 }
@@ -4002,6 +4366,8 @@ impl App {
             Key::Equals | Key::Plus if alt => {
                 self.menu = Some(0);
                 self.menu_sel = first_item(&self.menus[0]).unwrap_or(0);
+                self.menu_sub = None;
+                self.menu_sub_sel = 0;
                 self.esc_at = None;
                 return;
             }
@@ -4171,6 +4537,8 @@ impl App {
                         self.esc_at = None;
                         self.menu = Some(0);
                         self.menu_sel = first_item(&self.menus[0]).unwrap_or(0);
+                        self.menu_sub = None;
+                        self.menu_sub_sel = 0;
                     }
                 }
                 return;
@@ -6770,11 +7138,23 @@ impl App {
                 Act::Cmd(cmd) => self.exec(cmd, ctx),
                 Act::Menu(m) => {
                     self.menu = m;
+                    self.menu_sub = None;
+                    self.menu_sub_sel = 0;
                     if let Some(i) = m {
                         self.menu_sel = first_item(&self.menus[i]).unwrap_or(0);
                     }
                 }
                 Act::MenuSel(i) => self.menu_sel = i,
+                Act::MenuSub(i) => {
+                    self.menu_sub = i;
+                    self.menu_sub_sel = 0;
+                    if let (Some(mi), Some(si)) = (self.menu, i) {
+                        if let Some(Row::Submenu(sm)) = self.menus[mi].rows.get(si) {
+                            self.menu_sub_sel = first_in_rows(&sm.rows).unwrap_or(0);
+                        }
+                    }
+                }
+                Act::MenuSubSel(i) => self.menu_sub_sel = i,
                 Act::Pointer(pos, drag) => {
                     self.goal_col = None;
                     if drag {
@@ -9599,77 +9979,31 @@ impl App {
             .unwrap_or(geo.screen.left() + 4.0);
         let menu = &self.menus[mi];
         let max_avail_h = (geo.status_y - bar.bottom() - 8.0).max(120.0);
-        let sep_count = menu.rows.iter().filter(|r| matches!(r, Row::Sep)).count();
-        let item_count = menu.rows.iter().filter(|r| matches!(r, Row::Item(_))).count();
-        let base_row_h = m.cell_h + 2.0;
-        let sep_h = 7.0_f32;
-        let raw_h = item_count as f32 * base_row_h + sep_count as f32 * sep_h + 6.0;
-        let row_h = if raw_h > max_avail_h && item_count > 0 {
-            ((max_avail_h - sep_count as f32 * sep_h - 6.0) / item_count as f32).clamp(14.0, base_row_h)
-        } else {
-            base_row_h
-        };
-        let font_sz = (row_h * 0.72).min(m.glyph).max(10.0);
+        let mm = menu_metrics(painter, m, &menu.rows, max_avail_h);
+        let row_h = mm.row_h;
+        let sep_h = mm.sep_h;
+        let font_sz = mm.font_sz;
+        let width = mm.width;
+        let height = mm.height;
         let font = FontId::new(font_sz, theme::mono_family(Style::default()));
-        let sc_font = FontId::new(font_sz, theme::mono_family(Style::default()));
-        let mut width: f32 = 180.0;
-        for row in &menu.rows {
-            if let Row::Item(it) = row {
-                let a = painter
-                    .layout_no_wrap(it.label.to_owned(), font.clone(), pal.ui_fg)
-                    .size()
-                    .x;
-                let b = painter
-                    .layout_no_wrap(it.shortcut.to_owned(), sc_font.clone(), pal.ui_dim)
-                    .size()
-                    .x;
-                width = width.max(a + b + 56.0);
-            }
-        }
-        let mut height = 6.0;
-        for row in &menu.rows {
-            height += match row {
-                Row::Item(_) => row_h,
-                Row::Sep => sep_h,
-            };
-        }
         let mut top = bar.bottom();
         if top + height > geo.status_y - 4.0 {
             top = (geo.status_y - 4.0 - height).max(bar.bottom());
         }
         let rect = Rect::from_min_size(
-            Pos2::new(left.min(geo.screen.right() - width - 4.0).max(geo.screen.left() + 2.0), top),
+            Pos2::new(
+                left.min(geo.screen.right() - width - 4.0)
+                    .max(geo.screen.left() + 2.0),
+                top,
+            ),
             Vec2::new(width, height),
         );
-        painter.rect_filled(
-            Rect::from_min_max(rect.min + Vec2::new(4.0, 5.0), rect.max + Vec2::new(4.0, 5.0)),
-            0.0,
-            Color32::from_black_alpha(110),
-        );
-        painter.rect_filled(rect, 0.0, pal.ui_bg);
-        painter.rect_stroke(
-            rect,
-            0.0,
-            Stroke::new(1.0_f32, pal.ui_border),
-            egui::StrokeKind::Inside,
-        );
-        painter.line_segment(
-            [
-                Pos2::new(rect.left() + 1.5, rect.top() + 1.5),
-                Pos2::new(rect.right() - 1.5, rect.top() + 1.5),
-            ],
-            Stroke::new(1.0_f32, pal.ui_hi),
-        );
-        painter.line_segment(
-            [
-                Pos2::new(rect.left() + 1.5, rect.top() + 1.5),
-                Pos2::new(rect.left() + 1.5, rect.bottom() - 1.5),
-            ],
-            Stroke::new(1.0_f32, pal.ui_hi),
-        );
+        paint_menu_panel(painter, pal, rect);
 
         let mut y = rect.top() + 3.0;
         let mut click_outside = true;
+        let moved = ui.input(|i| i.pointer.delta().length_sq() > 0.0);
+        let mut open_anchor: Option<Rect> = None;
         for (idx, row) in menu.rows.iter().enumerate() {
             match row {
                 Row::Item(it) => {
@@ -9678,71 +10012,31 @@ impl App {
                         Vec2::new(rect.width() - 6.0, row_h),
                     );
                     let active = idx == self.menu_sel;
-                    if active {
-                        painter.rect_filled(r, 0.0, pal.ui_sel_bg);
-                    }
-                    let fg = if active { pal.ui_sel_fg } else { pal.ui_fg };
-                    let hk_fg = if active { pal.ui_sel_fg } else { pal.ui_hotkey };
-                    if self.menu_checked(it.cmd) {
-                        let cx = r.left() + 5.0;
-                        let cy = r.center().y;
-                        let ck_stroke = Stroke::new(1.7_f32, hk_fg);
-                        painter.line_segment(
-                            [Pos2::new(cx, cy + 0.5), Pos2::new(cx + 3.0, cy + 3.5)],
-                            ck_stroke,
-                        );
-                        painter.line_segment(
-                            [Pos2::new(cx + 3.0, cy + 3.5), Pos2::new(cx + 8.5, cy - 3.5)],
-                            ck_stroke,
-                        );
-                    }
-                    let mut job = egui::text::LayoutJob::default();
-                    let norm_fmt = egui::TextFormat {
-                        font_id: font.clone(),
-                        color: fg,
-                        ..Default::default()
-                    };
-                    let hk_fmt = egui::TextFormat {
-                        font_id: FontId::new(
-                            font_sz,
-                            theme::mono_family(Style {
-                                bold: true,
-                                ..Style::default()
-                            }),
-                        ),
-                        color: hk_fg,
-                        ..Default::default()
-                    };
-                    for (ci, ch) in it.label.chars().enumerate() {
-                        let mut buf = [0u8; 4];
-                        let s = ch.encode_utf8(&mut buf);
-                        job.append(s, 0.0, if ci == it.hotkey { hk_fmt.clone() } else { norm_fmt.clone() });
-                    }
-                    let galley = painter.layout_job(job);
-                    painter.galley(
-                        Pos2::new(r.left() + 20.0, r.center().y - galley.size().y * 0.5),
-                        galley,
-                        fg,
+                    paint_menu_row(
+                        painter,
+                        pal,
+                        r,
+                        &font,
+                        font_sz,
+                        it.label,
+                        it.hotkey,
+                        it.shortcut,
+                        active,
+                        self.menu_checked(it.cmd),
+                        false,
                     );
-                    if !it.shortcut.is_empty() {
-                        painter.text(
-                            Pos2::new(r.right() - 10.0, r.center().y),
-                            Align2::RIGHT_CENTER,
-                            it.shortcut,
-                            sc_font.clone(),
-                            if active { pal.ui_sel_fg } else { pal.ui_dim },
-                        );
-                    }
                     let resp = ui.interact(
                         r,
                         Id::new(("menuitem", mi, idx)),
                         Sense::click(),
                     );
-                    let moved = ui.input(|i| i.pointer.delta().length_sq() > 0.0);
-                    if resp.hovered() && moved && self.menu_sel != idx {
-                        // Highlight follows the pointer only when it actually moves,
-                        // so a resting mouse cannot fight the arrow keys.
-                        acts.push(Act::MenuSel(idx));
+                    if resp.hovered() && moved {
+                        if self.menu_sel != idx {
+                            acts.push(Act::MenuSel(idx));
+                        }
+                        if self.menu_sub.is_some() {
+                            acts.push(Act::MenuSub(None));
+                        }
                     }
                     if resp.clicked() {
                         acts.push(Act::Cmd(it.cmd));
@@ -9751,36 +10045,135 @@ impl App {
                     }
                     y += row_h;
                 }
+                Row::Submenu(sm) => {
+                    let r = Rect::from_min_size(
+                        Pos2::new(rect.left() + 3.0, y),
+                        Vec2::new(rect.width() - 6.0, row_h),
+                    );
+                    let active = idx == self.menu_sel;
+                    paint_menu_row(
+                        painter,
+                        pal,
+                        r,
+                        &font,
+                        font_sz,
+                        sm.label,
+                        sm.hotkey,
+                        "",
+                        active,
+                        false,
+                        true,
+                    );
+                    let resp = ui.interact(
+                        r,
+                        Id::new(("menuitem", mi, idx)),
+                        Sense::click(),
+                    );
+                    if resp.hovered() && moved {
+                        if self.menu_sel != idx {
+                            acts.push(Act::MenuSel(idx));
+                        }
+                        if self.menu_sub != Some(idx) {
+                            acts.push(Act::MenuSub(Some(idx)));
+                        }
+                    }
+                    if resp.clicked() {
+                        acts.push(Act::MenuSel(idx));
+                        acts.push(Act::MenuSub(Some(idx)));
+                        click_outside = false;
+                    }
+                    if self.menu_sub == Some(idx) {
+                        open_anchor = Some(r);
+                    }
+                    y += row_h;
+                }
                 Row::Sep => {
-                    let rule_color = Color32::from_rgba_unmultiplied(
-                        pal.ui_border.r(),
-                        pal.ui_border.g(),
-                        pal.ui_border.b(),
-                        115,
-                    );
-                    painter.line_segment(
-                        [
-                            Pos2::new(rect.left() + 8.0, y + 3.0),
-                            Pos2::new(rect.right() - 8.0, y + 3.0),
-                        ],
-                        Stroke::new(1.0_f32, rule_color),
-                    );
-                    painter.line_segment(
-                        [
-                            Pos2::new(rect.left() + 8.0, y + 4.0),
-                            Pos2::new(rect.right() - 8.0, y + 4.0),
-                        ],
-                        Stroke::new(1.0_f32, pal.ui_hi),
-                    );
+                    paint_menu_separator(painter, pal, rect, y);
                     y += sep_h;
                 }
             }
         }
+
+        let mut sub_panel: Option<Rect> = None;
+        if let Some(sub_idx) = self.menu_sub {
+            if let (Some(anchor), Some(Row::Submenu(sm))) =
+                (open_anchor, menu.rows.get(sub_idx))
+            {
+                let smm = menu_metrics(painter, m, &sm.rows, max_avail_h);
+                let sw = smm.width;
+                let sh = smm.height;
+                let sfont_sz = smm.font_sz;
+                let sfont =
+                    FontId::new(sfont_sz, theme::mono_family(Style::default()));
+                let mut sx = rect.right() - 2.0;
+                if sx + sw > geo.screen.right() - 2.0 {
+                    sx = (rect.left() - sw + 2.0).max(geo.screen.left() + 2.0);
+                }
+                let mut sy = anchor.top();
+                if sy + sh > geo.status_y - 4.0 {
+                    sy = (geo.status_y - 4.0 - sh).max(bar.bottom() + 2.0);
+                }
+                let sub_rect = Rect::from_min_size(
+                    Pos2::new(sx, sy),
+                    Vec2::new(sw, sh),
+                );
+                sub_panel = Some(sub_rect);
+                paint_menu_panel(painter, pal, sub_rect);
+                let mut cy = sub_rect.top() + 3.0;
+                for (cidx, row) in sm.rows.iter().enumerate() {
+                    match row {
+                        Row::Item(it) => {
+                            let rr = Rect::from_min_size(
+                                Pos2::new(sub_rect.left() + 3.0, cy),
+                                Vec2::new(sub_rect.width() - 6.0, smm.row_h),
+                            );
+                            let active = cidx == self.menu_sub_sel;
+                            paint_menu_row(
+                                painter,
+                                pal,
+                                rr,
+                                &sfont,
+                                sfont_sz,
+                                it.label,
+                                it.hotkey,
+                                it.shortcut,
+                                active,
+                                self.menu_checked(it.cmd),
+                                false,
+                            );
+                            let resp = ui.interact(
+                                rr,
+                                Id::new(("submenuitem", mi, sub_idx, cidx)),
+                                Sense::click(),
+                            );
+                            if resp.hovered() && moved && self.menu_sub_sel != cidx {
+                                acts.push(Act::MenuSubSel(cidx));
+                            }
+                            if resp.clicked() {
+                                acts.push(Act::Cmd(it.cmd));
+                                acts.push(Act::Menu(None));
+                                click_outside = false;
+                            }
+                            cy += smm.row_h;
+                        }
+                        Row::Sep => {
+                            paint_menu_separator(painter, pal, sub_rect, cy);
+                            cy += smm.sep_h;
+                        }
+                        Row::Submenu(_) => {
+                            cy += smm.row_h;
+                        }
+                    }
+                }
+            }
+        }
+
         let pointer = ui.input(|i| i.pointer.interact_pos());
         let clicked = ui.input(|i| i.pointer.primary_clicked());
         if clicked && click_outside {
             if let Some(p) = pointer {
-                if !rect.contains(p) && !bar.contains(p) {
+                let in_sub = sub_panel.is_some_and(|r| r.contains(p));
+                if !rect.contains(p) && !bar.contains(p) && !in_sub {
                     acts.push(Act::Menu(None));
                 }
             }
@@ -9972,23 +10365,31 @@ impl App {
 // Small helpers for menus
 // ---------------------------------------------------------------------------
 
-fn first_item(menu: &MenuDef) -> Option<usize> {
-    menu.rows.iter().position(|r| matches!(r, Row::Item(_)))
+fn first_in_rows(rows: &[Row]) -> Option<usize> {
+    rows.iter().position(|r| !matches!(r, Row::Sep))
 }
 
-fn step_item(menu: &MenuDef, from: usize, dir: i32) -> usize {
-    let n = menu.rows.len() as i32;
+fn step_in_rows(rows: &[Row], from: usize, dir: i32) -> usize {
+    let n = rows.len() as i32;
     if n == 0 {
         return 0;
     }
     let mut i = from as i32;
     for _ in 0..n {
         i = (i + dir).rem_euclid(n);
-        if matches!(menu.rows[i as usize], Row::Item(_)) {
+        if !matches!(rows[i as usize], Row::Sep) {
             return i as usize;
         }
     }
     from
+}
+
+fn first_item(menu: &MenuDef) -> Option<usize> {
+    first_in_rows(&menu.rows)
+}
+
+fn step_item(menu: &MenuDef, from: usize, dir: i32) -> usize {
+    step_in_rows(&menu.rows, from, dir)
 }
 
 fn file_mode_of(overlay: &Overlay) -> Option<FileMode> {
@@ -15295,6 +15696,8 @@ mod tests {
                 menus: menus(),
                 menu: None,
                 menu_sel: 0,
+                menu_sub: None,
+                menu_sub_sel: 0,
                 typing: Style::default(),
                 typeover: false,
                 theme_idx: 0,
@@ -15405,6 +15808,8 @@ mod tests {
                 menus: menus(),
                 menu: None,
                 menu_sel: 0,
+                menu_sub: None,
+                menu_sub_sel: 0,
                 typing: Style::default(),
                 typeover: false,
                 theme_idx: 0,
@@ -15510,6 +15915,65 @@ mod tests {
 
     #[test]
     fn menus_have_no_duplicate_commands_and_valid_unique_hotkeys() {
+        fn check_rows(
+            rows: &[Row],
+            menu_title: &str,
+            seen_cmds: &mut std::collections::HashSet<Cmd>,
+            total_items: &mut usize,
+        ) {
+            let mut seen_keys = std::collections::HashSet::new();
+            for row in rows {
+                match row {
+                    Row::Item(it) => {
+                        *total_items += 1;
+                        assert!(
+                            seen_cmds.insert(it.cmd),
+                            "duplicate command {:?} in menu {} ({})",
+                            it.cmd,
+                            menu_title,
+                            it.label
+                        );
+                        let ihk = it
+                            .hotkey_char()
+                            .unwrap_or_else(|| {
+                                panic!(
+                                    "invalid item hotkey on {} > {}",
+                                    menu_title, it.label
+                                )
+                            })
+                            .to_ascii_lowercase();
+                        assert!(
+                            seen_keys.insert(ihk),
+                            "duplicate item hotkey '{}' in menu {} ({})",
+                            ihk,
+                            menu_title,
+                            it.label
+                        );
+                    }
+                    Row::Submenu(sm) => {
+                        let shk = sm
+                            .hotkey_char()
+                            .unwrap_or_else(|| {
+                                panic!(
+                                    "invalid submenu hotkey on {} > {}",
+                                    menu_title, sm.label
+                                )
+                            })
+                            .to_ascii_lowercase();
+                        assert!(
+                            seen_keys.insert(shk),
+                            "duplicate item hotkey '{}' in menu {} ({})",
+                            shk,
+                            menu_title,
+                            sm.label
+                        );
+                        check_rows(&sm.rows, menu_title, seen_cmds, total_items);
+                    }
+                    Row::Sep => {}
+                }
+            }
+        }
+
         let all = menus();
         assert_eq!(
             all.iter().map(|m| m.title).collect::<Vec<_>>(),
@@ -15529,34 +15993,45 @@ mod tests {
                 mhk,
                 menu.title
             );
-            let mut seen_item_keys = std::collections::HashSet::new();
-            for row in &menu.rows {
-                if let Row::Item(it) = row {
-                    total_items += 1;
-                    assert!(
-                        seen_cmds.insert(it.cmd),
-                        "duplicate command {:?} in menu {} ({})",
-                        it.cmd,
-                        menu.title,
-                        it.label
-                    );
-                    let ihk = it
-                        .hotkey_char()
-                        .unwrap_or_else(|| {
-                            panic!("invalid item hotkey on {} > {}", menu.title, it.label)
-                        })
-                        .to_ascii_lowercase();
-                    assert!(
-                        seen_item_keys.insert(ihk),
-                        "duplicate item hotkey '{}' in menu {} ({})",
-                        ihk,
-                        menu.title,
-                        it.label
-                    );
-                }
-            }
+            check_rows(&menu.rows, menu.title, &mut seen_cmds, &mut total_items);
         }
         assert_eq!(total_items, 85, "expected 85 unique menu commands");
+    }
+
+    #[test]
+    fn layout_menu_is_grouped_into_submenus_so_it_does_not_shrink_text() {
+        let layout = menus()
+            .into_iter()
+            .find(|m| m.title == "Layout")
+            .expect("Layout menu");
+        let top_rows = layout
+            .rows
+            .iter()
+            .filter(|r| !matches!(r, Row::Sep))
+            .count();
+        assert_eq!(top_rows, 5, "Layout should stay a compact 5-row submenu menu");
+        assert!(layout.rows.iter().all(|r| matches!(r, Row::Submenu(_))));
+        let nested_commands = layout
+            .rows
+            .iter()
+            .map(|r| match r {
+                Row::Submenu(sm) => sm
+                    .rows
+                    .iter()
+                    .filter(|c| matches!(c, Row::Item(_)))
+                    .count(),
+                _ => 0,
+            })
+            .sum::<usize>();
+        assert_eq!(nested_commands, 21);
+        assert_eq!(
+            find_command_title(&menus(), Cmd::JustifyFull).as_deref(),
+            Some("Justify Full")
+        );
+        assert_eq!(
+            find_cmd_by_title(&menus(), "Table of Contents..."),
+            Some(Cmd::TableOfContents)
+        );
     }
 
     #[test]
@@ -15572,6 +16047,8 @@ mod tests {
                 menus: menus(),
                 menu: None,
                 menu_sel: 0,
+                menu_sub: None,
+                menu_sub_sel: 0,
                 typing: Style::default(),
                 typeover: false,
                 theme_idx: 0,
@@ -15727,6 +16204,8 @@ mod tests {
                 menus: menus(),
                 menu: None,
                 menu_sel: 0,
+                menu_sub: None,
+                menu_sub_sel: 0,
                 typing: Style::default(),
                 typeover: false,
                 theme_idx: 0,
