@@ -10,7 +10,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 const FOOTER: f32 = 34.0;
-const LINE_LEADING: f32 = 1.2;
+const LINE_LEADING: f32 = 1.25;
 
 pub fn line_height_for(size: f32, spacing: u8) -> f32 {
     size * LINE_LEADING * (spacing as f32 / 100.0)
@@ -261,6 +261,232 @@ fn measure_single_pt(
     })
 }
 
+#[derive(Clone, Debug)]
+pub struct TypoPart {
+    pub text: String,
+    pub style: Style,
+    pub pt: f32,
+    pub tracking: f32,
+    pub pre_gap: f32,
+}
+
+fn is_proportional_face(style: Style, base_font: usize) -> bool {
+    let picked = theme::urw_pick(style.font.unwrap_or(base_font), style);
+    let face = &theme::URW_FACES[picked];
+    face.is_ttf && !face.mono
+}
+
+fn is_opening_quote_context(prev: Option<char>) -> bool {
+    matches!(
+        prev,
+        None | Some(' ' | '\t' | '\n' | '\r' | '(' | '[' | '{' | '—' | '–' | '‘' | '“')
+    )
+}
+
+fn is_numeric_hyphen_chain(chars: &[char], idx: usize) -> bool {
+    let mut lo = idx;
+    while lo > 0 && (chars[lo - 1].is_ascii_digit() || chars[lo - 1] == '-') {
+        lo -= 1;
+    }
+    let mut hi = idx + 1;
+    while hi < chars.len() && (chars[hi].is_ascii_digit() || chars[hi] == '-') {
+        hi += 1;
+    }
+    let mut hyphens_between_digits = 0usize;
+    for k in lo..hi {
+        if chars[k] == '-'
+            && k > lo
+            && k + 1 < hi
+            && chars[k - 1].is_ascii_digit()
+            && chars[k + 1].is_ascii_digit()
+        {
+            hyphens_between_digits += 1;
+        }
+    }
+    hyphens_between_digits >= 2
+}
+
+/// Non-destructive smart punctuation for proportional serif/sans text
+/// (Bringhurst §5.2.1–5.2.2, §5.2.7, §5.4.1).
+pub fn typeset_plain_text(text: &str) -> String {
+    let raw: Vec<char> = text.chars().collect();
+    let mut out = String::with_capacity(text.len());
+    let mut prev_emitted: Option<char> = None;
+    let mut i = 0usize;
+    while i < raw.len() {
+        let c = raw[i];
+        if c == '-' && raw.get(i + 1) == Some(&'-') && raw.get(i + 2) == Some(&'-') {
+            out.push('—');
+            prev_emitted = Some('—');
+            i += 3;
+            continue;
+        }
+        if c == '-' && raw.get(i + 1) == Some(&'-') {
+            out.push('–');
+            prev_emitted = Some('–');
+            i += 2;
+            continue;
+        }
+        if c == '.' && raw.get(i + 1) == Some(&'.') && raw.get(i + 2) == Some(&'.') {
+            out.push('…');
+            prev_emitted = Some('…');
+            i += 3;
+            continue;
+        }
+        let ch = if c == '-'
+            && i > 0
+            && i + 1 < raw.len()
+            && raw[i - 1].is_ascii_digit()
+            && raw[i + 1].is_ascii_digit()
+            && !is_numeric_hyphen_chain(&raw, i)
+        {
+            '–'
+        } else if c == '"' {
+            if is_opening_quote_context(prev_emitted) {
+                '“'
+            } else {
+                '”'
+            }
+        } else if c == '\'' {
+            if is_opening_quote_context(prev_emitted)
+                && raw.get(i + 1).map(|n| n.is_ascii_digit()).unwrap_or(false)
+            {
+                '’'
+            } else if is_opening_quote_context(prev_emitted) {
+                '‘'
+            } else {
+                '’'
+            }
+        } else {
+            c
+        };
+        out.push(ch);
+        prev_emitted = Some(ch);
+        i += 1;
+    }
+    out
+}
+
+pub fn expand_typographic_parts(
+    text: &str,
+    style: Style,
+    size: f32,
+    base_size: u8,
+    base_font: usize,
+) -> Vec<TypoPart> {
+    if text.is_empty() {
+        return Vec::new();
+    }
+    let proportional = is_proportional_face(style, base_font);
+    if style.small_caps {
+        let base_pt = effective_pt(style, size, base_size);
+        let track = if proportional { base_pt * 0.055 } else { 0.0 };
+        let mut prev_ended_word = false;
+        return expand_small_caps(text, style, size, base_size)
+            .into_iter()
+            .map(|(part, st, pt)| {
+                let starts_word = part
+                    .chars()
+                    .next()
+                    .map(|c| !c.is_whitespace())
+                    .unwrap_or(false);
+                let pre_gap = if prev_ended_word && starts_word {
+                    track
+                } else {
+                    0.0
+                };
+                prev_ended_word = part
+                    .chars()
+                    .last()
+                    .map(|c| !c.is_whitespace())
+                    .unwrap_or(false);
+                TypoPart {
+                    text: part,
+                    style: st,
+                    pt,
+                    tracking: track,
+                    pre_gap,
+                }
+            })
+            .collect();
+    }
+    if style.superscript {
+        return vec![TypoPart {
+            text: text.to_string(),
+            style,
+            pt: effective_pt(style, size, base_size),
+            tracking: 0.0,
+            pre_gap: if proportional {
+                normal_pt(style, size, base_size) * 0.05
+            } else {
+                0.0
+            },
+        }];
+    }
+    let pt = effective_pt(style, size, base_size);
+    if !proportional || style.subscript {
+        return vec![TypoPart {
+            text: text.to_string(),
+            style,
+            pt,
+            tracking: 0.0,
+            pre_gap: 0.0,
+        }];
+    }
+
+    // Track runs of 3+ consecutive uppercase letters at +5% (Bringhurst §2.1.6).
+    let chars: Vec<char> = text.chars().collect();
+    let mut parts: Vec<TypoPart> = Vec::new();
+    let mut norm = String::new();
+    let mut i = 0usize;
+    while i < chars.len() {
+        if chars[i].is_alphabetic() && chars[i].is_uppercase() {
+            let mut j = i;
+            while j < chars.len() && chars[j].is_alphabetic() && chars[j].is_uppercase() {
+                j += 1;
+            }
+            if j - i >= 3 {
+                if !norm.is_empty() {
+                    parts.push(TypoPart {
+                        text: std::mem::take(&mut norm),
+                        style,
+                        pt,
+                        tracking: 0.0,
+                        pre_gap: 0.0,
+                    });
+                }
+                let caps: String = chars[i..j].iter().collect();
+                parts.push(TypoPart {
+                    text: caps,
+                    style,
+                    pt,
+                    tracking: pt * 0.05,
+                    pre_gap: 0.0,
+                });
+                i = j;
+                continue;
+            }
+            for &ch in &chars[i..j] {
+                norm.push(ch);
+            }
+            i = j;
+        } else {
+            norm.push(chars[i]);
+            i += 1;
+        }
+    }
+    if !norm.is_empty() {
+        parts.push(TypoPart {
+            text: norm,
+            style,
+            pt,
+            tracking: 0.0,
+            pre_gap: 0.0,
+        });
+    }
+    parts
+}
+
 fn measure(
     ctx: &egui::Context,
     text: &str,
@@ -272,9 +498,12 @@ fn measure(
     if text.is_empty() {
         return 0.0;
     }
-    expand_small_caps(text, style, size, base_size)
+    expand_typographic_parts(text, style, size, base_size, base_font)
         .into_iter()
-        .map(|(part, st, pt)| measure_single_pt(ctx, &part, st, pt, base_font))
+        .map(|p| {
+            let char_gaps = p.text.chars().count().saturating_sub(1) as f32 * p.tracking;
+            p.pre_gap + measure_single_pt(ctx, &p.text, p.style, p.pt, base_font) + char_gaps
+        })
         .sum()
 }
 
@@ -333,19 +562,109 @@ fn runs_from_chars(
     start: usize,
     end: usize,
     fn_labels: &HashMap<u32, String>,
+    base_font: usize,
 ) -> Vec<Run> {
+    let raw: Vec<char> = chars.iter().map(|c| c.c).collect();
+    let mut prev_emitted: Option<char> = start
+        .checked_sub(1)
+        .and_then(|i| chars.get(i))
+        .map(|c| c.c);
     let mut runs: Vec<Run> = Vec::new();
-    for ch in &chars[start..end] {
+    let mut i = start;
+    while i < end {
+        let ch = chars[i];
         if let Some(id) = model::footnote_id_of(ch.c) {
             let lbl = fn_labels
                 .get(&id)
                 .map(|s| s.as_str())
                 .unwrap_or("1");
             push_run(&mut runs, lbl, fn_sup_style(ch.style));
+            prev_emitted = lbl.chars().last();
+            i += 1;
+            continue;
+        }
+        let proportional = is_proportional_face(ch.style, base_font);
+        if proportional {
+            let same_style = |idx: usize| -> bool {
+                idx < end
+                    && model::footnote_id_of(chars[idx].c).is_none()
+                    && chars[idx].style == ch.style
+            };
+            if ch.c == '-'
+                && same_style(i + 1)
+                && same_style(i + 2)
+                && chars[i + 1].c == '-'
+                && chars[i + 2].c == '-'
+            {
+                push_run(&mut runs, "—", ch.style);
+                prev_emitted = Some('—');
+                i += 3;
+                continue;
+            }
+            if ch.c == '-' && same_style(i + 1) && chars[i + 1].c == '-' {
+                push_run(&mut runs, "–", ch.style);
+                prev_emitted = Some('–');
+                i += 2;
+                continue;
+            }
+            if ch.c == '.'
+                && same_style(i + 1)
+                && same_style(i + 2)
+                && chars[i + 1].c == '.'
+                && chars[i + 2].c == '.'
+            {
+                push_run(&mut runs, "…", ch.style);
+                prev_emitted = Some('…');
+                i += 3;
+                continue;
+            }
+            let out_ch = if ch.c == '-'
+                && i > 0
+                && i + 1 < chars.len()
+                && raw[i - 1].is_ascii_digit()
+                && raw[i + 1].is_ascii_digit()
+                && !is_numeric_hyphen_chain(&raw, i)
+            {
+                '–'
+            } else if ch.c == '"' {
+                if is_opening_quote_context(prev_emitted) {
+                    '“'
+                } else {
+                    '”'
+                }
+            } else if ch.c == '\'' {
+                if is_opening_quote_context(prev_emitted)
+                    && raw.get(i + 1).map(|n| n.is_ascii_digit()).unwrap_or(false)
+                {
+                    '’'
+                } else if is_opening_quote_context(prev_emitted) {
+                    '‘'
+                } else {
+                    '’'
+                }
+            } else {
+                ch.c
+            };
+            // Upright roman parentheses & brackets inside italic runs (Bringhurst §5.3.2).
+            let out_style = if ch.style.italic
+                && matches!(out_ch, '(' | ')' | '[' | ']' | '{' | '}')
+            {
+                Style {
+                    italic: false,
+                    ..ch.style
+                }
+            } else {
+                ch.style
+            };
+            let mut buf = [0u8; 4];
+            push_run(&mut runs, out_ch.encode_utf8(&mut buf), out_style);
+            prev_emitted = Some(out_ch);
         } else {
             let mut buf = [0u8; 4];
             push_run(&mut runs, ch.c.encode_utf8(&mut buf), ch.style);
+            prev_emitted = Some(ch.c);
         }
+        i += 1;
     }
     runs
 }
@@ -415,7 +734,7 @@ fn measure_chars(
     if start >= end {
         return 0.0;
     }
-    let mut runs = runs_from_chars(chars, start, end, fn_labels);
+    let mut runs = runs_from_chars(chars, start, end, fn_labels, base_font);
     measure_runs(ctx, &mut runs, size, base_font, base_size)
 }
 
@@ -699,7 +1018,7 @@ fn build_tab_segments(
     while first_tab < end && chars[first_tab].c != '\t' {
         first_tab += 1;
     }
-    let mut head_runs = runs_from_chars(chars, i, first_tab, fn_labels);
+    let mut head_runs = runs_from_chars(chars, i, first_tab, fn_labels, base_font);
     let head_w = measure_runs(ctx, &mut head_runs, size, base_font, base_size);
     segs.push(TabSegmentLayout {
         x: cur_x,
@@ -718,7 +1037,7 @@ fn build_tab_segments(
         while i < end && chars[i].c != '\t' {
             i += 1;
         }
-        let mut runs = runs_from_chars(chars, seg_start, i, fn_labels);
+        let mut runs = runs_from_chars(chars, seg_start, i, fn_labels, base_font);
         let seg_w = measure_runs(ctx, &mut runs, size, base_font, base_size);
 
         let cur_in = (cur_x - indent).max(0.0) / 72.0;
@@ -869,6 +1188,7 @@ fn flush_line(
     width: &mut f32,
     align: Align,
     indent: f32,
+    usable: f32,
     justify: bool,
     tab_segments: Option<Vec<TabSegmentLayout>>,
     para: usize,
@@ -888,9 +1208,22 @@ fn flush_line(
     } else {
         0.0
     };
-    let justify_parts = (justify && tab_segments.is_none()).then(|| {
+    let mut justify_final = justify && tab_segments.is_none();
+    let justify_parts = justify_final.then(|| {
         split_justified_runs(&runs, |t, st| measure(ctx, t, st, size, base_font, base_size))
     });
+    // River guard (Bringhurst §2.1.1): refuse to stretch sparse lines whose
+    // extra gap per space would exceed 3.2x the font's normal space width.
+    if let Some(parts) = &justify_parts {
+        if !parts.gaps.is_empty() {
+            let target_w = (usable - indent).max(0.0);
+            let space_w = measure_single_pt(ctx, " ", Style::default(), size, base_font).max(2.0);
+            let extra = (target_w - exact_w).max(0.0) / parts.gaps.len() as f32;
+            if extra > space_w * 3.2 {
+                justify_final = false;
+            }
+        }
+    }
     page.items.push(PageItem::Text {
         y: *y,
         line: Line {
@@ -898,8 +1231,8 @@ fn flush_line(
             align,
             indent,
             width: exact_w,
-            justify: justify && tab_segments.is_none(),
-            justify_parts,
+            justify: justify_final,
+            justify_parts: justify_final.then_some(justify_parts).flatten(),
             tab_segments,
             para,
             start,
@@ -926,11 +1259,14 @@ fn layout_footnote_entries(
         return (Vec::new(), 0.0);
     }
     let fn_pt = (size - 2.0).clamp(8.0, 11.0);
-    let fn_line_h = fn_pt * 1.2;
+    let fn_line_h = fn_pt * 1.25;
     let empty_labels = HashMap::new();
     let mut out = Vec::new();
     let mut y = 0.0f32;
-    for (_, label, text) in entries {
+    for (entry_idx, (_, label, text)) in entries.iter().enumerate() {
+        if entry_idx > 0 {
+            y += 2.5;
+        }
         let prefix = format!("{}. ", label);
         let prefix_w = measure(ctx, &prefix, Style::default(), fn_pt, base_font, base_size);
         let avail = (usable - prefix_w).max(fn_pt * 4.0);
@@ -945,7 +1281,7 @@ fn layout_footnote_entries(
                 .collect();
             let ranges = wrap_measured(ctx, &chars, avail, fn_pt, base_font, base_size, &empty_labels);
             for (a, b) in ranges {
-                let mut runs = runs_from_chars(&chars, a, b, &empty_labels);
+                let mut runs = runs_from_chars(&chars, a, b, &empty_labels, base_font);
                 measure_runs(ctx, &mut runs, fn_pt, base_font, base_size);
                 out.push(FootnoteLine {
                     y_from_top: y,
@@ -1226,19 +1562,28 @@ pub fn build(ctx: &egui::Context, doc: &Doc, title: &str) -> Preview {
                         let cell = &row[col_idx];
                         let mut cell_lines = Vec::with_capacity(ranges.len());
                         for (start, end, is_last) in ranges {
-                            let mut runs = runs_from_chars(&cell.chars, start, end, final_labels);
+                            let mut runs = runs_from_chars(&cell.chars, start, end, final_labels, base_font);
                             let width = measure_runs(ctx, &mut runs, size, base_font, base_size);
-                            let justify = align == Align::Full && !is_last;
+                            let mut justify = align == Align::Full && !is_last;
                             let justify_parts = justify.then(|| {
                                 split_justified_runs(&runs, |t, st| {
                                     measure(ctx, t, st, size, base_font, base_size)
                                 })
                             });
+                            if let Some(parts) = &justify_parts {
+                                if !parts.gaps.is_empty() {
+                                    let space_w = measure_single_pt(ctx, " ", Style::default(), size, base_font).max(2.0);
+                                    let extra = (_inner_w - width).max(0.0) / parts.gaps.len() as f32;
+                                    if extra > space_w * 3.2 {
+                                        justify = false;
+                                    }
+                                }
+                            }
                             cell_lines.push(CellLine {
                                 runs,
                                 width,
                                 justify,
-                                justify_parts,
+                                justify_parts: justify.then_some(justify_parts).flatten(),
                             });
                         }
                         TableCellLayout {
@@ -1272,7 +1617,15 @@ pub fn build(ctx: &egui::Context, doc: &Doc, title: &str) -> Preview {
         let para_base = doc.para_base_style(para_index);
         let eff_align = doc.effective_align(para_index);
         let eff_indent = doc.effective_indent(para_index);
-        let eff_space_after = doc.effective_space_after(para_index);
+        let mut eff_space_after = doc.effective_space_after(para_index);
+        if para.space_after == 0
+            && matches!(para.style_name.as_deref(), Some("Code" | "Block Quote"))
+            && doc.paras.get(para_index + 1).is_some_and(|next| {
+                next.style_name == para.style_name && !next.chars.is_empty()
+            })
+        {
+            eff_space_after = 0;
+        }
         let resolved_chars: Vec<Ch> = para
             .chars
             .iter()
@@ -1316,27 +1669,30 @@ pub fn build(ctx: &egui::Context, doc: &Doc, title: &str) -> Preview {
             &global_fn_labels,
         );
         let line_count = ranges.len();
-        for (line_no, &(start, end)) in ranges.iter().enumerate() {
-            let line_fn_ids = collect_fn_ids(&resolved_chars, start, end);
-            let tmp_runs = runs_from_chars(&resolved_chars, start, end, &global_fn_labels);
-            let max_size = line_font_size(&tmp_runs, size, base_size);
-            let this_line_h = line_height_for(max_size, doc.spacing);
-            let next_fn_h = if line_fn_ids.is_empty() {
-                current_fn_block_h
-            } else {
-                footnote_height_for(
-                    ctx,
-                    &page_footnotes,
-                    &line_fn_ids,
-                    doc,
-                    usable,
-                    size,
-                    base_font,
-                    base_size,
-                )
-                .max(current_fn_block_h)
-            };
-            if y + this_line_h + next_fn_h > bottom && !page.is_empty() {
+        let line_meta: Vec<(Vec<u32>, f32, f32)> = ranges
+            .iter()
+            .map(|&(start, end)| {
+                let ids = collect_fn_ids(&resolved_chars, start, end);
+                let tmp_runs = runs_from_chars(&resolved_chars, start, end, &global_fn_labels, base_font);
+                let ms = line_font_size(&tmp_runs, size, base_size);
+                (ids, ms, line_height_for(ms, doc.spacing))
+            })
+            .collect();
+        let total_para_h: f32 = line_meta.iter().map(|m| m.2).sum();
+        let space_after_pt = if eff_space_after > 0 {
+            line_h * (eff_space_after as f32 / 4.0)
+        } else {
+            0.0
+        };
+
+        // Keep headings with following content (Bringhurst §2.4.8).
+        let is_heading = is_heading_para(doc, para_index);
+        let has_next_content = doc.paras.iter().skip(para_index + 1).any(|np| {
+            np.table.is_some() || !np.chars.is_empty()
+        });
+        if !page.is_empty() && is_heading && has_next_content {
+            let need = total_para_h + space_after_pt + 2.0 * line_h;
+            if y + need + current_fn_block_h > bottom {
                 finish_page(
                     &mut pages,
                     &mut page,
@@ -1347,7 +1703,111 @@ pub fn build(ctx: &egui::Context, doc: &Doc, title: &str) -> Preview {
                     &mut current_fn_block_h,
                 );
             }
-            for &id in &line_fn_ids {
+        } else if !page.is_empty() && line_count >= 2 {
+            // Orphan protection: never leave line 0 of a multi-line paragraph alone.
+            // Keep 2- and 3-line paragraphs wholly intact across page breaks.
+            let check_lines = if line_count <= 3 { line_count } else { 2 };
+            let mut need_h = 0.0f32;
+            let mut ids: Vec<u32> = Vec::new();
+            for (l_ids, _, lh) in line_meta.iter().take(check_lines) {
+                need_h += *lh;
+                for &id in l_ids {
+                    if !ids.contains(&id) {
+                        ids.push(id);
+                    }
+                }
+            }
+            let fn_h = if ids.is_empty() {
+                current_fn_block_h
+            } else {
+                footnote_height_for(
+                    ctx,
+                    &page_footnotes,
+                    &ids,
+                    doc,
+                    usable,
+                    size,
+                    base_font,
+                    base_size,
+                )
+                .max(current_fn_block_h)
+            };
+            if y + need_h + fn_h > bottom {
+                finish_page(
+                    &mut pages,
+                    &mut page,
+                    &mut y,
+                    &mut page_footnotes,
+                    &mut page_fn_labels,
+                    &mut page_fn_counter,
+                    &mut current_fn_block_h,
+                );
+            }
+        }
+
+        let mut lines_on_this_page = 0usize;
+        for (line_no, &(start, end)) in ranges.iter().enumerate() {
+            let (ref line_fn_ids, max_size, this_line_h) = line_meta[line_no];
+            let next_fn_h = if line_fn_ids.is_empty() {
+                current_fn_block_h
+            } else {
+                footnote_height_for(
+                    ctx,
+                    &page_footnotes,
+                    line_fn_ids,
+                    doc,
+                    usable,
+                    size,
+                    base_font,
+                    base_size,
+                )
+                .max(current_fn_block_h)
+            };
+            // Widow protection: move the penultimate line onto the next page
+            // together with the final line instead of stranding the last line alone.
+            let widow_break = !page.is_empty()
+                && line_count >= 4
+                && line_no == line_count - 2
+                && lines_on_this_page >= 2
+                && y + this_line_h + next_fn_h <= bottom
+                && {
+                    let (ref last_ids, _, last_h) = line_meta[line_no + 1];
+                    let mut combined = line_fn_ids.clone();
+                    for &id in last_ids {
+                        if !combined.contains(&id) {
+                            combined.push(id);
+                        }
+                    }
+                    let last2_fn_h = if combined.is_empty() {
+                        current_fn_block_h
+                    } else {
+                        footnote_height_for(
+                            ctx,
+                            &page_footnotes,
+                            &combined,
+                            doc,
+                            usable,
+                            size,
+                            base_font,
+                            base_size,
+                        )
+                        .max(current_fn_block_h)
+                    };
+                    y + this_line_h + last_h + last2_fn_h > bottom
+                };
+            if (widow_break || y + this_line_h + next_fn_h > bottom) && !page.is_empty() {
+                finish_page(
+                    &mut pages,
+                    &mut page,
+                    &mut y,
+                    &mut page_footnotes,
+                    &mut page_fn_labels,
+                    &mut page_fn_counter,
+                    &mut current_fn_block_h,
+                );
+                lines_on_this_page = 0;
+            }
+            for &id in line_fn_ids {
                 if !page_footnotes.iter().any(|(eid, _, _)| *eid == id) {
                     if let Some(fn_item) = doc.footnote_by_id(id) {
                         let lbl = if doc.footnote_opts.restart_each_page {
@@ -1422,7 +1882,7 @@ pub fn build(ctx: &egui::Context, doc: &Doc, title: &str) -> Preview {
                     tab_segments = Some(segs);
                 }
             } else {
-                runs = runs_from_chars(&resolved_chars, start, end, active_labels);
+                runs = runs_from_chars(&resolved_chars, start, end, active_labels, base_font);
             }
             let mut width = 0.0f32;
             flush_line(
@@ -1431,6 +1891,7 @@ pub fn build(ctx: &egui::Context, doc: &Doc, title: &str) -> Preview {
                 &mut width,
                 eff_align,
                 line_indent,
+                usable,
                 justify,
                 tab_segments,
                 para_index,
@@ -1444,9 +1905,10 @@ pub fn build(ctx: &egui::Context, doc: &Doc, title: &str) -> Preview {
                 base_font,
                 base_size,
             );
+            lines_on_this_page += 1;
         }
-        if eff_space_after > 0 {
-            y += line_h * (eff_space_after as f32 / 4.0);
+        if space_after_pt > 0.0 {
+            y += space_after_pt;
         }
     }
 
@@ -1467,6 +1929,8 @@ pub fn build(ctx: &egui::Context, doc: &Doc, title: &str) -> Preview {
     }
 
     // Populate headers, footers, and configurable page numbers now that total_pages is known.
+    let prop_margins = is_proportional_face(Style::default(), base_font);
+    let shape_margin = |s: String| if prop_margins { typeset_plain_text(&s) } else { s };
     let total_pages = pages.len();
     let hdr_y = (margin_top * 0.45).clamp(16.0, 42.0);
     let ftr_y = paper_h - (margin_bottom * 0.48).clamp(18.0, 38.0);
@@ -1477,7 +1941,7 @@ pub fn build(ctx: &egui::Context, doc: &Doc, title: &str) -> Preview {
             let mut emitted_hdr = false;
             if !doc.header_a.is_empty() && doc.header_a.pages.matches(p1) {
                 pg.margin_texts.push(MarginText {
-                    text: doc.header_a.render_text(p_idx, total_pages, &doc.page_numbering),
+                    text: shape_margin(doc.header_a.render_text(p_idx, total_pages, &doc.page_numbering)),
                     align: doc.header_a.align,
                     y_from_top: hdr_y,
                     size: 9.5,
@@ -1488,7 +1952,7 @@ pub fn build(ctx: &egui::Context, doc: &Doc, title: &str) -> Preview {
             }
             if !doc.header_b.is_empty() && doc.header_b.pages.matches(p1) {
                 pg.margin_texts.push(MarginText {
-                    text: doc.header_b.render_text(p_idx, total_pages, &doc.page_numbering),
+                    text: shape_margin(doc.header_b.render_text(p_idx, total_pages, &doc.page_numbering)),
                     align: doc.header_b.align,
                     y_from_top: if emitted_hdr { hdr_y + 12.0 } else { hdr_y },
                     size: 9.5,
@@ -1501,7 +1965,7 @@ pub fn build(ctx: &egui::Context, doc: &Doc, title: &str) -> Preview {
             let mut emitted_ftr = false;
             if !doc.footer_a.is_empty() && doc.footer_a.pages.matches(p1) {
                 pg.margin_texts.push(MarginText {
-                    text: doc.footer_a.render_text(p_idx, total_pages, &doc.page_numbering),
+                    text: shape_margin(doc.footer_a.render_text(p_idx, total_pages, &doc.page_numbering)),
                     align: doc.footer_a.align,
                     y_from_top: ftr_y,
                     size: 9.5,
@@ -1512,7 +1976,7 @@ pub fn build(ctx: &egui::Context, doc: &Doc, title: &str) -> Preview {
             }
             if !doc.footer_b.is_empty() && doc.footer_b.pages.matches(p1) {
                 pg.margin_texts.push(MarginText {
-                    text: doc.footer_b.render_text(p_idx, total_pages, &doc.page_numbering),
+                    text: shape_margin(doc.footer_b.render_text(p_idx, total_pages, &doc.page_numbering)),
                     align: doc.footer_b.align,
                     y_from_top: if emitted_ftr { ftr_y - 12.0 } else { ftr_y },
                     size: 9.5,
@@ -1567,6 +2031,26 @@ pub fn build(ctx: &egui::Context, doc: &Doc, title: &str) -> Preview {
         margin_left,
         margin_right,
     }
+}
+
+fn is_heading_para(doc: &Doc, para_index: usize) -> bool {
+    let para = &doc.paras[para_index];
+    if para.table.is_some() || para.chars.is_empty() {
+        return false;
+    }
+    if matches!(
+        para.style_name.as_deref(),
+        Some("Title" | "Subtitle" | "Heading 1" | "Heading 2" | "Heading 3")
+    ) {
+        return true;
+    }
+    let para_base = doc.para_base_style(para_index);
+    let first_sz = para
+        .chars
+        .first()
+        .map(|c| model::merge_style(para_base, c.style).size)
+        .unwrap_or(para_base.size);
+    first_sz.map(|s| s > doc.base_size).unwrap_or(false)
 }
 
 pub fn build_for_test(doc: &Doc) -> Preview {
@@ -1677,11 +2161,17 @@ pub fn draw(
                                 let row_h = ctx.fonts(|f| f.row_height(&base_font_id));
                                 match seg.leader {
                                     TabLeader::Dots => {
-                                        let step = (5.5 * scale).max(3.5);
-                                        let mut px = lx0;
-                                        while px < lx1 - 1.0 {
+                                        // Grid-aligned open dot leaders (Bringhurst §2.1.10).
+                                        let grid_pt = 7.5_f32;
+                                        let abs_x0 = preview.margin_left + seg.leader_x0;
+                                        let abs_x1 = preview.margin_left + seg.leader_x1;
+                                        let mut gx = (abs_x0 / grid_pt).ceil() * grid_pt;
+                                        if gx < abs_x0 {
+                                            gx = abs_x0;
+                                        }
+                                        while gx < abs_x1 - 1.0 {
                                             clip.text(
-                                                Pos2::new(px, y + row_h * 0.58),
+                                                Pos2::new(paper.left() + gx * scale, y + row_h * 0.58),
                                                 Align2::LEFT_CENTER,
                                                 ".",
                                                 FontId::new(
@@ -1690,7 +2180,7 @@ pub fn draw(
                                                 ),
                                                 pal.paper_dim,
                                             );
-                                            px += step;
+                                            gx += grid_pt;
                                         }
                                     }
                                     TabLeader::Dashes => {
@@ -1830,14 +2320,14 @@ pub fn draw(
                 }
             }
         }
-        // Footnote separator rule and footnote lines.
+        // Footnote separator rule and footnote lines (delicate 0.4pt hairline).
         if let Some((rule_y, x0, x1)) = page.footnote_rule {
             let ry = paper.top() + rule_y * scale;
             let rx0 = paper.left() + (preview.margin_left + x0) * scale;
             let rx1 = paper.left() + (preview.margin_left + x1) * scale;
             clip.line_segment(
                 [Pos2::new(rx0, ry), Pos2::new(rx1, ry)],
-                Stroke::new((0.6 * scale).max(0.6), pal.paper_ink),
+                Stroke::new((0.4 * scale).max(0.45), pal.paper_ink),
             );
         }
         for fl in &page.footnote_lines {
@@ -1893,7 +2383,33 @@ pub fn draw(
                     Align2::RIGHT_TOP,
                 ),
             };
-            clip.text(Pos2::new(mx, my), align2, &mt.text, font, color);
+            let picked = theme::urw_pick(preview.base_font, style);
+            if text_has_composed_fraction(picked, &mt.text) {
+                let fam = theme::urw_family(preview.base_font, style);
+                let w = measure_part_screen_width(ctx, picked, &fam, &mt.text, mt.size, 0.0, scale);
+                let mx = match mt.align {
+                    Align::Left | Align::Full => paper.left() + preview.margin_left * scale,
+                    Align::Center => paper.center().x - w * 0.5,
+                    Align::Right => paper.right() - preview.margin_right * scale - w,
+                };
+                draw_part_text(
+                    ctx,
+                    &clip,
+                    picked,
+                    &fam,
+                    &mt.text,
+                    mt.size,
+                    0.0,
+                    Stroke::NONE,
+                    Stroke::NONE,
+                    color,
+                    mx,
+                    my,
+                    scale,
+                );
+            } else {
+                clip.text(Pos2::new(mx, my), align2, &mt.text, font, color);
+            }
         }
     }
 
@@ -1981,6 +2497,194 @@ fn screen_space_run_width(
     ctx.fonts(|f| f.glyph_width(&font_id, ' ')) * count
 }
 
+fn text_has_composed_fraction(picked_idx: usize, text: &str) -> bool {
+    text.chars()
+        .any(|ch| theme::compose_fraction(picked_idx, ch, 12.0).is_some())
+}
+
+fn runs_need_parts(runs: &[Run], preview: &Preview) -> bool {
+    runs.iter().any(|r| {
+        if r.style.superscript || r.style.subscript || r.style.small_caps {
+            return true;
+        }
+        let picked_idx = theme::urw_pick(r.style.font.unwrap_or(preview.base_font), r.style);
+        if text_has_composed_fraction(picked_idx, &r.text) {
+            return true;
+        }
+        let parts = expand_typographic_parts(
+            &r.text,
+            r.style,
+            preview.size,
+            preview.base_size,
+            preview.base_font,
+        );
+        parts
+            .iter()
+            .any(|p| p.tracking.abs() > 1e-4 || p.pre_gap.abs() > 1e-4)
+    })
+}
+
+enum TextPiece {
+    Plain(String),
+    Fraction(theme::ComposedFraction),
+}
+
+fn split_composed_fractions(picked_idx: usize, text: &str, pt: f32) -> Vec<TextPiece> {
+    let mut pieces: Vec<TextPiece> = Vec::new();
+    for ch in text.chars() {
+        if let Some(cf) = theme::compose_fraction(picked_idx, ch, pt) {
+            pieces.push(TextPiece::Fraction(cf));
+        } else if let Some(TextPiece::Plain(buf)) = pieces.last_mut() {
+            buf.push(ch);
+        } else {
+            pieces.push(TextPiece::Plain(ch.to_string()));
+        }
+    }
+    pieces
+}
+
+fn measure_part_screen_width(
+    ctx: &egui::Context,
+    picked_idx: usize,
+    fam: &egui::FontFamily,
+    text: &str,
+    pt: f32,
+    tracking: f32,
+    scale: f32,
+) -> f32 {
+    let pieces = split_composed_fractions(picked_idx, text, pt);
+    let fid = FontId::new(pt * scale, fam.clone());
+    let mut w = 0.0_f32;
+    let count = pieces.len();
+    for (idx, piece) in pieces.into_iter().enumerate() {
+        match piece {
+            TextPiece::Plain(buf) => {
+                let mut job = egui::text::LayoutJob::default();
+                job.append(
+                    &buf,
+                    0.0,
+                    egui::TextFormat {
+                        font_id: fid.clone(),
+                        color: Color32::WHITE,
+                        extra_letter_spacing: tracking * scale,
+                        ..Default::default()
+                    },
+                );
+                w += ctx.fonts(|f| f.layout_job(job).size().x);
+            }
+            TextPiece::Fraction(cf) => {
+                w += cf.width * scale;
+            }
+        }
+        if idx + 1 < count && tracking.abs() > 1e-4 {
+            w += tracking * scale;
+        }
+    }
+    w
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_part_text(
+    ctx: &egui::Context,
+    clip: &egui::Painter,
+    picked_idx: usize,
+    fam: &egui::FontFamily,
+    text: &str,
+    pt: f32,
+    tracking: f32,
+    underline: Stroke,
+    strikethrough: Stroke,
+    color: Color32,
+    x: f32,
+    y: f32,
+    scale: f32,
+) -> f32 {
+    let pieces = split_composed_fractions(picked_idx, text, pt);
+    let fid = FontId::new(pt * scale, fam.clone());
+    let row_h = ctx.fonts(|f| f.row_height(&fid));
+    let mut cx = x;
+    let count = pieces.len();
+    for (idx, piece) in pieces.into_iter().enumerate() {
+        match piece {
+            TextPiece::Plain(buf) => {
+                let mut job = egui::text::LayoutJob::default();
+                job.append(
+                    &buf,
+                    0.0,
+                    egui::TextFormat {
+                        font_id: fid.clone(),
+                        color,
+                        underline,
+                        strikethrough,
+                        extra_letter_spacing: tracking * scale,
+                        ..Default::default()
+                    },
+                );
+                let galley = ctx.fonts(|f| f.layout_job(job));
+                let gw = galley.size().x;
+                clip.galley(Pos2::new(cx, y), galley, color);
+                cx += gw;
+            }
+            TextPiece::Fraction(cf) => {
+                let fw = cf.width * scale;
+                let digit_fid = FontId::new(cf.digit_pt * scale, fam.clone());
+                let slash_fid = FontId::new(cf.slash_pt * scale, fam.clone());
+                let digit_row_h = ctx.fonts(|f| f.row_height(&digit_fid));
+                let slash_row_h = ctx.fonts(|f| f.row_height(&slash_fid));
+                let num_y = y + (row_h - digit_row_h) * 0.81 - cf.num_rise * scale;
+                let slash_y = y + (row_h - slash_row_h) * 0.81 - cf.slash_rise * scale;
+                let den_y = y + (row_h - digit_row_h) * 0.81 + cf.den_drop * scale;
+                clip.text(
+                    Pos2::new(cx + cf.num_dx * scale, num_y),
+                    Align2::LEFT_TOP,
+                    cf.num,
+                    digit_fid.clone(),
+                    color,
+                );
+                clip.text(
+                    Pos2::new(cx + cf.slash_dx * scale, slash_y),
+                    Align2::LEFT_TOP,
+                    cf.slash,
+                    slash_fid,
+                    color,
+                );
+                if let Some(step) = cf.mono_den_step {
+                    for (k, dch) in cf.den.chars().enumerate() {
+                        clip.text(
+                            Pos2::new(cx + (cf.den_dx + k as f32 * step) * scale, den_y),
+                            Align2::LEFT_TOP,
+                            dch,
+                            digit_fid.clone(),
+                            color,
+                        );
+                    }
+                } else {
+                    clip.text(
+                        Pos2::new(cx + cf.den_dx * scale, den_y),
+                        Align2::LEFT_TOP,
+                        cf.den,
+                        digit_fid,
+                        color,
+                    );
+                }
+                if underline != Stroke::NONE {
+                    let uy = y + row_h * 0.92;
+                    clip.line_segment([Pos2::new(cx, uy), Pos2::new(cx + fw, uy)], underline);
+                }
+                if strikethrough != Stroke::NONE {
+                    let sy = y + row_h * 0.52;
+                    clip.line_segment([Pos2::new(cx, sy), Pos2::new(cx + fw, sy)], strikethrough);
+                }
+                cx += fw;
+            }
+        }
+        if idx + 1 < count && tracking.abs() > 1e-4 {
+            cx += tracking * scale;
+        }
+    }
+    cx - x
+}
+
 #[allow(clippy::too_many_arguments)]
 fn draw_simple_galley(
     ctx: &egui::Context,
@@ -1992,10 +2696,7 @@ fn draw_simple_galley(
     scale: f32,
     pal: &Palette,
 ) {
-    let has_special = runs
-        .iter()
-        .any(|r| r.style.superscript || r.style.subscript || r.style.small_caps);
-    if !has_special {
+    if !runs_need_parts(runs, preview) {
         let mut job = egui::text::LayoutJob::default();
         for run in runs {
             job.append(&run.text, 0.0, text_format(run.style, preview, scale, pal));
@@ -2016,45 +2717,52 @@ fn draw_simple_galley(
             continue;
         }
         let n_pt = normal_pt(run.style, preview.size, preview.base_size) * scale;
-        let parts = expand_small_caps(&run.text, run.style, preview.size, preview.base_size);
+        let parts = expand_typographic_parts(
+            &run.text,
+            run.style,
+            preview.size,
+            preview.base_size,
+            preview.base_font,
+        );
         let font_idx = run.style.font.unwrap_or(preview.base_font);
+        let picked_idx = theme::urw_pick(font_idx, run.style);
         let fam = theme::urw_family(font_idx, run.style);
-        for (part, st, pt) in parts {
-            let s_pt = pt * scale;
-            let underline = if st.underline {
+        for p in parts {
+            cx += p.pre_gap * scale;
+            let s_pt = p.pt * scale;
+            let underline = if p.style.underline {
                 Stroke::new((preview.size * scale * 0.055).max(0.6), pal.paper_ink)
             } else {
                 Stroke::NONE
             };
-            let strikethrough = if st.strikeout {
+            let strikethrough = if p.style.strikeout {
                 Stroke::new((preview.size * scale * 0.055).max(0.6), pal.paper_ink)
             } else {
                 Stroke::NONE
             };
-            let mut job = egui::text::LayoutJob::default();
-            job.append(
-                &part,
-                0.0,
-                egui::TextFormat {
-                    font_id: FontId::new(s_pt, fam.clone()),
-                    color: pal.paper_ink,
-                    underline,
-                    strikethrough,
-                    ..Default::default()
-                },
-            );
-            let galley = ctx.fonts(|f| f.layout_job(job));
-            let gw = galley.size().x;
-            let gh = galley.size().y;
-            let dy = if st.superscript {
+            let gh = ctx.fonts(|f| f.row_height(&FontId::new(s_pt, fam.clone())));
+            let dy = if p.style.superscript {
                 -0.14 * n_pt
-            } else if st.subscript {
+            } else if p.style.subscript {
                 (base_row_h - gh) * 0.78 + 0.18 * n_pt
             } else {
                 (base_row_h - gh) * 0.78
             };
-            clip.galley(Pos2::new(cx, y + dy), galley, pal.paper_ink);
-            cx += gw;
+            cx += draw_part_text(
+                ctx,
+                clip,
+                picked_idx,
+                &fam,
+                &p.text,
+                p.pt,
+                p.tracking,
+                underline,
+                strikethrough,
+                pal.paper_ink,
+                cx,
+                y + dy,
+                scale,
+            );
         }
     }
 }
@@ -2097,18 +2805,24 @@ fn draw_justified_line(
             word_runs
                 .iter()
                 .map(|r| {
-                    expand_small_caps(&r.text, r.style, preview.size, preview.base_size)
-                        .into_iter()
-                        .map(|(part, st, pt)| {
-                            let fid = FontId::new(
-                                pt * scale,
-                                theme::urw_family(st.font.unwrap_or(preview.base_font), st),
-                            );
-                            ctx.fonts(|f| {
-                                f.layout_no_wrap(part, fid, pal.paper_ink).size().x
-                            })
-                        })
-                        .sum::<f32>()
+                    expand_typographic_parts(
+                        &r.text,
+                        r.style,
+                        preview.size,
+                        preview.base_size,
+                        preview.base_font,
+                    )
+                    .into_iter()
+                    .map(|p| {
+                        let font_idx = p.style.font.unwrap_or(preview.base_font);
+                        let picked_idx = theme::urw_pick(font_idx, p.style);
+                        let fam = theme::urw_family(font_idx, p.style);
+                        p.pre_gap * scale
+                            + measure_part_screen_width(
+                                ctx, picked_idx, &fam, &p.text, p.pt, p.tracking, scale,
+                            )
+                    })
+                    .sum::<f32>()
                 })
                 .sum()
         })
@@ -2145,10 +2859,7 @@ fn draw_justified_line(
     }
 
     for (i, word_runs) in parts.words.iter().enumerate() {
-        let has_special = word_runs
-            .iter()
-            .any(|r| r.style.superscript || r.style.subscript || r.style.small_caps);
-        if has_special {
+        if runs_need_parts(word_runs, preview) {
             draw_simple_galley(ctx, clip, word_runs, cx, y, preview, scale, pal);
         } else {
             let mut job = egui::text::LayoutJob::default();
@@ -2460,5 +3171,125 @@ mod tests {
         let l2 = p2.pages[0].text_lines().next().unwrap();
         assert_eq!(l2.align, Align::Right);
         assert!((l2.max_size - 24.0).abs() < 0.1);
+    }
+
+    #[test]
+    fn bringhurst_smart_punctuation_and_upright_italic_brackets() {
+        let shaped = typeset_plain_text(
+            "\"Hello,\" he said -- don't forget the '90s (1990-2026), 2026-12-30, wait---really...",
+        );
+        assert_eq!(
+            shaped,
+            "“Hello,” he said – don’t forget the ’90s (1990–2026), 2026-12-30, wait—really…"
+        );
+
+        let d = Doc::from_markup(
+            "TYPO.WPD",
+            "\\IHello (world) [note]\\i and \\F{Courier}\"straight\" -- ...\\F{}\n",
+        );
+        let prev = build_for_test(&d);
+        let line = prev.pages[0].text_lines().next().unwrap();
+        // Brackets inside italic Times Roman become upright roman (§5.3.2).
+        let open_paren = line.runs.iter().find(|r| r.text.contains('(')).expect("open paren");
+        assert!(!open_paren.style.italic, "expected upright '(' in italic run");
+        let close_bracket = line.runs.iter().find(|r| r.text.contains(']')).expect("close bracket");
+        assert!(!close_bracket.style.italic, "expected upright ']' in italic run");
+        let word = line.runs.iter().find(|r| r.text.contains("world")).expect("italic word");
+        assert!(word.style.italic);
+        // Courier monospace keeps straight quotes, double hyphen, and triple dots untouched.
+        let joined: String = line.runs.iter().map(|r| r.text.as_str()).collect();
+        assert!(joined.contains("\"straight\" -- ..."), "monospace altered: {joined:?}");
+    }
+
+    #[test]
+    fn bringhurst_small_caps_and_all_caps_letterspacing() {
+        let sm = Style { small_caps: true, ..Style::default() };
+        let sm_parts = expand_typographic_parts("Small", sm, 12.0, 12, theme::DEFAULT_FONT);
+        assert!(sm_parts.iter().all(|p| p.tracking > 0.0));
+        assert!(sm_parts.get(1).map(|p| p.pre_gap > 0.0).unwrap_or(false));
+
+        let caps_parts = expand_typographic_parts("See DOCPERFECT today.", Style::default(), 12.0, 12, theme::DEFAULT_FONT);
+        assert_eq!(caps_parts.len(), 3);
+        assert_eq!(caps_parts[0].tracking, 0.0);
+        assert_eq!(caps_parts[1].text, "DOCPERFECT");
+        assert!((caps_parts[1].tracking - 0.6).abs() < 1e-4, "expected +5% of 12pt = 0.6pt");
+        assert_eq!(caps_parts[2].tracking, 0.0);
+
+        let mixed = expand_typographic_parts("Hello World", Style::default(), 12.0, 12, theme::DEFAULT_FONT);
+        assert_eq!(mixed.len(), 1);
+        assert_eq!(mixed[0].tracking, 0.0);
+
+        let mono = Style { font: theme::urw_index("Courier"), ..Style::default() };
+        let mono_caps = expand_typographic_parts("DOCPERFECT", mono, 12.0, 12, theme::DEFAULT_FONT);
+        assert_eq!(mono_caps.len(), 1);
+        assert_eq!(mono_caps[0].tracking, 0.0);
+    }
+
+    #[test]
+    fn bringhurst_widow_orphan_and_heading_keep_with_next() {
+        let mut d = Doc::new("WO.WPD");
+        // Fill almost all of page 1, leaving room for ~1-2 lines.
+        let cap = page_capacity(&d);
+        for i in 0..cap.saturating_sub(2) {
+            if i > 0 {
+                d.split_paragraph();
+            }
+            d.insert_text(&format!("Filler line {i}"), Style::default());
+        }
+        // Add a Heading 1 followed by a body paragraph; heading must move with body to page 2.
+        d.split_paragraph();
+        d.apply_style("Heading 1");
+        d.insert_text("Chapter Two", Style::default());
+        d.split_paragraph();
+        d.insert_text(
+            "Opening body line of the new section. ".repeat(14).trim_end(),
+            Style::default(),
+        );
+        let prev = build_for_test(&d);
+        assert!(prev.pages.len() >= 2);
+        let p2_first = prev.pages[1]
+            .text_lines()
+            .next()
+            .map(|l| l.runs.iter().map(|r| r.text.as_str()).collect::<String>())
+            .unwrap_or_default();
+        assert!(
+            p2_first.contains("Chapter Two"),
+            "heading stranded on page 1; page 2 started with: {p2_first:?}"
+        );
+
+        // Now verify multi-line paragraph at bottom does not leave a 1-line orphan or widow.
+        let mut d2 = Doc::new("WIDOW.WPD");
+        for i in 0..cap.saturating_sub(1) {
+            if i > 0 {
+                d2.split_paragraph();
+            }
+            d2.insert_text(&format!("Line {i}"), Style::default());
+        }
+        d2.split_paragraph();
+        let long_para = d2.paras.len() - 1;
+        d2.insert_text(
+            &"This paragraph wraps across four or five clean lines of ordinary prose. ".repeat(6),
+            Style::default(),
+        );
+        let prev2 = build_for_test(&d2);
+        if prev2.pages.len() >= 2 {
+            let p1_count = prev2.pages[0].text_lines().filter(|l| l.para == long_para).count();
+            let p2_count = prev2.pages[1].text_lines().filter(|l| l.para == long_para).count();
+            assert_ne!(p1_count, 1, "orphan line left on page 1");
+            assert_ne!(p2_count, 1, "widow line left on page 2");
+        }
+    }
+
+    #[test]
+    fn bringhurst_river_guard_and_grid_dot_leaders() {
+        let mut d = Doc::new("RIVER.WPD");
+        d.set_align(Align::Full);
+        d.insert_text(
+            "Hi Supercalifragilisticexpialidocioussupercalifragilisticexpialidocioussupercalifragilistic end.",
+            Style::default(),
+        );
+        let prev = build_for_test(&d);
+        let first = prev.pages[0].text_lines().next().unwrap();
+        assert!(!first.justify, "pathological river line should not stretch");
     }
 }

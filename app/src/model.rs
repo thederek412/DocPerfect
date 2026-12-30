@@ -2579,6 +2579,18 @@ impl Doc {
     }
 
     /// Inserts parsed paragraphs (and tables) at the cursor position.
+    pub fn insert_markdown(&mut self, parsed: crate::markdown::ParsedMarkdown) {
+        for (id, text) in parsed.footnotes {
+            if !self.footnotes.iter().any(|f| f.id == id) {
+                self.footnotes.push(Footnote { id, text });
+            }
+            if id >= self.next_footnote_id {
+                self.next_footnote_id = id + 1;
+            }
+        }
+        self.insert_paras(parsed.paras);
+    }
+
     pub fn insert_paras(&mut self, incoming: Vec<Para>) {
         if incoming.is_empty() {
             return;
@@ -2614,7 +2626,18 @@ impl Doc {
                         }
                     }
                 } else {
-                    flat.extend(para.chars);
+                    if let Some(name) = para.style_name.as_deref() {
+                        let base = self
+                            .find_style(name)
+                            .map(|s| s.to_style())
+                            .unwrap_or_default();
+                        for mut ch in para.chars {
+                            ch.style = merge_style(base, ch.style);
+                            flat.push(ch);
+                        }
+                    } else {
+                        flat.extend(para.chars);
+                    }
                 }
             }
             let cur = self.cursor;
@@ -2645,6 +2668,9 @@ impl Doc {
                     if at_para_start && self.paras[p].space_after == 0 && only.space_after > 0 {
                         self.paras[p].space_after = only.space_after;
                     }
+                    if at_para_start && self.paras[p].style_name.is_none() && only.style_name.is_some() {
+                        self.paras[p].style_name = only.style_name;
+                    }
                     let inserted = only.chars.len();
                     self.paras[p].chars.append(&mut only.chars);
                     self.paras[p].chars.extend(tail);
@@ -2660,7 +2686,10 @@ impl Doc {
                         self.paras.splice(p + 1..p + 1, rest);
                     }
                     p + count
-                } else if incoming[0].table.is_none() && incoming[0].indent == 0 {
+                } else if incoming[0].table.is_none()
+                    && incoming[0].indent == 0
+                    && incoming[0].style_name.is_none()
+                {
                     let mut iter = incoming.into_iter();
                     let first = iter.next().unwrap();
                     self.paras[p].chars.extend(first.chars);

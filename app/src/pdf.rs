@@ -9,6 +9,8 @@ use std::io::Cursor;
 
 struct PdfFonts {
     embedded: HashMap<usize, IndirectFontRef>,
+    dejavu_serif: [Option<IndirectFontRef>; 4],
+    dejavu_mono: [Option<IndirectFontRef>; 4],
     symbol: Option<IndirectFontRef>,
     zapf_dingbats: Option<IndirectFontRef>,
 }
@@ -17,8 +19,72 @@ impl PdfFonts {
     fn new() -> Self {
         Self {
             embedded: HashMap::new(),
+            dejavu_serif: [None, None, None, None],
+            dejavu_mono: [None, None, None, None],
             symbol: None,
             zapf_dingbats: None,
+        }
+    }
+
+    fn pick_resolved(
+        &mut self,
+        doc: &PdfDocumentReference,
+        resolved: theme::ResolvedFont,
+    ) -> Result<IndirectFontRef, String> {
+        match resolved {
+            theme::ResolvedFont::Urw(idx) => {
+                let face = &theme::URW_FACES[idx];
+                if face.is_ttf {
+                    if let Some(existing) = self.embedded.get(&idx) {
+                        return Ok(existing.clone());
+                    }
+                    let font_ref = doc
+                        .add_external_font(Cursor::new(face.bytes))
+                        .map_err(|e| format!("Font error ({}): {:?}", face.ps_name, e))?;
+                    self.embedded.insert(idx, font_ref.clone());
+                    Ok(font_ref)
+                } else if face.family == "ZapfDingbats" {
+                    if let Some(existing) = &self.zapf_dingbats {
+                        return Ok(existing.clone());
+                    }
+                    let font_ref = doc
+                        .add_builtin_font(BuiltinFont::ZapfDingbats)
+                        .map_err(|e| format!("Font error: {:?}", e))?;
+                    self.zapf_dingbats = Some(font_ref.clone());
+                    Ok(font_ref)
+                } else {
+                    if let Some(existing) = &self.symbol {
+                        return Ok(existing.clone());
+                    }
+                    let font_ref = doc
+                        .add_builtin_font(BuiltinFont::Symbol)
+                        .map_err(|e| format!("Font error: {:?}", e))?;
+                    self.symbol = Some(font_ref.clone());
+                    Ok(font_ref)
+                }
+            }
+            theme::ResolvedFont::DejaVuSerif(sidx) => {
+                let s = sidx.min(3);
+                if let Some(existing) = &self.dejavu_serif[s] {
+                    return Ok(existing.clone());
+                }
+                let font_ref = doc
+                    .add_external_font(Cursor::new(theme::dejavu_serif_bytes(s)))
+                    .map_err(|e| format!("Font error (DejaVuSerif[{}]): {:?}", s, e))?;
+                self.dejavu_serif[s] = Some(font_ref.clone());
+                Ok(font_ref)
+            }
+            theme::ResolvedFont::DejaVuMono(sidx) => {
+                let s = sidx.min(3);
+                if let Some(existing) = &self.dejavu_mono[s] {
+                    return Ok(existing.clone());
+                }
+                let font_ref = doc
+                    .add_external_font(Cursor::new(theme::dejavu_mono_bytes(s)))
+                    .map_err(|e| format!("Font error (DejaVuSansMono[{}]): {:?}", s, e))?;
+                self.dejavu_mono[s] = Some(font_ref.clone());
+                Ok(font_ref)
+            }
         }
     }
 
@@ -29,35 +95,7 @@ impl PdfFonts {
         base_font: usize,
     ) -> Result<IndirectFontRef, String> {
         let idx = theme::urw_pick(style.font.unwrap_or(base_font), style);
-        let face = &theme::URW_FACES[idx];
-        if face.is_ttf {
-            if let Some(existing) = self.embedded.get(&idx) {
-                return Ok(existing.clone());
-            }
-            let font_ref = doc
-                .add_external_font(Cursor::new(face.bytes))
-                .map_err(|e| format!("Font error ({}): {:?}", face.ps_name, e))?;
-            self.embedded.insert(idx, font_ref.clone());
-            Ok(font_ref)
-        } else if face.family == "ZapfDingbats" {
-            if let Some(existing) = &self.zapf_dingbats {
-                return Ok(existing.clone());
-            }
-            let font_ref = doc
-                .add_builtin_font(BuiltinFont::ZapfDingbats)
-                .map_err(|e| format!("Font error: {:?}", e))?;
-            self.zapf_dingbats = Some(font_ref.clone());
-            Ok(font_ref)
-        } else {
-            if let Some(existing) = &self.symbol {
-                return Ok(existing.clone());
-            }
-            let font_ref = doc
-                .add_builtin_font(BuiltinFont::Symbol)
-                .map_err(|e| format!("Font error: {:?}", e))?;
-            self.symbol = Some(font_ref.clone());
-            Ok(font_ref)
-        }
+        self.pick_resolved(doc, theme::ResolvedFont::Urw(idx))
     }
 }
 
@@ -79,6 +117,156 @@ fn draw_pdf_line(
     });
 }
 
+fn draw_pdf_text(
+    layer: &PdfLayerReference,
+    text: &str,
+    pt: f32,
+    x: f32,
+    y: f32,
+    font_ref: &IndirectFontRef,
+    tracking_pt: f32,
+) {
+    layer.begin_text_section();
+    layer.set_font(font_ref, pt);
+    if tracking_pt.abs() > 1e-4 {
+        layer.set_character_spacing(tracking_pt);
+    }
+    layer.set_text_cursor(Pt(x).into(), Pt(y).into());
+    layer.write_text(text, font_ref);
+    if tracking_pt.abs() > 1e-4 {
+        layer.set_character_spacing(0.0);
+    }
+    layer.end_text_section();
+}
+
+fn utf16be_with_bom(ch: char) -> Vec<u8> {
+    let mut out = vec![0xFE, 0xFF];
+    let mut buf = [0u16; 2];
+    for unit in ch.encode_utf16(&mut buf) {
+        out.extend_from_slice(&unit.to_be_bytes());
+    }
+    out
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_pdf_composed_fraction(
+    layer: &PdfLayerReference,
+    font_ref: &IndirectFontRef,
+    ch: char,
+    cf: theme::ComposedFraction,
+    x: f32,
+    y: f32,
+) {
+    let mut props = lopdf::Dictionary::new();
+    props.set(
+        "ActualText",
+        lopdf::Object::String(utf16be_with_bom(ch), lopdf::StringFormat::Hexadecimal),
+    );
+    layer.add_operation(lopdf::content::Operation::new(
+        "BDC",
+        vec![
+            lopdf::Object::Name(b"Span".to_vec()),
+            lopdf::Object::Dictionary(props),
+        ],
+    ));
+    draw_pdf_text(
+        layer,
+        cf.num,
+        cf.digit_pt,
+        x + cf.num_dx,
+        y + cf.num_rise,
+        font_ref,
+        0.0,
+    );
+    draw_pdf_text(
+        layer,
+        cf.slash,
+        cf.slash_pt,
+        x + cf.slash_dx,
+        y + cf.slash_rise,
+        font_ref,
+        0.0,
+    );
+    let den_y = y - cf.den_drop;
+    if let Some(step) = cf.mono_den_step {
+        for (k, dch) in cf.den.chars().enumerate() {
+            let mut s = [0u8; 4];
+            let ds = dch.encode_utf8(&mut s);
+            draw_pdf_text(
+                layer,
+                ds,
+                cf.digit_pt,
+                x + cf.den_dx + k as f32 * step,
+                den_y,
+                font_ref,
+                0.0,
+            );
+        }
+    } else {
+        draw_pdf_text(layer, cf.den, cf.digit_pt, x + cf.den_dx, den_y, font_ref, 0.0);
+    }
+    layer.add_operation(lopdf::content::Operation::new("EMC", vec![]));
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_pdf_text_resolved(
+    doc: &PdfDocumentReference,
+    layer: &PdfLayerReference,
+    fonts: &mut PdfFonts,
+    picked_idx: usize,
+    text: &str,
+    pt: f32,
+    x: f32,
+    y: f32,
+    tracking_pt: f32,
+) -> Result<(), String> {
+    if text.is_empty() {
+        return Ok(());
+    }
+    enum PdfPiece {
+        Plain(theme::ResolvedFont, String),
+        Fraction(char, theme::ComposedFraction),
+    }
+    let mut pieces: Vec<PdfPiece> = Vec::new();
+    for ch in text.chars() {
+        if let Some(cf) = theme::compose_fraction(picked_idx, ch, pt) {
+            pieces.push(PdfPiece::Fraction(ch, cf));
+            continue;
+        }
+        let resolved = theme::resolve_char_font(picked_idx, ch);
+        if let Some(PdfPiece::Plain(prev_font, buf)) = pieces.last_mut() {
+            if *prev_font == resolved {
+                buf.push(ch);
+                continue;
+            }
+        }
+        pieces.push(PdfPiece::Plain(resolved, ch.to_string()));
+    }
+    let piece_count = pieces.len();
+    let mut cur_x = x;
+    for (idx, piece) in pieces.into_iter().enumerate() {
+        match piece {
+            PdfPiece::Plain(resolved, seg) => {
+                let font_ref = fonts.pick_resolved(doc, resolved)?;
+                draw_pdf_text(layer, &seg, pt, cur_x, y, &font_ref, tracking_pt);
+                if idx + 1 < piece_count {
+                    let seg_w = theme::resolved_text_width(resolved, &seg, pt)
+                        .unwrap_or_else(|| seg.chars().count() as f32 * pt * 0.5);
+                    cur_x += seg_w + seg.chars().count() as f32 * tracking_pt;
+                }
+            }
+            PdfPiece::Fraction(ch, cf) => {
+                let font_ref = fonts.pick_resolved(doc, theme::ResolvedFont::Urw(picked_idx))?;
+                draw_pdf_composed_fraction(layer, &font_ref, ch, cf, cur_x, y);
+                if idx + 1 < piece_count {
+                    cur_x += cf.width + tracking_pt;
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
 fn draw_simple_runs(
     doc: &PdfDocumentReference,
     layer: &PdfLayerReference,
@@ -92,7 +280,6 @@ fn draw_simple_runs(
         if run.text.is_empty() {
             continue;
         }
-        let font_ref = fonts.pick(doc, run.style, preview.base_font)?;
         let n_pt = preview::normal_pt(run.style, preview.size, preview.base_size);
         let y_shift = if run.style.superscript {
             0.34 * n_pt
@@ -101,24 +288,39 @@ fn draw_simple_runs(
         } else {
             0.0
         };
-        let parts = preview::expand_small_caps(&run.text, run.style, preview.size, preview.base_size);
+        let parts = preview::expand_typographic_parts(
+            &run.text,
+            run.style,
+            preview.size,
+            preview.base_size,
+            preview.base_font,
+        );
         let single_part = parts.len() == 1;
         let picked_idx = theme::urw_pick(run.style.font.unwrap_or(preview.base_font), run.style);
-        for (part, st, pt) in parts {
+        for p in parts {
+            x += p.pre_gap;
             let y = baseline_y + y_shift;
-            layer.use_text(&part, pt, Pt(x).into(), Pt(y).into(), &font_ref);
-            let part_w = if single_part && !st.small_caps && !st.superscript && !st.subscript {
+            draw_pdf_text_resolved(doc, layer, fonts, picked_idx, &p.text, p.pt, x, y, p.tracking)?;
+            let char_gaps = p.text.chars().count().saturating_sub(1) as f32 * p.tracking;
+            let part_w = if single_part
+                && !p.style.small_caps
+                && !p.style.superscript
+                && !p.style.subscript
+                && p.tracking.abs() <= 1e-4
+                && p.pre_gap.abs() <= 1e-4
+            {
                 run.width
             } else {
-                theme::ttf_text_width(picked_idx, &part, pt)
-                    .unwrap_or_else(|| part.chars().count() as f32 * pt * 0.5)
+                theme::ttf_text_width(picked_idx, &p.text, p.pt)
+                    .unwrap_or_else(|| p.text.chars().count() as f32 * p.pt * 0.5)
+                    + char_gaps
             };
-            if st.underline {
+            if p.style.underline {
                 let uy = baseline_y - 2.0;
                 draw_pdf_line(layer, x, uy, x + part_w, uy, 0.75);
             }
-            if st.strikeout {
-                let sy = y + pt * 0.30;
+            if p.style.strikeout {
+                let sy = y + p.pt * 0.30;
                 draw_pdf_line(layer, x, sy, x + part_w, sy, 0.65);
             }
             x += part_w;
@@ -274,8 +476,13 @@ pub fn export_pdf_selection(
                                 let lx1 = preview.margin_left + seg.leader_x1;
                                 match seg.leader {
                                     TabLeader::Dots => {
+                                        // Grid-aligned open dot leaders (Bringhurst §2.1.10).
                                         current_layer.set_fill_color(Color::Rgb(Rgb::new(0.45, 0.45, 0.48, None)));
-                                        let mut px = lx0;
+                                        let step = 7.5_f32;
+                                        let mut px = (lx0 / step).ceil() * step;
+                                        if px < lx0 {
+                                            px = lx0;
+                                        }
                                         while px < lx1 - 1.0 {
                                             current_layer.use_text(
                                                 ".",
@@ -284,7 +491,7 @@ pub fn export_pdf_selection(
                                                 Pt(baseline_y).into(),
                                                 &leader_ref,
                                             );
-                                            px += 5.5;
+                                            px += step;
                                         }
                                         current_layer.set_fill_color(Color::Rgb(Rgb::new(0.12, 0.12, 0.15, None)));
                                     }
@@ -464,7 +671,7 @@ pub fn export_pdf_selection(
             theme::DEFAULT_FONT
         };
 
-        // Footnote separator rule and footnote lines.
+        // Footnote separator rule and footnote lines (delicate 0.4pt hairline).
         if let Some((rule_y, x0, x1)) = page.footnote_rule {
             let ry_pdf = preview.paper_h - rule_y;
             draw_pdf_line(
@@ -473,21 +680,25 @@ pub fn export_pdf_selection(
                 ry_pdf,
                 preview.margin_left + x1,
                 ry_pdf,
-                0.5,
+                0.4,
             );
         }
         if !page.footnote_lines.is_empty() {
-            let fn_ref = fonts.pick(&doc, Style::default(), margin_font)?;
+            let fn_picked = theme::urw_pick(margin_font, Style::default());
             for fl in &page.footnote_lines {
                 let baseline_y = preview.paper_h - (fl.y_from_top + fl.pt * 0.85);
                 if let Some(prefix) = &fl.prefix {
-                    current_layer.use_text(
+                    draw_pdf_text_resolved(
+                        &doc,
+                        &current_layer,
+                        &mut fonts,
+                        fn_picked,
                         prefix,
                         fl.pt,
-                        Pt(preview.margin_left).into(),
-                        Pt(baseline_y).into(),
-                        &fn_ref,
-                    );
+                        preview.margin_left,
+                        baseline_y,
+                        0.0,
+                    )?;
                 }
                 if !fl.runs.is_empty() {
                     let mut fn_prev = preview.clone();
@@ -512,7 +723,6 @@ pub fn export_pdf_selection(
                 ..Style::default()
             };
             let picked = theme::urw_pick(margin_font, mt_style);
-            let mt_ref = fonts.pick(&doc, mt_style, margin_font)?;
             let text_w = theme::ttf_text_width(picked, &mt.text, mt.size)
                 .unwrap_or_else(|| mt.text.chars().count() as f32 * mt.size * 0.5);
             let mx = match mt.align {
@@ -524,7 +734,17 @@ pub fn export_pdf_selection(
             if mt.dimmed {
                 current_layer.set_fill_color(Color::Rgb(Rgb::new(0.45, 0.45, 0.48, None)));
             }
-            current_layer.use_text(&mt.text, mt.size, Pt(mx).into(), Pt(my).into(), &mt_ref);
+            draw_pdf_text_resolved(
+                &doc,
+                &current_layer,
+                &mut fonts,
+                picked,
+                &mt.text,
+                mt.size,
+                mx,
+                my,
+                0.0,
+            )?;
             if mt.dimmed {
                 current_layer.set_fill_color(Color::Rgb(Rgb::new(0.12, 0.12, 0.15, None)));
             }
@@ -669,14 +889,40 @@ mod tests {
         let content = lopdf::content::Content::decode(&content_bytes).expect("decode content");
         let mut out = String::new();
         let mut active_font: Option<Vec<u8>> = None;
+        let mut actual_stack: Vec<bool> = Vec::new();
         for op in &content.operations {
             match op.operator.as_str() {
+                "BDC" => {
+                    let mut pushed = false;
+                    if let Some(lopdf::Object::Dictionary(dict)) = op.operands.get(1) {
+                        if let Ok(lopdf::Object::String(bytes, _)) = dict.get(b"ActualText") {
+                            let body = if bytes.starts_with(&[0xFE, 0xFF]) {
+                                &bytes[2..]
+                            } else {
+                                &bytes[..]
+                            };
+                            let units: Vec<u16> = body
+                                .chunks_exact(2)
+                                .map(|pair| u16::from_be_bytes([pair[0], pair[1]]))
+                                .collect();
+                            out.push_str(&String::from_utf16_lossy(&units));
+                            pushed = true;
+                        }
+                    }
+                    actual_stack.push(pushed);
+                }
+                "EMC" => {
+                    actual_stack.pop();
+                }
                 "Tf" => {
                     if let Some(lopdf::Object::Name(n)) = op.operands.first() {
                         active_font = Some(n.clone());
                     }
                 }
                 "Tj" => {
+                    if actual_stack.iter().any(|&v| v) {
+                        continue;
+                    }
                     if let (Some(fname), Some(lopdf::Object::String(bytes, _))) =
                         (&active_font, op.operands.first())
                     {
@@ -690,7 +936,11 @@ mod tests {
                         }
                     }
                 }
-                "ET" => out.push('\n'),
+                "ET" => {
+                    if !actual_stack.iter().any(|&v| v) {
+                        out.push('\n');
+                    }
+                }
                 _ => {}
             }
         }
@@ -1071,5 +1321,91 @@ Left cell\n\
                 .unwrap_or(false)
         });
         assert!(has_font_file2, "expected embedded FontFile2 TrueType fonts");
+    }
+
+    #[test]
+    fn test_export_pdf_emits_tracking_for_all_caps_and_small_caps() {
+        let doc = Doc::from_markup(
+            "TRACK.WPD",
+            "DOCPERFECT \\MSmall Caps\\m and ordinary text.\n",
+        );
+        let preview = crate::preview::build_for_test(&doc);
+        let bytes = export_pdf(&preview).expect("pdf export tracking");
+        let parsed = lopdf::Document::load_mem(&bytes).expect("valid PDF");
+        let page_id = *parsed.get_pages().get(&1).expect("page 1");
+        let content = lopdf::content::Content::decode(&parsed.get_page_content(page_id).unwrap()).unwrap();
+        let has_nonzero_tc = content.operations.iter().any(|op| {
+            op.operator == "Tc"
+                && op.operands.first().map(|o| match o {
+                    lopdf::Object::Real(v) => *v > 0.1,
+                    lopdf::Object::Integer(v) => *v > 0,
+                    _ => false,
+                }).unwrap_or(false)
+        });
+        assert!(has_nonzero_tc, "expected PDF Tc character spacing op for tracked caps");
+        let extracted = extract_cid_text_page1(&parsed);
+        assert!(extracted.contains("DOCPERFECT"), "missing DOCPERFECT: {extracted:?}");
+        assert!(extracted.contains("ordinary text."), "missing ordinary text: {extracted:?}");
+    }
+
+    #[test]
+    fn test_export_pdf_unicode_fractions_and_symbols() {
+        let mut doc = Doc::from_markup(
+            "FRAC.WPD",
+            "Recipe: ⅓ cup flour, ⅔ cup milk, ⅕ tsp salt, ⅙ butter, ⅛ nutmeg, ⅒ saffron ✓\n\
+             \\F{Courier}Code: ⅓ + ⅔ = 1 ✓\\F{}\n",
+        );
+        doc.header_a = crate::model::HeaderFooter {
+            text: "Batch ⅓".into(),
+            align: Align::Left,
+            pages: crate::model::HeaderFooterPages::Every,
+        };
+        let preview = crate::preview::build_for_test(&doc);
+        let bytes = export_pdf(&preview).expect("pdf export fractions");
+        let parsed = lopdf::Document::load_mem(&bytes).expect("valid PDF");
+        let extracted = extract_cid_text_page1(&parsed);
+        let compact = extracted.replace('\n', "");
+        for needle in ["⅓", "⅔", "⅕", "⅙", "⅛", "⅒", "✓", "Batch ⅓"] {
+            assert!(
+                compact.contains(needle),
+                "missing {needle:?} in extracted PDF text: {extracted:?}"
+            );
+        }
+        let page_id = *parsed.get_pages().get(&1).expect("page 1");
+        let content =
+            lopdf::content::Content::decode(&parsed.get_page_content(page_id).unwrap()).unwrap();
+        for op in &content.operations {
+            if op.operator == "Tj" {
+                if let Some(lopdf::Object::String(b, _)) = op.operands.first() {
+                    for pair in b.chunks_exact(2) {
+                        let gid = ((pair[0] as u16) << 8) | pair[1] as u16;
+                        assert_ne!(gid, 0, "found .notdef glyph ID 0 in Tj operator");
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn test_export_pdf_fractions_use_only_primary_urw_font() {
+        let doc = Doc::from_plain("ONLY_URW.WPD", "1½ cups, ⅓ cup sake, ¾ cup ketchup\n");
+        let preview = crate::preview::build_for_test(&doc);
+        let bytes = export_pdf(&preview).expect("pdf export fractions only URW");
+        let parsed = lopdf::Document::load_mem(&bytes).expect("valid PDF");
+        let extracted = extract_cid_text_page1(&parsed);
+        let compact = extracted.replace('\n', "");
+        assert!(
+            compact.contains("1½ cups, ⅓ cup sake, ¾ cup ketchup"),
+            "unexpected extracted text: {extracted:?}"
+        );
+        let font_file2_count = parsed
+            .objects
+            .values()
+            .filter(|obj| obj.as_dict().map(|d| d.has(b"FontFile2")).unwrap_or(false))
+            .count();
+        assert_eq!(
+            font_file2_count, 1,
+            "expected only 1 embedded FontFile2 (NimbusRoman-Regular), found {font_file2_count}"
+        );
     }
 }

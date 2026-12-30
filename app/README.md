@@ -286,8 +286,8 @@ cursor in it and press Ctrl+F2, then press the number of the right spelling.
 Turn the underlines off under Tools > Mark Misspellings As You Type; the
 Ctrl+F2 whole-document check still works with them off.
 
-The terminal screen uses the Terminus font (SIL Open Font License; see
-`assets/fonts/TERMINUS-LICENSE.txt`) on a character cell. The printable base
+The terminal screen uses the Adwaita Mono font (SIL Open Font License 1.1; see
+`assets/fonts/ADWAITA-MONO-LICENSE.txt`) on a character cell. The printable base
 fonts are the URW Base 35 set, included with their own licence under
 `assets/fonts/urw/` (GNU Affero GPL with the font-embedding exception; see
 `LICENSE-URW.txt` and `COPYING-URW.txt`). The DejaVu serif fonts kept for

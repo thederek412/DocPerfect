@@ -1555,18 +1555,19 @@ impl App {
     }
 
     fn metrics(&self, ctx: &egui::Context) -> Metrics {
-        // The original terminal cell was 12 x 23 pixels. Terminus has the right
-        // 1:2 character shape, but its glyphs are drawn a little smaller than the
-        // cell so there is generous leading below each line.
-        let glyph = (self.font_size * 0.875).max(9.0);
+        // The original terminal cell was 12 x 23 pixels. Adwaita Mono has
+        // slightly taller vertical metrics than Terminus, so size it to fit
+        // cleanly inside the cell with balanced vertical centering.
+        let glyph = (self.font_size * 0.78).max(9.0);
         let font = FontId::new(glyph, theme::mono_family(Style::default()));
         let natural = ctx.fonts(|f| f.glyph_width(&font, 'M')).max(4.0);
+        let row_h = ctx.fonts(|f| f.row_height(&font));
         let char_w = (self.font_size * 0.5).max(natural).max(5.0);
         let spacing = self.doc().spacing.clamp(100, 200) as f32 / 100.0;
         let cell_h = (self.font_size * 23.0 / 24.0).round().max(10.0);
         let line_h = cell_h * spacing;
-        let text_dy = ((line_h - glyph * 0.76) * 0.5).max(0.0);
-        let ui_dy = ((cell_h - glyph) * 0.5).max(0.0);
+        let text_dy = ((line_h - row_h) * 0.5).max(0.0);
+        let ui_dy = ((cell_h - row_h) * 0.5).max(0.0);
         let legend_size = (self.font_size - 6.0).clamp(9.0, 16.0);
         Metrics {
             size: self.font_size,
@@ -2280,8 +2281,9 @@ impl App {
         let base_size = self.doc().base_size;
         self.doc_mut().begin_action();
         if !plain && crate::markdown::looks_like_markdown(text) {
-            let paras = crate::markdown::parse_markdown(text, style, base_size);
-            self.doc_mut().insert_paras(paras);
+            let next_fn_id = self.doc().next_footnote_id;
+            let parsed = crate::markdown::parse_markdown_doc(text, style, base_size, next_fn_id);
+            self.doc_mut().insert_markdown(parsed);
             self.after_edit();
             self.flash("Pasted formatted Markdown");
         } else {
@@ -13060,7 +13062,7 @@ fn draw_about(
         "no account and no cloud.".to_string(),
         String::new(),
         "Built with Rust and egui.".to_string(),
-        "Typefaces: Terminus and the URW Base 35 (free licences).".to_string(),
+        "Typefaces: Adwaita Mono and the URW Base 35 (free licences).".to_string(),
         "Spelling uses an everyday word list; add your own".to_string(),
         "words with the A key during a spell check.".to_string(),
     ];

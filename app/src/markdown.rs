@@ -1,6 +1,12 @@
 //! Markdown detection and parsing into DocPerfect paragraphs and tables.
 
 use crate::model::{Align, Ch, Para, Style, Table};
+use std::collections::HashMap;
+
+pub struct ParsedMarkdown {
+    pub paras: Vec<Para>,
+    pub footnotes: Vec<(u32, String)>,
+}
 
 fn normalize_newlines(text: &str) -> String {
     text.replace("\r\n", "\n").replace('\r', "\n")
@@ -52,6 +58,63 @@ fn is_fence_close(line: &str, ch: char, min_len: usize) -> bool {
     let rest = &line[leading..];
     let count = rest.chars().take_while(|&c| c == ch).count();
     count >= min_len && rest[count..].trim().is_empty()
+}
+
+fn parse_footnote_def(line: &str) -> Option<(&str, &str)> {
+    let leading = line.bytes().take_while(|&b| b == b' ').count();
+    if leading > 3 {
+        return None;
+    }
+    let rest = &line[leading..];
+    let after = rest.strip_prefix("[^")?;
+    let end = after.find("]:")?;
+    let label = &after[..end];
+    if label.is_empty() || label.chars().any(|c| c.is_whitespace() || c == ']') {
+        return None;
+    }
+    let body = after[end + 2..].trim_start_matches([' ', '\t']);
+    Some((label, body))
+}
+
+fn parse_setext_underline(line: &str) -> Option<u8> {
+    let leading = line.bytes().take_while(|&b| b == b' ').count();
+    if leading > 3 {
+        return None;
+    }
+    let trimmed = line[leading..].trim_end();
+    if trimmed.len() < 3 {
+        return None;
+    }
+    if trimmed.chars().all(|c| c == '=') {
+        Some(1)
+    } else if trimmed.chars().all(|c| c == '-') {
+        Some(2)
+    } else {
+        None
+    }
+}
+
+fn is_plain_text_for_setext(line: &str) -> bool {
+    !line.trim().is_empty()
+        && parse_atx_heading(line).is_none()
+        && parse_fence_open(line).is_none()
+        && !is_horizontal_rule(line)
+        && parse_blockquote(line).is_none()
+        && parse_bullet_item(line).is_none()
+        && parse_ordered_item(line).is_none()
+        && parse_footnote_def(line).is_none()
+        && parse_table_separator(line).is_none()
+        && !line.contains('|')
+}
+
+fn has_inline_tag_pair(line: &str, open: &str, close: &str) -> bool {
+    let lower = line.to_ascii_lowercase();
+    if let Some(pos) = lower.find(open) {
+        if let Some(end) = lower[pos + open.len()..].find(close) {
+            return end > 0;
+        }
+    }
+    false
 }
 
 /// Parses an ATX heading line (`#`..`######` followed by a space).
@@ -362,7 +425,10 @@ pub fn looks_like_markdown(text: &str) -> bool {
     let mut has_italic_star = false;
     let mut has_italic_under = false;
     let mut has_code_span = false;
+    let mut has_strike = false;
+    let mut has_sup_sub = false;
     let mut has_link = false;
+    let mut has_footnote_def = false;
     let mut has_table = false;
     let mut has_heading = false;
     let mut has_fence = false;
@@ -392,9 +458,19 @@ pub fn looks_like_markdown(text: &str) -> bool {
             has_table = true;
         }
 
-        // ATX heading.
-        if !has_heading && parse_atx_heading(line).is_some() {
+        // ATX or Setext heading.
+        if !has_heading
+            && (parse_atx_heading(line).is_some()
+                || (i + 1 < lines.len()
+                    && is_plain_text_for_setext(line)
+                    && parse_setext_underline(lines[i + 1]).is_some()))
+        {
             has_heading = true;
+        }
+
+        // Footnote definition.
+        if !has_footnote_def && parse_footnote_def(line).is_some() {
+            has_footnote_def = true;
         }
 
         // Blockquote (single `>` followed by whitespace and non-`>` content).
@@ -431,6 +507,8 @@ pub fn looks_like_markdown(text: &str) -> bool {
             || !has_italic_star
             || !has_italic_under
             || !has_code_span
+            || !has_strike
+            || !has_sup_sub
             || !has_link
         {
             let chars: Vec<char> = line.chars().collect();
@@ -449,6 +527,15 @@ pub fn looks_like_markdown(text: &str) -> bool {
             if !has_code_span && has_inline_code(&chars) {
                 has_code_span = true;
             }
+            if !has_strike && has_delimiter_pair(&chars, '~', 2, false) {
+                has_strike = true;
+            }
+            if !has_sup_sub
+                && (has_inline_tag_pair(line, "<sup>", "</sup>")
+                    || has_inline_tag_pair(line, "<sub>", "</sub>"))
+            {
+                has_sup_sub = true;
+            }
             if !has_link && has_markdown_link(&chars) {
                 has_link = true;
             }
@@ -464,6 +551,9 @@ pub fn looks_like_markdown(text: &str) -> bool {
         score += 3;
     }
     if has_table {
+        score += 3;
+    }
+    if has_footnote_def {
         score += 3;
     }
     if has_strong_bold_star {
@@ -482,6 +572,12 @@ pub fn looks_like_markdown(text: &str) -> bool {
         score += 2;
     }
     if has_code_span {
+        score += 2;
+    }
+    if has_strike {
+        score += 2;
+    }
+    if has_sup_sub {
         score += 2;
     }
     score += blockquote_score;
@@ -514,7 +610,7 @@ fn push_str(out: &mut Vec<Ch>, s: &str, style: Style) {
 fn is_escapable(c: char) -> bool {
     matches!(
         c,
-        '*' | '_' | '`' | '\\' | '[' | ']' | '#' | '>' | '-' | '~' | '|'
+        '*' | '_' | '`' | '\\' | '[' | ']' | '#' | '>' | '-' | '~' | '|' | '^' | '<'
     )
 }
 
@@ -589,7 +685,35 @@ fn find_closing_tag_ci(chars: &[char], start: usize, tag: &str) -> Option<usize>
     None
 }
 
-fn parse_inline_chars(chars: &[char], base: Style, out: &mut Vec<Ch>) {
+struct InlineCtx<'a> {
+    fn_defs: &'a HashMap<String, String>,
+    next_fn_id: &'a mut u32,
+    out_footnotes: &'a mut Vec<(u32, String)>,
+}
+
+fn find_tight_closing(chars: &[char], start: usize, delim: char) -> Option<usize> {
+    if start >= chars.len() || chars[start].is_whitespace() {
+        return None;
+    }
+    let mut j = start + 1;
+    while j < chars.len() {
+        if chars[j].is_whitespace() {
+            return None;
+        }
+        if chars[j] == delim && (j + 1 >= chars.len() || chars[j + 1] != delim) {
+            return Some(j);
+        }
+        j += 1;
+    }
+    None
+}
+
+fn parse_inline_chars(
+    chars: &[char],
+    base: Style,
+    out: &mut Vec<Ch>,
+    ctx: &mut InlineCtx<'_>,
+) {
     let n = chars.len();
     let mut i = 0;
     while i < n {
@@ -685,7 +809,7 @@ fn parse_inline_chars(chars: &[char], base: Style, out: &mut Vec<Ch>) {
                                 italic: base.italic || dlen == 1 || dlen == 3,
                                 ..base
                             };
-                            parse_inline_chars(&chars[start..end], inner_style, out);
+                            parse_inline_chars(&chars[start..end], inner_style, out, ctx);
                             i = end + dlen;
                             matched = true;
                             break;
@@ -712,27 +836,99 @@ fn parse_inline_chars(chars: &[char], base: Style, out: &mut Vec<Ch>) {
                         strikeout: true,
                         ..base
                     };
-                    parse_inline_chars(&chars[start..end], strike_style, out);
+                    parse_inline_chars(&chars[start..end], strike_style, out, ctx);
                     i = end + 2;
                     continue;
                 }
             }
         }
 
-        // Inline <u>...</u> (case-insensitive).
-        if c == '<'
-            && i + 3 <= n
-            && chars[i + 1].eq_ignore_ascii_case(&'u')
-            && chars[i + 2] == '>'
-        {
-            if let Some(end) = find_closing_tag_ci(chars, i + 3, "</u>") {
-                let u_style = Style {
-                    underline: true,
+        // Subscript ~text~ (single tilde, no whitespace inside).
+        if c == '~' && (i + 1 >= n || chars[i + 1] != '~') {
+            if let Some(end) = find_tight_closing(chars, i + 1, '~') {
+                let sub_style = Style {
+                    subscript: true,
+                    superscript: false,
                     ..base
                 };
-                parse_inline_chars(&chars[i + 3..end], u_style, out);
-                i = end + 4;
+                parse_inline_chars(&chars[i + 1..end], sub_style, out, ctx);
+                i = end + 1;
                 continue;
+            }
+        }
+
+        // Superscript ^text^ (no whitespace inside).
+        if c == '^' && (i + 1 >= n || chars[i + 1] != '^') {
+            if let Some(end) = find_tight_closing(chars, i + 1, '^') {
+                let sup_style = Style {
+                    superscript: true,
+                    subscript: false,
+                    ..base
+                };
+                parse_inline_chars(&chars[i + 1..end], sup_style, out, ctx);
+                i = end + 1;
+                continue;
+            }
+        }
+
+        // Inline HTML formatting tags (case-insensitive).
+        if c == '<' {
+            let html_tags: &[(&str, &str, fn(Style) -> Style)] = &[
+                ("<u>", "</u>", |s| Style { underline: true, ..s }),
+                ("<sup>", "</sup>", |s| Style {
+                    superscript: true,
+                    subscript: false,
+                    ..s
+                }),
+                ("<sub>", "</sub>", |s| Style {
+                    subscript: true,
+                    superscript: false,
+                    ..s
+                }),
+                ("<del>", "</del>", |s| Style { strikeout: true, ..s }),
+                ("<s>", "</s>", |s| Style { strikeout: true, ..s }),
+            ];
+            let mut matched_tag = false;
+            for &(open, close, apply_style) in html_tags {
+                let olen = open.len();
+                let clen = close.len();
+                if i + olen <= n
+                    && open
+                        .chars()
+                        .enumerate()
+                        .all(|(k, oc)| chars[i + k].eq_ignore_ascii_case(&oc))
+                {
+                    if let Some(end) = find_closing_tag_ci(chars, i + olen, close) {
+                        parse_inline_chars(&chars[i + olen..end], apply_style(base), out, ctx);
+                        i = end + clen;
+                        matched_tag = true;
+                        break;
+                    }
+                }
+            }
+            if matched_tag {
+                continue;
+            }
+        }
+
+        // Footnote reference [^label].
+        if c == '[' && i + 1 < n && chars[i + 1] == '^' {
+            if let Some(rel_cb) = chars[i + 2..].iter().position(|&ch| ch == ']') {
+                let cb = i + 2 + rel_cb;
+                let label: String = chars[i + 2..cb].iter().collect();
+                if !label.is_empty() && !label.chars().any(char::is_whitespace) {
+                    if let Some(def_text) = ctx.fn_defs.get(&label) {
+                        let id = *ctx.next_fn_id;
+                        *ctx.next_fn_id += 1;
+                        ctx.out_footnotes.push((id, def_text.clone()));
+                        out.push(Ch {
+                            c: crate::model::footnote_char(id),
+                            style: base,
+                        });
+                        i = cb + 1;
+                        continue;
+                    }
+                }
             }
         }
 
@@ -743,7 +939,7 @@ fn parse_inline_chars(chars: &[char], base: Style, out: &mut Vec<Ch>) {
                 if cb + 1 < n && chars[cb + 1] == '(' {
                     if let Some(rel_cp) = chars[cb + 2..].iter().position(|&ch| ch == ')') {
                         let cp = cb + 2 + rel_cp;
-                        parse_inline_chars(&chars[i + 2..cb], base, out);
+                        parse_inline_chars(&chars[i + 2..cb], base, out, ctx);
                         i = cp + 1;
                         continue;
                     }
@@ -762,7 +958,7 @@ fn parse_inline_chars(chars: &[char], base: Style, out: &mut Vec<Ch>) {
                             underline: true,
                             ..base
                         };
-                        parse_inline_chars(&chars[i + 1..cb], link_style, out);
+                        parse_inline_chars(&chars[i + 1..cb], link_style, out, ctx);
                         i = cp + 1;
                         continue;
                     }
@@ -775,27 +971,106 @@ fn parse_inline_chars(chars: &[char], base: Style, out: &mut Vec<Ch>) {
     }
 }
 
-fn parse_inline(text: &str, base: Style) -> Vec<Ch> {
+fn parse_inline(text: &str, base: Style, ctx: &mut InlineCtx<'_>) -> Vec<Ch> {
     let chars: Vec<char> = text.chars().collect();
     let mut out = Vec::with_capacity(chars.len());
-    parse_inline_chars(&chars, base, &mut out);
+    parse_inline_chars(&chars, base, &mut out, ctx);
     out
 }
 
-/// Parses Markdown text into DocPerfect paragraphs (and native tables).
+/// Parses Markdown text into DocPerfect paragraphs (with live-linked styles,
+/// native tables, extended inline attributes, and footnotes).
 /// Single newlines are preserved as separate paragraphs so metadata lines
 /// (such as recipe attributions and servings) keep their line breaks.
-pub fn parse_markdown(text: &str, base_style: Style, base_size: u8) -> Vec<Para> {
+pub fn parse_markdown_doc(
+    text: &str,
+    base_style: Style,
+    base_size: u8,
+    mut next_footnote_id: u32,
+) -> ParsedMarkdown {
     let normalized = normalize_newlines(text);
     // Strip a single trailing newline so clipboard copies ending in `\n` do
     // not add an unintended blank paragraph; keep explicit extra blank lines.
     let trimmed = normalized.strip_suffix('\n').unwrap_or(&normalized);
     if trimmed.is_empty() {
-        return Vec::new();
+        return ParsedMarkdown {
+            paras: Vec::new(),
+            footnotes: Vec::new(),
+        };
     }
 
-    let lines: Vec<&str> = trimmed.split('\n').collect();
-    let courier = courier_font_idx();
+    let raw_lines: Vec<&str> = trimmed.split('\n').collect();
+    // Pre-scan footnote definitions (`[^label]: ...`) and filter them from body lines.
+    let mut fn_defs: HashMap<String, String> = HashMap::new();
+    let mut lines: Vec<&str> = Vec::with_capacity(raw_lines.len());
+    let mut scan_i = 0usize;
+    let mut in_fence: Option<(char, usize)> = None;
+    let mut saw_fn_def = false;
+    while scan_i < raw_lines.len() {
+        let rl = raw_lines[scan_i];
+        if let Some((fc, flen)) = in_fence {
+            if is_fence_close(rl, fc, flen) {
+                in_fence = None;
+            }
+            lines.push(rl);
+            scan_i += 1;
+            continue;
+        }
+        if let Some(open) = parse_fence_open(rl) {
+            in_fence = Some(open);
+            lines.push(rl);
+            scan_i += 1;
+            continue;
+        }
+        if let Some((label, body)) = parse_footnote_def(rl) {
+            if !saw_fn_def {
+                while lines.last().is_some_and(|l| l.trim().is_empty()) {
+                    lines.pop();
+                }
+                saw_fn_def = true;
+            }
+            let mut full = body.to_string();
+            scan_i += 1;
+            while scan_i < raw_lines.len() {
+                let cont = raw_lines[scan_i];
+                if let Some(stripped) = cont
+                    .strip_prefix("  ")
+                    .or_else(|| cont.strip_prefix('\t'))
+                {
+                    if !full.is_empty() && !stripped.trim().is_empty() {
+                        full.push(' ');
+                    }
+                    full.push_str(stripped.trim());
+                    scan_i += 1;
+                } else {
+                    break;
+                }
+            }
+            fn_defs.insert(label.to_string(), full);
+            continue;
+        }
+        if saw_fn_def && rl.trim().is_empty() {
+            // Skip blank line separating consecutive footnote definitions.
+            if raw_lines
+                .get(scan_i + 1)
+                .is_some_and(|nxt| parse_footnote_def(nxt).is_some())
+            {
+                scan_i += 1;
+                continue;
+            }
+        }
+        saw_fn_def = false;
+        lines.push(rl);
+        scan_i += 1;
+    }
+
+    let mut out_footnotes: Vec<(u32, String)> = Vec::new();
+    let mut ictx = InlineCtx {
+        fn_defs: &fn_defs,
+        next_fn_id: &mut next_footnote_id,
+        out_footnotes: &mut out_footnotes,
+    };
+
     let mut paras = Vec::new();
     let mut i = 0;
 
@@ -809,15 +1084,8 @@ pub fn parse_markdown(text: &str, base_style: Style, base_size: u8) -> Vec<Para>
             continue;
         }
 
-        // Fenced code block.
+        // Fenced code block (live-linked to `Code` style).
         if let Some((fc, flen)) = parse_fence_open(line) {
-            let code_style = Style {
-                font: Some(courier),
-                bold: false,
-                italic: false,
-                underline: false,
-                ..base_style
-            };
             i += 1;
             while i < lines.len() {
                 if is_fence_close(lines[i], fc, flen) {
@@ -825,10 +1093,10 @@ pub fn parse_markdown(text: &str, base_style: Style, base_size: u8) -> Vec<Para>
                     break;
                 }
                 let mut chars = Vec::new();
-                push_str(&mut chars, lines[i], code_style);
+                push_str(&mut chars, lines[i], Style::default());
                 paras.push(Para {
                     chars,
-                    indent: 4,
+                    style_name: Some("Code".to_string()),
                     ..Default::default()
                 });
                 i += 1;
@@ -866,7 +1134,7 @@ pub fn parse_markdown(text: &str, base_style: Style, base_size: u8) -> Vec<Para>
                         let align = sep_aligns.get(ci).copied().unwrap_or(Align::Left);
                         let cell_text = row_cells.get(ci).map(|s| s.as_str()).unwrap_or("");
                         table.rows[ri][ci].align = align;
-                        table.rows[ri][ci].chars = parse_inline(cell_text, row_style);
+                        table.rows[ri][ci].chars = parse_inline(cell_text, row_style, &mut ictx);
                     }
                 }
                 paras.push(Para {
@@ -878,18 +1146,48 @@ pub fn parse_markdown(text: &str, base_style: Style, base_size: u8) -> Vec<Para>
             }
         }
 
-        // ATX heading.
+        // Setext heading (`===` -> Heading 1, `---` -> Heading 2 under plain text).
+        if i + 1 < lines.len() && is_plain_text_for_setext(line) {
+            if let Some(level) = parse_setext_underline(lines[i + 1]) {
+                let sname = if level == 1 { "Heading 1" } else { "Heading 2" };
+                paras.push(Para {
+                    chars: parse_inline(line.trim(), base_style, &mut ictx),
+                    style_name: Some(sname.to_string()),
+                    ..Default::default()
+                });
+                i += 2;
+                continue;
+            }
+        }
+
+        // ATX heading (H1–H3 live-linked to Heading 1–3 styles; H4–H6 inline bold).
         if let Some((level, content)) = parse_atx_heading(line) {
-            let style = Style {
-                bold: true,
-                italic: if level >= 6 { true } else { base_style.italic },
-                size: heading_size(level, base_size).or(base_style.size),
-                ..base_style
-            };
-            paras.push(Para {
-                chars: parse_inline(content, style),
-                ..Default::default()
-            });
+            match level {
+                1 | 2 | 3 => {
+                    let sname = match level {
+                        1 => "Heading 1",
+                        2 => "Heading 2",
+                        _ => "Heading 3",
+                    };
+                    paras.push(Para {
+                        chars: parse_inline(content, base_style, &mut ictx),
+                        style_name: Some(sname.to_string()),
+                        ..Default::default()
+                    });
+                }
+                _ => {
+                    let style = Style {
+                        bold: true,
+                        italic: if level >= 6 { true } else { base_style.italic },
+                        size: heading_size(level, base_size).or(base_style.size),
+                        ..base_style
+                    };
+                    paras.push(Para {
+                        chars: parse_inline(content, style, &mut ictx),
+                        ..Default::default()
+                    });
+                }
+            }
             i += 1;
             continue;
         }
@@ -910,16 +1208,17 @@ pub fn parse_markdown(text: &str, base_style: Style, base_size: u8) -> Vec<Para>
             continue;
         }
 
-        // Blockquote (italic-indented).
+        // Blockquote (live-linked to `Block Quote` style; nested quotes add indent).
         if let Some((depth, rest)) = parse_blockquote(line) {
-            let indent = (depth * 4).min(24) as u16;
-            let quote_style = Style {
-                italic: true,
-                ..base_style
+            let indent = if depth > 1 {
+                (5 + (depth - 1) * 4).min(24) as u16
+            } else {
+                0
             };
             paras.push(Para {
-                chars: parse_inline(rest, quote_style),
+                chars: parse_inline(rest, base_style, &mut ictx),
                 indent,
+                style_name: Some("Block Quote".to_string()),
                 ..Default::default()
             });
             i += 1;
@@ -943,7 +1242,12 @@ pub fn parse_markdown(text: &str, base_style: Style, base_size: u8) -> Vec<Para>
             };
             let hanging = prefix.chars().count() as u16;
             push_str(&mut chars, prefix, base_style);
-            parse_inline_chars(&rest.chars().collect::<Vec<char>>(), base_style, &mut chars);
+            parse_inline_chars(
+                &rest.chars().collect::<Vec<char>>(),
+                base_style,
+                &mut chars,
+                &mut ictx,
+            );
             paras.push(Para {
                 chars,
                 indent,
@@ -975,7 +1279,12 @@ pub fn parse_markdown(text: &str, base_style: Style, base_size: u8) -> Vec<Para>
             };
             push_str(&mut chars, num_part, bold_marker);
             push_str(&mut chars, " ", base_style);
-            parse_inline_chars(&body.chars().collect::<Vec<char>>(), base_style, &mut chars);
+            parse_inline_chars(
+                &body.chars().collect::<Vec<char>>(),
+                base_style,
+                &mut chars,
+                &mut ictx,
+            );
             paras.push(Para {
                 chars,
                 indent,
@@ -989,13 +1298,21 @@ pub fn parse_markdown(text: &str, base_style: Style, base_size: u8) -> Vec<Para>
 
         // Regular paragraph line (single newlines preserved).
         paras.push(Para {
-            chars: parse_inline(line, base_style),
+            chars: parse_inline(line, base_style, &mut ictx),
             ..Default::default()
         });
         i += 1;
     }
 
-    paras
+    ParsedMarkdown {
+        paras,
+        footnotes: out_footnotes,
+    }
+}
+
+#[cfg(test)]
+pub fn parse_markdown(text: &str, base_style: Style, base_size: u8) -> Vec<Para> {
+    parse_markdown_doc(text, base_style, base_size, 1).paras
 }
 
 #[cfg(test)]
@@ -1075,8 +1392,7 @@ _The Milk Street Cookbook by Kimball, Christopher · American_
         assert_eq!(paras.len(), 26);
 
         assert_eq!(paras[0].text(), "Chicken Teriyaki Rice Bowls");
-        assert!(paras[0].chars.iter().all(|c| c.style.bold));
-        assert!(paras[0].chars.iter().all(|c| c.style.size == Some(18)));
+        assert_eq!(paras[0].style_name.as_deref(), Some("Heading 2"));
 
         assert_eq!(
             paras[1].text(),
@@ -1096,14 +1412,14 @@ _The Milk Street Cookbook by Kimball, Christopher · American_
 
         assert_eq!(paras[3].text(), "");
 
-        // Blockquote is italic-indented.
-        assert_eq!(paras[4].indent, 4);
-        assert!(paras[4].chars.iter().all(|c| c.style.italic));
+        // Blockquote is live-linked to the `Block Quote` style.
+        assert_eq!(paras[4].style_name.as_deref(), Some("Block Quote"));
+        assert_eq!(paras[4].indent, 0);
         assert!(paras[4].text().starts_with("An adaptation of a Japanese"));
 
         // H3 Ingredients.
         assert_eq!(paras[6].text(), "Ingredients");
-        assert!(paras[6].chars.iter().all(|c| c.style.bold && c.style.size == Some(15)));
+        assert_eq!(paras[6].style_name.as_deref(), Some("Heading 3"));
 
         // 13 bullet items.
         for p in &paras[7..20] {
@@ -1117,7 +1433,7 @@ _The Milk Street Cookbook by Kimball, Christopher · American_
 
         // H3 Instructions.
         assert_eq!(paras[21].text(), "Instructions");
-        assert!(paras[21].chars.iter().all(|c| c.style.bold && c.style.size == Some(15)));
+        assert_eq!(paras[21].style_name.as_deref(), Some("Heading 3"));
 
         // 4 numbered items: bold marker, hanging indent, half-line gap between steps.
         for (idx, p) in paras[22..26].iter().enumerate() {
@@ -1132,43 +1448,55 @@ _The Milk Street Cookbook by Kimball, Christopher · American_
         assert!(paras[25].text().contains('–'));
     }
 
+    fn parse_inline_test(text: &str, base: Style) -> Vec<Ch> {
+        let defs = HashMap::new();
+        let mut next_id = 1u32;
+        let mut fns = Vec::new();
+        let mut ctx = InlineCtx {
+            fn_defs: &defs,
+            next_fn_id: &mut next_id,
+            out_footnotes: &mut fns,
+        };
+        parse_inline(text, base, &mut ctx)
+    }
+
     #[test]
     fn inline_edge_cases() {
         let courier = courier_font_idx();
-        let ch = parse_inline("***bold italic***", Style::default());
+        let ch = parse_inline_test("***bold italic***", Style::default());
         assert_eq!(ch.iter().map(|c| c.c).collect::<String>(), "bold italic");
         assert!(ch.iter().all(|c| c.style.bold && c.style.italic));
 
-        let ch = parse_inline("**bold *and italic***", Style::default());
+        let ch = parse_inline_test("**bold *and italic***", Style::default());
         let s: String = ch.iter().map(|c| c.c).collect();
         assert_eq!(s, "bold and italic");
         assert!(ch[0].style.bold && !ch[0].style.italic);
         assert!(ch[5].style.bold && ch[5].style.italic);
 
-        let ch = parse_inline("`code **literal**`", Style::default());
+        let ch = parse_inline_test("`code **literal**`", Style::default());
         assert_eq!(
             ch.iter().map(|c| c.c).collect::<String>(),
             "code **literal**"
         );
         assert!(ch.iter().all(|c| c.style.font == Some(courier)));
 
-        let ch = parse_inline("foo_bar_baz", Style::default());
+        let ch = parse_inline_test("foo_bar_baz", Style::default());
         assert_eq!(ch.iter().map(|c| c.c).collect::<String>(), "foo_bar_baz");
         assert!(ch.iter().all(|c| !c.style.italic));
 
-        let ch = parse_inline(r"\*not italic\*", Style::default());
+        let ch = parse_inline_test(r"\*not italic\*", Style::default());
         assert_eq!(ch.iter().map(|c| c.c).collect::<String>(), "*not italic*");
         assert!(ch.iter().all(|c| !c.style.italic));
 
-        let ch = parse_inline("[link](https://example.com)", Style::default());
+        let ch = parse_inline_test("[link](https://example.com)", Style::default());
         assert_eq!(ch.iter().map(|c| c.c).collect::<String>(), "link");
         assert!(ch.iter().all(|c| c.style.underline));
 
-        let ch = parse_inline("<u>underlined</u>", Style::default());
+        let ch = parse_inline_test("<u>underlined</u>", Style::default());
         assert_eq!(ch.iter().map(|c| c.c).collect::<String>(), "underlined");
         assert!(ch.iter().all(|c| c.style.underline));
 
-        let ch = parse_inline("~~strike~~", Style::default());
+        let ch = parse_inline_test("~~strike~~", Style::default());
         assert_eq!(ch.iter().map(|c| c.c).collect::<String>(), "strike");
         assert!(ch.iter().all(|c| c.style.strikeout));
     }
@@ -1188,20 +1516,23 @@ fn main() { **ok** }
 | Soy | top | 4 |";
         let paras = parse_markdown(md, Style::default(), 12);
         let courier = courier_font_idx();
-        assert_eq!(paras[0].indent, 4);
-        assert_eq!(paras[0].text(), "fn main() { **ok** }");
-        assert!(paras[0].chars.iter().all(|c| c.style.font == Some(courier)));
+        let mut doc = Doc::new("CODE.WPD");
+        doc.insert_paras(paras);
+        assert_eq!(doc.paras[0].style_name.as_deref(), Some("Code"));
+        assert_eq!(doc.effective_indent(0), 4);
+        assert_eq!(doc.para_base_style(0).font, Some(courier));
+        assert_eq!(doc.paras[0].text(), "fn main() { **ok** }");
 
-        assert_eq!(paras[1].indent, 2);
-        assert_eq!(paras[1].hanging, 4);
-        assert_eq!(paras[1].text(), "[ ] todo");
-        assert_eq!(paras[2].indent, 6);
-        assert_eq!(paras[2].hanging, 4);
-        assert_eq!(paras[2].text(), "[x] nested done");
+        assert_eq!(doc.paras[1].indent, 2);
+        assert_eq!(doc.paras[1].hanging, 4);
+        assert_eq!(doc.paras[1].text(), "[ ] todo");
+        assert_eq!(doc.paras[2].indent, 6);
+        assert_eq!(doc.paras[2].hanging, 4);
+        assert_eq!(doc.paras[2].text(), "[x] nested done");
 
-        assert!(paras[3].text().contains('─'));
+        assert!(doc.paras[3].text().contains('─'));
 
-        let table = paras[4].table.as_ref().expect("expected table");
+        let table = doc.paras[4].table.as_ref().expect("expected table");
         assert_eq!(table.cols, 3);
         assert_eq!(table.rows.len(), 3);
         assert!(table.borders);
@@ -1225,10 +1556,12 @@ fn main() { **ok** }
         let reopened = Doc::from_markup("RECIPE.WPD", &markup);
         assert_eq!(reopened.paras.len(), 26);
         assert_eq!(reopened.paras[0].text(), "Chicken Teriyaki Rice Bowls");
-        assert!(reopened.paras[0].chars[0].style.bold);
-        assert_eq!(reopened.paras[0].chars[0].style.size, Some(18));
-        assert_eq!(reopened.paras[4].indent, 4);
-        assert!(reopened.paras[4].chars[0].style.italic);
+        assert_eq!(reopened.paras[0].style_name.as_deref(), Some("Heading 2"));
+        assert!(reopened.para_base_style(0).bold);
+        assert_eq!(reopened.para_base_style(0).size, Some(14));
+        assert_eq!(reopened.paras[4].style_name.as_deref(), Some("Block Quote"));
+        assert_eq!(reopened.effective_indent(4), 5);
+        assert!(reopened.para_base_style(4).italic);
         // Ensure indented lines starting with digits (ordered list items) round-trip cleanly.
         assert_eq!(reopened.paras[22].indent, 2);
         assert_eq!(reopened.paras[22].hanging, 3);
@@ -1263,14 +1596,14 @@ fn main() { **ok** }
         assert_eq!(doc.paras[1].text(), "2B");
         assert_eq!(doc.cursor, Pos::new(1, 1));
 
-        // Inside a table cell.
+        // Inside a table cell: styled block resolves style onto cell chars.
         let mut doc = Doc::new("T.WPD");
         doc.insert_table(2, 2, true, true);
-        doc.insert_paras(parse_markdown("**Header**\nLine 2", Style::default(), 12));
-        assert_eq!(
-            doc.paras[0].table.as_ref().unwrap().rows[0][0].text(),
-            "Header\nLine 2"
-        );
+        doc.insert_paras(parse_markdown("# Heading\nLine 2", Style::default(), 12));
+        let cell = &doc.paras[0].table.as_ref().unwrap().rows[0][0];
+        assert_eq!(cell.text(), "Heading\nLine 2");
+        assert!(cell.chars[0].style.bold);
+        assert_eq!(cell.chars[0].style.size, Some(16));
     }
 
     #[test]
@@ -1288,11 +1621,11 @@ fn main() { **ok** }
             .take(2)
             .collect();
         assert_eq!(first_two.len(), 2);
-        assert_eq!(first_two[0].1, 18.0);
-        let expected_step = crate::preview::line_height_for(18.0, doc.spacing);
+        assert_eq!(first_two[0].1, 14.0); // Heading 2 default size = 14pt
+        let expected_step = crate::preview::line_height_for(14.0, doc.spacing)
+            + crate::preview::line_height_for(12.0, doc.spacing) * 0.5; // Heading 2 space_after = 2
         let actual_step = first_two[1].0 - first_two[0].0;
-        assert!((actual_step - expected_step).abs() < 0.01);
-        assert!(actual_step > crate::preview::line_height_for(12.0, doc.spacing));
+        assert!((actual_step - expected_step).abs() < 0.01, "got {actual_step}, expected {expected_step}");
 
         // Verify Step 1 wraps with a hanging indent and half-line gap before Step 2.
         assert!(!prev.pages.is_empty());
@@ -1326,5 +1659,117 @@ fn main() { **ok** }
         let pdf_bytes = crate::pdf::export_pdf(&prev).expect("pdf export");
         assert!(pdf_bytes.starts_with(b"%PDF-"));
         assert!(pdf_bytes.len() > 1000);
+    }
+
+    #[test]
+    fn styles_live_update_pasted_markdown_and_export_semantic_odt() {
+        let md = "\
+Main Title
+==========
+
+Section Name
+------------
+
+### Subhead
+
+> Quoted text
+
+```rs
+let x = 1;
+```";
+        assert!(looks_like_markdown(md));
+        let mut doc = Doc::new("STYLED.ODT");
+        doc.insert_markdown(parse_markdown_doc(md, Style::default(), doc.base_size, doc.next_footnote_id));
+        assert_eq!(doc.paras[0].style_name.as_deref(), Some("Heading 1"));
+        assert_eq!(doc.paras[2].style_name.as_deref(), Some("Heading 2"));
+        assert_eq!(doc.paras[4].style_name.as_deref(), Some("Heading 3"));
+        assert_eq!(doc.paras[6].style_name.as_deref(), Some("Block Quote"));
+        assert_eq!(doc.paras[8].style_name.as_deref(), Some("Code"));
+
+        // Live-edit Heading 1 size and confirm preview updates immediately.
+        let mut h1 = doc.find_style("Heading 1").unwrap().clone();
+        h1.size = Some(22);
+        doc.upsert_style(Some("Heading 1"), h1);
+        let prev = crate::preview::build_for_test(&doc);
+        let first_line = prev.pages[0].text_lines().next().unwrap();
+        assert!((first_line.max_size - 22.0).abs() < 0.1);
+
+        // Export to .odt and verify semantic outline headings and round-tripped styles.
+        let odt = crate::odf::export_odt(&doc).expect("odt export");
+        let imp = crate::odf::import_odt("STYLED.ODT", &odt).expect("odt import");
+        assert_eq!(imp.doc.paras[0].style_name.as_deref(), Some("Heading 1"));
+        assert_eq!(imp.doc.paras[2].style_name.as_deref(), Some("Heading 2"));
+        assert_eq!(imp.doc.paras[6].style_name.as_deref(), Some("Block Quote"));
+        assert_eq!(imp.doc.paras[8].style_name.as_deref(), Some("Code"));
+    }
+
+    #[test]
+    fn markdown_footnotes_and_extended_inline_attributes() {
+        let md = "\
+Water is H~2~O and E = mc^2^ with <sup>sup</sup>, <sub>sub</sub>, <del>old</del>, <s>bad</s>, and ~~gone~~.[^note]
+
+[^note]: Added from clipboard
+  with continuation line.";
+        assert!(looks_like_markdown(md));
+        assert!(looks_like_markdown("~~deleted~~"));
+        assert!(looks_like_markdown("<sup>2</sup>"));
+        assert!(looks_like_markdown("[^a]: note text"));
+
+        let mut doc = Doc::new("FNMD.ODT");
+        doc.begin_action();
+        let parsed = parse_markdown_doc(md, Style::default(), doc.base_size, doc.next_footnote_id);
+        assert_eq!(parsed.footnotes.len(), 1);
+        doc.insert_markdown(parsed);
+        assert_eq!(doc.paras.len(), 1);
+        assert_eq!(doc.footnotes.len(), 1);
+        assert_eq!(
+            doc.footnotes[0].text,
+            "Added from clipboard with continuation line."
+        );
+        let t = doc.paras[0].text();
+        let two_pos = t.find('2').unwrap();
+        assert!(doc.paras[0].chars[two_pos].style.subscript);
+        let sup_pos = t.find("sup").unwrap();
+        assert!(doc.paras[0].chars[sup_pos].style.superscript);
+        let sub_pos = t.find("sub").unwrap();
+        assert!(doc.paras[0].chars[sub_pos].style.subscript);
+        let old_pos = t.find("old").unwrap();
+        assert!(doc.paras[0].chars[old_pos].style.strikeout);
+        let bad_pos = t.find("bad").unwrap();
+        assert!(doc.paras[0].chars[bad_pos].style.strikeout);
+        let gone_pos = t.find("gone").unwrap();
+        assert!(doc.paras[0].chars[gone_pos].style.strikeout);
+
+        let prev = crate::preview::build_for_test(&doc);
+        assert!(!prev.pages[0].footnote_lines.is_empty());
+
+        // Single-step undo removes both paragraph and footnote.
+        doc.undo();
+        assert!(doc.footnotes.is_empty());
+        assert_eq!(doc.paras[0].text(), "");
+    }
+
+    #[test]
+    fn multi_line_code_block_keeps_tight_lines_in_preview() {
+        let md = "```rs\nline 1\nline 2\nline 3\n```\nAfter";
+        let mut doc = Doc::new("CODEGAP.ODT");
+        doc.insert_markdown(parse_markdown_doc(md, Style::default(), doc.base_size, doc.next_footnote_id));
+        let prev = crate::preview::build_for_test(&doc);
+        let ys: Vec<f32> = prev.pages[0]
+            .items
+            .iter()
+            .filter_map(|it| match it {
+                crate::preview::PageItem::Text { y, .. } => Some(*y),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(ys.len(), 4);
+        let base_lh = crate::preview::line_height_for(12.0, doc.spacing);
+        assert!((ys[1] - ys[0] - base_lh).abs() < 0.01, "expected tight gap 1->2");
+        assert!((ys[2] - ys[1] - base_lh).abs() < 0.01, "expected tight gap 2->3");
+        assert!(
+            (ys[3] - ys[2] - base_lh * 1.5).abs() < 0.01,
+            "expected trailing space_after after code block"
+        );
     }
 }

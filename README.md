@@ -102,7 +102,7 @@ Choosing **Larger Text** or **Smaller Text** steps inline point size, and all
 font/size changes appear as `[Font:Times Roman 12pt]` codes in **Reveal Codes**
 (`Alt+F3`), where they can be clicked or deleted cleanly.
 
-The editing screen stays on fixed character cells (`Terminus`), while Print
+The editing screen stays on fixed character cells (`Adwaita Mono`), while Print
 Preview, system printing, and PDF export measure every run using the bundled URW
 fonts' exact TrueType `hmtx` advance widths so preview layout and exported PDFs
 match.
@@ -203,7 +203,7 @@ Settings, personal dictionary, and crash recovery files live in:
 Macros, mail merge, newspaper columns, and the equation and graphics editors
 are not included.
 
-The terminal screen uses Terminus (SIL Open Font License;
-`app/assets/fonts/TERMINUS-LICENSE.txt`). Printable base fonts use the bundled
+The terminal screen uses Adwaita Mono (SIL Open Font License 1.1;
+`app/assets/fonts/ADWAITA-MONO-LICENSE.txt`). Printable base fonts use the bundled
 URW Base 35 set (`app/assets/fonts/urw/`, GNU Affero GPL with the font-embedding
 exception; see `app/LICENSE-URW.txt` and `app/COPYING-URW.txt`).

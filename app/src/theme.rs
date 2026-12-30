@@ -1,6 +1,6 @@
-//! Colours and embedded fonts. The terminal screen uses Terminus, a crisp
-//! character-cell typeface with the same 12-by-24 cell as the original
-//! terminal display; the printed page keeps a serif face.
+//! Colours and embedded fonts. The terminal screen uses Adwaita Mono, a crisp
+//! fixed-cell typeface with broad Unicode coverage; the printed page uses the
+//! URW Base 35 faces.
 
 use crate::model::Style;
 use eframe::egui::{Color32, FontData, FontDefinitions, FontFamily};
@@ -313,6 +313,43 @@ pub fn urw_family(index: usize, style: Style) -> FontFamily {
     family(URW_FACES[urw_pick(index, style)].ps_name)
 }
 
+#[derive(Clone, Copy)]
+struct FractionMetrics {
+    half_adv: f32,
+    half_x_min: f32,
+    half_x_max: f32,
+    sup_y_min: f32,
+    sup_y_max: f32,
+    slash_mid: f32,
+    mono_slash_mid: f32,
+    sup_adv: f32,
+    sup_x_min: f32,
+    sup_x_max: f32,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct ComposedFraction {
+    pub num: &'static str,
+    pub slash: &'static str,
+    pub den: &'static str,
+    pub digit_pt: f32,
+    pub slash_pt: f32,
+    pub num_dx: f32,
+    pub slash_dx: f32,
+    pub den_dx: f32,
+    /// Positive upward shift in points for the numerator (PDF `y + num_rise`, egui `- num_rise`).
+    pub num_rise: f32,
+    /// Positive upward shift in points for the slash (PDF `y + slash_rise`, egui `- slash_rise`).
+    pub slash_rise: f32,
+    /// Positive downward shift in points for the denominator
+    /// (egui: `y + den_drop`; PDF: `y - den_drop`).
+    pub den_drop: f32,
+    /// Per-digit horizontal step in points for multi-digit denominators
+    /// in monospace URW faces (e.g. `⅒` in Courier); `None` means draw `den` as one string.
+    pub mono_den_step: Option<f32>,
+    pub width: f32,
+}
+
 struct TtfMetrics {
     data: &'static [u8],
     units_per_em: u16,
@@ -320,6 +357,10 @@ struct TtfMetrics {
     num_h_metrics: usize,
     cmap4_off: Option<usize>,
     cmap12_off: Option<usize>,
+    loca: Option<(usize, usize)>,
+    glyf: Option<(usize, usize)>,
+    index_to_loc_fmt: i16,
+    fraction: Option<FractionMetrics>,
 }
 
 fn be_u16(b: &[u8], off: usize) -> Option<u16> {
@@ -344,6 +385,8 @@ impl TtfMetrics {
         let mut hhea = None;
         let mut hmtx = None;
         let mut cmap = None;
+        let mut loca = None;
+        let mut glyf = None;
         for i in 0..num_tables {
             let rec = 12 + i * 16;
             let tag = data.get(rec..rec + 4)?;
@@ -357,6 +400,8 @@ impl TtfMetrics {
                 b"hhea" => hhea = Some((off, len)),
                 b"hmtx" => hmtx = Some((off, len)),
                 b"cmap" => cmap = Some((off, len)),
+                b"loca" => loca = Some((off, len)),
+                b"glyf" => glyf = Some((off, len)),
                 _ => {}
             }
         }
@@ -366,6 +411,7 @@ impl TtfMetrics {
         let (cmap_off, _) = cmap?;
 
         let units_per_em = be_u16(data, head_off + 18)?;
+        let index_to_loc_fmt = be_i16(data, head_off + 50).unwrap_or(-1);
         let num_h_metrics = be_u16(data, hhea_off + 34)? as usize;
         if units_per_em == 0 || num_h_metrics == 0 || num_h_metrics * 4 > hmtx_len {
             return None;
@@ -412,13 +458,108 @@ impl TtfMetrics {
         if cmap4_off.is_none() && cmap12_off.is_none() {
             return None;
         }
-        Some(Self {
+        let mut metrics = Self {
             data,
             units_per_em,
             hmtx_off,
             num_h_metrics,
             cmap4_off,
             cmap12_off,
+            loca,
+            glyf,
+            index_to_loc_fmt,
+            fraction: None,
+        };
+        metrics.fraction = metrics.compute_fraction_metrics();
+        Some(metrics)
+    }
+
+    fn glyph_bbox(&self, gid: u16) -> Option<(i16, i16, i16, i16)> {
+        let (loca_off, loca_len) = self.loca?;
+        let (glyf_off, glyf_len) = self.glyf?;
+        let (o1, o2) = match self.index_to_loc_fmt {
+            0 => {
+                let idx = gid as usize * 2;
+                if idx + 4 > loca_len {
+                    return None;
+                }
+                let a = be_u16(self.data, loca_off + idx)? as usize * 2;
+                let b = be_u16(self.data, loca_off + idx + 2)? as usize * 2;
+                (a, b)
+            }
+            1 => {
+                let idx = gid as usize * 4;
+                if idx + 8 > loca_len {
+                    return None;
+                }
+                let a = be_u32(self.data, loca_off + idx)? as usize;
+                let b = be_u32(self.data, loca_off + idx + 4)? as usize;
+                (a, b)
+            }
+            _ => return None,
+        };
+        if o1 >= o2 || o2 > glyf_len || o2 - o1 < 10 {
+            return None;
+        }
+        let base = glyf_off.checked_add(o1)?;
+        let x_min = be_i16(self.data, base + 2)?;
+        let y_min = be_i16(self.data, base + 4)?;
+        let x_max = be_i16(self.data, base + 6)?;
+        let y_max = be_i16(self.data, base + 8)?;
+        Some((x_min, y_min, x_max, y_max))
+    }
+
+    fn compute_fraction_metrics(&self) -> Option<FractionMetrics> {
+        let half_gid = self.glyph_id('½');
+        let slash_gid = self.glyph_id('⁄');
+        if half_gid == 0 || slash_gid == 0 {
+            return None;
+        }
+        for sup in ['⁰', '¹', '²', '³', '⁴', '⁵', '⁶', '⁷', '⁸', '⁹'] {
+            if self.glyph_id(sup) == 0 {
+                return None;
+            }
+        }
+        let sup1_gid = self.glyph_id('¹');
+        let sup3_gid = self.glyph_id('³');
+        let (half_x_min, _, half_x_max, _) = self.glyph_bbox(half_gid)?;
+        let (slash_x_min, _, slash_x_max, _) = self.glyph_bbox(slash_gid)?;
+        let (sup1_x_min, sup1_y_min, _, sup1_y_max) = self.glyph_bbox(sup1_gid)?;
+        let (_, _, sup3_x_max, _) = self.glyph_bbox(sup3_gid)?;
+
+        let upem = self.units_per_em as f32;
+        let half_raw = be_u16(
+            self.data,
+            self.hmtx_off + (half_gid as usize).min(self.num_h_metrics - 1) * 4,
+        )? as u32;
+        let sup_raw = be_u16(
+            self.data,
+            self.hmtx_off + (sup1_gid as usize).min(self.num_h_metrics - 1) * 4,
+        )? as u32;
+        // Match `advance_1000`'s PDF integer width scaling so composed fractions
+        // match native `½` to the exact sub-point across all URW faces.
+        let half_adv = ((half_raw * 1000) / self.units_per_em as u32) as f32 / 1000.0;
+        let sup_adv = ((sup_raw * 1000) / self.units_per_em as u32) as f32 / 1000.0;
+        let slash_mid = (slash_x_min as f32 + slash_x_max as f32) / (2.0 * upem);
+        let ascii_slash_gid = self.glyph_id('/');
+        let mono_slash_mid = if ascii_slash_gid != 0 {
+            self.glyph_bbox(ascii_slash_gid)
+                .map(|(x0, _, x1, _)| (x0 as f32 + x1 as f32) / (2.0 * upem))
+                .unwrap_or(slash_mid)
+        } else {
+            slash_mid
+        };
+        Some(FractionMetrics {
+            half_adv,
+            half_x_min: half_x_min as f32 / upem,
+            half_x_max: half_x_max as f32 / upem,
+            sup_y_min: sup1_y_min as f32 / upem,
+            sup_y_max: sup1_y_max as f32 / upem,
+            slash_mid,
+            mono_slash_mid,
+            sup_adv,
+            sup_x_min: sup1_x_min as f32 / upem,
+            sup_x_max: sup3_x_max as f32 / upem,
         })
     }
 
@@ -515,6 +656,116 @@ impl TtfMetrics {
     }
 }
 
+const DEJAVU_SERIF_BYTES: [&[u8]; 4] = [
+    include_bytes!("../assets/fonts/DejaVuSerif.ttf"),
+    include_bytes!("../assets/fonts/DejaVuSerif-Bold.ttf"),
+    include_bytes!("../assets/fonts/DejaVuSerif-Italic.ttf"),
+    include_bytes!("../assets/fonts/DejaVuSerif-BoldItalic.ttf"),
+];
+
+const DEJAVU_MONO_BYTES: [&[u8]; 4] = [
+    include_bytes!("../assets/fonts/DejaVuSansMono.ttf"),
+    include_bytes!("../assets/fonts/DejaVuSansMono-Bold.ttf"),
+    include_bytes!("../assets/fonts/DejaVuSansMono-Oblique.ttf"),
+    include_bytes!("../assets/fonts/DejaVuSansMono-BoldOblique.ttf"),
+];
+
+fn fallback_style_idx(bold: bool, italic: bool) -> usize {
+    match (bold, italic) {
+        (false, false) => 0,
+        (true, false) => 1,
+        (false, true) => 2,
+        (true, true) => 3,
+    }
+}
+
+pub fn dejavu_serif_bytes(style_idx: usize) -> &'static [u8] {
+    DEJAVU_SERIF_BYTES[style_idx.min(3)]
+}
+
+pub fn dejavu_mono_bytes(style_idx: usize) -> &'static [u8] {
+    DEJAVU_MONO_BYTES[style_idx.min(3)]
+}
+
+fn dejavu_serif_metrics_cache() -> &'static [Option<TtfMetrics>] {
+    static CACHE: OnceLock<Vec<Option<TtfMetrics>>> = OnceLock::new();
+    CACHE.get_or_init(|| {
+        DEJAVU_SERIF_BYTES
+            .iter()
+            .map(|b| TtfMetrics::parse(b))
+            .collect()
+    })
+}
+
+fn dejavu_mono_metrics_cache() -> &'static [Option<TtfMetrics>] {
+    static CACHE: OnceLock<Vec<Option<TtfMetrics>>> = OnceLock::new();
+    CACHE.get_or_init(|| {
+        DEJAVU_MONO_BYTES
+            .iter()
+            .map(|b| TtfMetrics::parse(b))
+            .collect()
+    })
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ResolvedFont {
+    Urw(usize),
+    DejaVuMono(usize),
+    DejaVuSerif(usize),
+}
+
+pub fn resolve_char_font(face_idx: usize, ch: char) -> ResolvedFont {
+    let face_idx = face_idx.min(URW_FACES.len() - 1);
+    let face = &URW_FACES[face_idx];
+    if !face.is_ttf {
+        return ResolvedFont::Urw(face_idx);
+    }
+    if let Some(Some(m)) = ttf_metrics_cache().get(face_idx) {
+        if m.glyph_id(ch) != 0 {
+            return ResolvedFont::Urw(face_idx);
+        }
+    }
+    let sidx = fallback_style_idx(face.bold, face.italic);
+    let has_mono = dejavu_mono_metrics_cache()
+        .get(sidx)
+        .and_then(|o| o.as_ref())
+        .map(|m| m.glyph_id(ch) != 0)
+        .unwrap_or(false);
+    let has_serif = dejavu_serif_metrics_cache()
+        .get(sidx)
+        .and_then(|o| o.as_ref())
+        .map(|m| m.glyph_id(ch) != 0)
+        .unwrap_or(false);
+    if face.mono {
+        if has_mono {
+            ResolvedFont::DejaVuMono(sidx)
+        } else if has_serif {
+            ResolvedFont::DejaVuSerif(sidx)
+        } else {
+            ResolvedFont::Urw(face_idx)
+        }
+    } else if has_serif {
+        ResolvedFont::DejaVuSerif(sidx)
+    } else if has_mono {
+        ResolvedFont::DejaVuMono(sidx)
+    } else {
+        ResolvedFont::Urw(face_idx)
+    }
+}
+
+fn metrics_for_resolved(resolved: ResolvedFont) -> Option<&'static TtfMetrics> {
+    match resolved {
+        ResolvedFont::Urw(idx) => ttf_metrics_cache().get(idx)?.as_ref(),
+        ResolvedFont::DejaVuMono(sidx) => dejavu_mono_metrics_cache().get(sidx)?.as_ref(),
+        ResolvedFont::DejaVuSerif(sidx) => dejavu_serif_metrics_cache().get(sidx)?.as_ref(),
+    }
+}
+
+pub fn resolved_text_width(resolved: ResolvedFont, text: &str, pt: f32) -> Option<f32> {
+    let metrics = metrics_for_resolved(resolved)?;
+    Some(metrics.text_width(text, pt))
+}
+
 fn ttf_metrics_cache() -> &'static [Option<TtfMetrics>] {
     static CACHE: OnceLock<Vec<Option<TtfMetrics>>> = OnceLock::new();
     CACHE.get_or_init(|| {
@@ -525,12 +776,132 @@ fn ttf_metrics_cache() -> &'static [Option<TtfMetrics>] {
     })
 }
 
+fn vulgar_fraction_parts(ch: char) -> Option<(&'static str, &'static str)> {
+    match ch {
+        '⅓' => Some(("¹", "³")),
+        '⅔' => Some(("²", "³")),
+        '⅕' => Some(("¹", "⁵")),
+        '⅖' => Some(("²", "⁵")),
+        '⅗' => Some(("³", "⁵")),
+        '⅘' => Some(("⁴", "⁵")),
+        '⅙' => Some(("¹", "⁶")),
+        '⅚' => Some(("⁵", "⁶")),
+        '⅐' => Some(("¹", "⁷")),
+        '⅑' => Some(("¹", "⁹")),
+        '⅒' => Some(("¹", "¹⁰")),
+        '↉' => Some(("⁰", "³")),
+        _ => None,
+    }
+}
+
+/// Compose a missing vulgar fraction using the URW face's own built-in
+/// superior digits and fraction slash (`⁄`), driven by its `glyf` and `hmtx`
+/// metrics. Returns `None` if the face is OTF, already has a native glyph for
+/// `ch`, or lacks the required fraction components.
+pub fn compose_fraction(face_idx: usize, ch: char, pt: f32) -> Option<ComposedFraction> {
+    let face_idx = face_idx.min(URW_FACES.len() - 1);
+    let face = &URW_FACES[face_idx];
+    if !face.is_ttf {
+        return None;
+    }
+    let primary = ttf_metrics_cache().get(face_idx)?.as_ref()?;
+    if primary.glyph_id(ch) != 0 {
+        return None;
+    }
+    let (num, den) = vulgar_fraction_parts(ch)?;
+    let fm = primary.fraction?;
+    let den_chars = den.chars().count();
+    let (
+        slash,
+        digit_pt,
+        slash_pt,
+        num_dx_em,
+        slash_dx_em,
+        den_dx_em,
+        num_rise_em,
+        slash_rise_em,
+        den_drop_em,
+        mono_den_step,
+        width_em,
+    ) = if face.mono {
+        let d_scale = 0.78_f32;
+        let s_scale = 0.85_f32;
+        let (mono_step, w_em) = if den_chars > 1 {
+            let step_em = 0.24_f32;
+            (
+                Some(step_em * pt),
+                fm.half_adv + (den_chars - 1) as f32 * step_em,
+            )
+        } else {
+            (None, fm.half_adv)
+        };
+        (
+            "/",
+            pt * d_scale,
+            pt * s_scale,
+            fm.half_x_min - fm.sup_x_min * d_scale,
+            (fm.half_x_min + fm.half_x_max) * 0.5 - fm.mono_slash_mid * s_scale,
+            fm.half_x_max - fm.sup_x_max * d_scale,
+            fm.sup_y_max * (1.0 - d_scale),
+            0.055_f32,
+            fm.sup_y_min * d_scale,
+            mono_step,
+            w_em,
+        )
+    } else {
+        let w_em = if den_chars > 1 {
+            fm.half_adv + (den_chars - 1) as f32 * fm.sup_adv
+        } else {
+            fm.half_adv
+        };
+        (
+            "⁄",
+            pt,
+            pt,
+            0.0,
+            (fm.half_x_min + fm.half_x_max) * 0.5 - fm.slash_mid,
+            fm.half_x_max - fm.sup_x_max,
+            0.0,
+            0.0,
+            fm.sup_y_min,
+            None,
+            w_em,
+        )
+    };
+    Some(ComposedFraction {
+        num,
+        slash,
+        den,
+        digit_pt,
+        slash_pt,
+        num_dx: num_dx_em * pt,
+        slash_dx: slash_dx_em * pt,
+        den_dx: den_dx_em * pt,
+        num_rise: num_rise_em * pt,
+        slash_rise: slash_rise_em * pt,
+        den_drop: den_drop_em * pt,
+        mono_den_step,
+        width: width_em * pt,
+    })
+}
+
 /// Exact horizontal advance width (in points) for `text` using the bundled
-/// TrueType `hmtx` table and PDF 1000-unit scaling. Returns `None` for the two
-/// OpenType symbol faces (`Symbol`, `ZapfDingbats`).
+/// TrueType `hmtx` table and PDF 1000-unit scaling, composing missing vulgar
+/// fractions natively from the primary URW face and falling back per glyph to
+/// the matching DejaVu face for other missing symbols.
+/// Returns `None` for the two OpenType symbol faces (`Symbol`, `ZapfDingbats`).
 pub fn ttf_text_width(face_idx: usize, text: &str, pt: f32) -> Option<f32> {
-    let metrics = ttf_metrics_cache().get(face_idx)?.as_ref()?;
-    Some(metrics.text_width(text, pt))
+    let primary = ttf_metrics_cache().get(face_idx)?.as_ref()?;
+    let mut total = 0.0_f32;
+    for ch in text.chars() {
+        if let Some(cf) = compose_fraction(face_idx, ch, pt) {
+            total += cf.width;
+        } else {
+            let m = metrics_for_resolved(resolve_char_font(face_idx, ch)).unwrap_or(primary);
+            total += m.advance_1000(ch) as f32 * pt / 1000.0;
+        }
+    }
+    Some(total)
 }
 
 pub fn mono_family(style: Style) -> FontFamily {
@@ -547,36 +918,52 @@ pub fn mono_family(style: Style) -> FontFamily {
 pub fn install_fonts(ctx: &eframe::egui::Context) {
     let mut fonts = FontDefinitions::default();
 
-    let faces: [(&str, &'static [u8]); 8] = [
-        ("wpmono", include_bytes!("../assets/fonts/Terminus.ttf")),
-        ("wpmonob", include_bytes!("../assets/fonts/Terminus-Bold.ttf")),
-        ("wpmonoi", include_bytes!("../assets/fonts/Terminus-Italic.ttf")),
+    let emoji_fallbacks: Vec<String> = ["NotoEmoji-Regular", "emoji-icon-font"]
+        .into_iter()
+        .filter(|name| fonts.font_data.contains_key(*name))
+        .map(str::to_owned)
+        .collect();
+
+    let serif_names = ["wpserif", "wpserifb", "wpserifi", "wpserifbi"];
+    let mono_fb_names = ["wpfbmono", "wpfbmonob", "wpfbmonoi", "wpfbmonobi"];
+    let editor_faces: [(&str, &'static [u8], usize); 4] = [
+        ("wpmono", include_bytes!("../assets/fonts/AdwaitaMono-Regular.ttf"), 0),
+        ("wpmonob", include_bytes!("../assets/fonts/AdwaitaMono-Bold.ttf"), 1),
+        ("wpmonoi", include_bytes!("../assets/fonts/AdwaitaMono-Italic.ttf"), 2),
         (
             "wpmonobi",
-            include_bytes!("../assets/fonts/Terminus-BoldItalic.ttf"),
-        ),
-        ("wpserif", include_bytes!("../assets/fonts/DejaVuSerif.ttf")),
-        (
-            "wpserifb",
-            include_bytes!("../assets/fonts/DejaVuSerif-Bold.ttf"),
-        ),
-        (
-            "wpserifi",
-            include_bytes!("../assets/fonts/DejaVuSerif-Italic.ttf"),
-        ),
-        (
-            "wpserifbi",
-            include_bytes!("../assets/fonts/DejaVuSerif-BoldItalic.ttf"),
+            include_bytes!("../assets/fonts/AdwaitaMono-BoldItalic.ttf"),
+            3,
         ),
     ];
 
-    for (name, bytes) in faces {
+    for i in 0..4 {
+        fonts.font_data.insert(
+            serif_names[i].to_owned(),
+            Arc::new(FontData::from_static(DEJAVU_SERIF_BYTES[i])),
+        );
+        fonts.font_data.insert(
+            mono_fb_names[i].to_owned(),
+            Arc::new(FontData::from_static(DEJAVU_MONO_BYTES[i])),
+        );
+
+        fonts.families.insert(
+            family(serif_names[i]),
+            vec![serif_names[i].to_owned(), mono_fb_names[i].to_owned()],
+        );
+        fonts.families.insert(
+            family(mono_fb_names[i]),
+            vec![mono_fb_names[i].to_owned(), serif_names[i].to_owned()],
+        );
+    }
+
+    for (name, bytes, sidx) in editor_faces {
         fonts
             .font_data
             .insert(name.to_owned(), Arc::new(FontData::from_static(bytes)));
-        fonts
-            .families
-            .insert(family(name), vec![name.to_owned()]);
+        let mut chain = vec![name.to_owned(), serif_names[sidx].to_owned()];
+        chain.extend(emoji_fallbacks.iter().cloned());
+        fonts.families.insert(family(name), chain);
     }
 
     // Each PostScript name is its own family so the chooser can list and draw
@@ -586,14 +973,28 @@ pub fn install_fonts(ctx: &eframe::egui::Context) {
             face.ps_name.to_owned(),
             Arc::new(FontData::from_static(face.bytes)),
         );
-        fonts
-            .families
-            .insert(family(face.ps_name), vec![face.ps_name.to_owned()]);
+        let sidx = fallback_style_idx(face.bold, face.italic);
+        let mono_fb = mono_fb_names[sidx];
+        let serif_fb = serif_names[sidx];
+        let chain = if face.mono {
+            vec![
+                face.ps_name.to_owned(),
+                mono_fb.to_owned(),
+                serif_fb.to_owned(),
+            ]
+        } else {
+            vec![
+                face.ps_name.to_owned(),
+                serif_fb.to_owned(),
+                mono_fb.to_owned(),
+            ]
+        };
+        fonts.families.insert(family(face.ps_name), chain);
     }
 
-    fonts
-        .families
-        .insert(FontFamily::Monospace, vec!["wpmono".to_owned()]);
+    let mut default_mono = vec!["wpmono".to_owned(), "wpserif".to_owned()];
+    default_mono.extend(emoji_fallbacks);
+    fonts.families.insert(FontFamily::Monospace, default_mono);
 
     ctx.set_fonts(fonts);
 }
@@ -768,5 +1169,80 @@ mod tests {
         let times = urw_index("Times-Roman").unwrap();
         let tw = ttf_text_width(times, " ", 12.0).unwrap();
         assert!((tw - 3.0).abs() < 1e-4, "Times space at 12pt should be 3.0pt, got {tw}");
+    }
+
+    #[test]
+    fn unicode_fractions_resolve_and_measure_without_notdef() {
+        let missing_fracs = ['⅓', '⅔', '⅕', '⅖', '⅗', '⅘', '⅙', '⅚', '⅐', '⅑', '⅒'];
+        for (idx, face) in URW_FACES.iter().enumerate() {
+            if face.is_ttf {
+                for ch in missing_fracs {
+                    assert!(
+                        compose_fraction(idx, ch, 12.0).is_some(),
+                        "expected composed fraction for {ch} in {}",
+                        face.ps_name
+                    );
+                }
+                for native in ['¼', '½', '¾', '⅛'] {
+                    assert!(
+                        compose_fraction(idx, native, 12.0).is_none(),
+                        "native glyph {native} should not be overridden in {}",
+                        face.ps_name
+                    );
+                }
+            } else {
+                assert!(
+                    compose_fraction(idx, '⅓', 12.0).is_none(),
+                    "OTF face {} should not compose fractions",
+                    face.ps_name
+                );
+            }
+        }
+
+        let times = urw_index("Times-Roman").unwrap();
+        let times_third_w = ttf_text_width(times, "⅓", 12.0).unwrap();
+        let times_half_w = ttf_text_width(times, "½", 12.0).unwrap();
+        assert!(
+            (times_third_w - times_half_w).abs() < 1e-4,
+            "Times ⅓ width {times_third_w} != ½ width {times_half_w}"
+        );
+        assert!(
+            (times_third_w - 9.0).abs() < 1e-4,
+            "Times ⅓ at 12pt should be 9.0pt, got {times_third_w}"
+        );
+
+        let courier = urw_index("Courier").unwrap();
+        let courier_w = ttf_text_width(courier, "⅓", 12.0).unwrap();
+        let courier_half_w = ttf_text_width(courier, "½", 12.0).unwrap();
+        assert!(
+            (courier_w - courier_half_w).abs() < 1e-3,
+            "Courier ⅓ width {courier_w} != ½ width {courier_half_w}"
+        );
+        assert!(
+            (courier_w - 7.2).abs() < 0.01,
+            "Courier ⅓ at 12pt should be ~7.2pt, got {courier_w}"
+        );
+
+        // Non-fraction symbols still fall back to DejaVu cleanly.
+        assert_eq!(resolve_char_font(times, '✓'), ResolvedFont::DejaVuMono(0));
+
+        let ctx = eframe::egui::Context::default();
+        install_fonts(&ctx);
+        let _ = ctx.run(Default::default(), |ctx| {
+            let font = eframe::egui::FontId::new(16.0, FontFamily::Name("wpmono".into()));
+            let (third_g, q_g) = ctx.fonts(|f| {
+                (
+                    f.layout_no_wrap("⅓".to_owned(), font.clone(), Color32::WHITE),
+                    f.layout_no_wrap("?".to_owned(), font, Color32::WHITE),
+                )
+            });
+            assert!(third_g.size().x > 0.0, "wpmono ⅓ must measure > 0");
+            let third_uv = third_g.rows[0].glyphs[0].uv_rect;
+            let q_uv = q_g.rows[0].glyphs[0].uv_rect;
+            assert_ne!(
+                third_uv, q_uv,
+                "wpmono ⅓ rendered with the '?' replacement glyph uv_rect"
+            );
+        });
     }
 }
