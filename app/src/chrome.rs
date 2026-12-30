@@ -13,7 +13,6 @@ use eframe::egui::{
 
 pub const BORDER: f32 = 6.0;
 pub const TITLE_H: f32 = 26.0;
-pub const PAD: f32 = 2.0;
 
 const FACE: Color32 = Color32::from_rgb(213, 214, 213);
 const BRIGHT: Color32 = Color32::from_rgb(255, 255, 255);

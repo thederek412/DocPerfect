@@ -1,7 +1,9 @@
 mod app;
 mod chrome;
 mod dict;
+mod markdown;
 mod model;
+mod odf;
 mod pdf;
 mod preview;
 mod printing;
@@ -22,6 +24,8 @@ fn main() -> eframe::Result<()> {
     let mut show_print = false;
     let mut show_spell = false;
     let mut show_table = false;
+    let mut show_menu = false;
+    let mut show_splash = false;
     while let Some(arg) = args.next() {
         if arg == "--screenshot" {
             screenshot = args.next().map(std::path::PathBuf::from);
@@ -47,6 +51,10 @@ fn main() -> eframe::Result<()> {
             show_spell = true;
         } else if arg == "--show-table" {
             show_table = true;
+        } else if arg == "--show-menu" {
+            show_menu = true;
+        } else if arg == "--show-splash" {
+            show_splash = true;
         } else if !arg.starts_with('-') && input_file.is_none() {
             input_file = Some(std::path::PathBuf::from(arg));
         }
@@ -86,6 +94,9 @@ fn main() -> eframe::Result<()> {
         .with_min_inner_size([640.0, 480.0])
         .with_decorations(false)
         .with_title("DocPerfect");
+    if let Some(icon) = theme::window_icon() {
+        viewport = viewport.with_icon(icon);
+    }
 
     if screenshot.is_some() {
         viewport = viewport.with_active(false);
@@ -131,6 +142,8 @@ fn main() -> eframe::Result<()> {
                 show_print,
                 show_spell,
                 show_table,
+                show_menu,
+                show_splash,
                 input_file,
             )) as Box<dyn eframe::App>)
         }),

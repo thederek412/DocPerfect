@@ -1,14 +1,19 @@
 //! The document model: styled characters grouped into paragraphs, a cursor,
 //! a block selection, an undo stack and the small plain-text file format.
 
+use std::collections::HashMap;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
-#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default)]
 pub struct Style {
     pub bold: bool,
     pub underline: bool,
     pub italic: bool,
+    pub superscript: bool,
+    pub subscript: bool,
+    pub strikeout: bool,
+    pub small_caps: bool,
     /// Explicit font override index into `theme::URW_FACES`. If `None`,
     /// inherits the document's `base_font`.
     pub font: Option<usize>,
@@ -20,7 +25,866 @@ pub struct Style {
 impl Style {
 }
 
+pub fn merge_style(base: Style, ch: Style) -> Style {
+    Style {
+        bold: base.bold || ch.bold,
+        underline: base.underline || ch.underline,
+        italic: base.italic || ch.italic,
+        superscript: base.superscript || ch.superscript,
+        subscript: base.subscript || ch.subscript,
+        strikeout: base.strikeout || ch.strikeout,
+        small_caps: base.small_caps || ch.small_caps,
+        font: ch.font.or(base.font),
+        size: ch.size.or(base.size),
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Footnote inline anchors (Unicode Private Use Area)
+// ---------------------------------------------------------------------------
+
+pub const FOOTNOTE_PUA_BASE: u32 = 0xE000;
+pub const FOOTNOTE_PUA_MAX: u32 = 0xEFFF;
+
+pub fn footnote_char(id: u32) -> char {
+    let clamped = id.clamp(1, FOOTNOTE_PUA_MAX - FOOTNOTE_PUA_BASE);
+    char::from_u32(FOOTNOTE_PUA_BASE + clamped).unwrap_or('\u{E001}')
+}
+
+pub fn footnote_id_of(c: char) -> Option<u32> {
+    let cp = c as u32;
+    if cp > FOOTNOTE_PUA_BASE && cp <= FOOTNOTE_PUA_MAX {
+        Some(cp - FOOTNOTE_PUA_BASE)
+    } else {
+        None
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Headers, footers & configurable page numbering
+// ---------------------------------------------------------------------------
+
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum PageNumPos {
+    None,
+    TopLeft,
+    TopCenter,
+    TopRight,
+    BottomLeft,
+    #[default]
+    BottomCenter,
+    BottomRight,
+    AlternatingTop,
+    AlternatingBottom,
+}
+
+impl PageNumPos {
+    pub const ALL: [PageNumPos; 9] = [
+        PageNumPos::None,
+        PageNumPos::TopLeft,
+        PageNumPos::TopCenter,
+        PageNumPos::TopRight,
+        PageNumPos::BottomLeft,
+        PageNumPos::BottomCenter,
+        PageNumPos::BottomRight,
+        PageNumPos::AlternatingTop,
+        PageNumPos::AlternatingBottom,
+    ];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            PageNumPos::None => "None",
+            PageNumPos::TopLeft => "Top Left",
+            PageNumPos::TopCenter => "Top Center",
+            PageNumPos::TopRight => "Top Right",
+            PageNumPos::BottomLeft => "Bottom Left",
+            PageNumPos::BottomCenter => "Bottom Center",
+            PageNumPos::BottomRight => "Bottom Right",
+            PageNumPos::AlternatingTop => "Alternating Top",
+            PageNumPos::AlternatingBottom => "Alternating Bottom",
+        }
+    }
+
+    pub fn code(self) -> &'static str {
+        match self {
+            PageNumPos::None => "none",
+            PageNumPos::TopLeft => "top_left",
+            PageNumPos::TopCenter => "top_center",
+            PageNumPos::TopRight => "top_right",
+            PageNumPos::BottomLeft => "bottom_left",
+            PageNumPos::BottomCenter => "bottom_center",
+            PageNumPos::BottomRight => "bottom_right",
+            PageNumPos::AlternatingTop => "alt_top",
+            PageNumPos::AlternatingBottom => "alt_bottom",
+        }
+    }
+
+    pub fn from_code(s: &str) -> Option<Self> {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "none" => Some(PageNumPos::None),
+            "top_left" => Some(PageNumPos::TopLeft),
+            "top_center" => Some(PageNumPos::TopCenter),
+            "top_right" => Some(PageNumPos::TopRight),
+            "bottom_left" => Some(PageNumPos::BottomLeft),
+            "bottom_center" => Some(PageNumPos::BottomCenter),
+            "bottom_right" => Some(PageNumPos::BottomRight),
+            "alt_top" => Some(PageNumPos::AlternatingTop),
+            "alt_bottom" => Some(PageNumPos::AlternatingBottom),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum PageNumStyle {
+    #[default]
+    Arabic,
+    LowerRoman,
+    UpperRoman,
+    LowerAlpha,
+    UpperAlpha,
+}
+
+impl PageNumStyle {
+    pub const ALL: [PageNumStyle; 5] = [
+        PageNumStyle::Arabic,
+        PageNumStyle::LowerRoman,
+        PageNumStyle::UpperRoman,
+        PageNumStyle::LowerAlpha,
+        PageNumStyle::UpperAlpha,
+    ];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            PageNumStyle::Arabic => "Arabic (1, 2, 3)",
+            PageNumStyle::LowerRoman => "Lower Roman (i, ii, iii)",
+            PageNumStyle::UpperRoman => "Upper Roman (I, II, III)",
+            PageNumStyle::LowerAlpha => "Lower Alpha (a, b, c)",
+            PageNumStyle::UpperAlpha => "Upper Alpha (A, B, C)",
+        }
+    }
+
+    pub fn short_name(self) -> &'static str {
+        match self {
+            PageNumStyle::Arabic => "Arabic",
+            PageNumStyle::LowerRoman => "Lower Roman",
+            PageNumStyle::UpperRoman => "Upper Roman",
+            PageNumStyle::LowerAlpha => "Lower Alpha",
+            PageNumStyle::UpperAlpha => "Upper Alpha",
+        }
+    }
+
+    pub fn code(self) -> &'static str {
+        match self {
+            PageNumStyle::Arabic => "arabic",
+            PageNumStyle::LowerRoman => "lower_roman",
+            PageNumStyle::UpperRoman => "upper_roman",
+            PageNumStyle::LowerAlpha => "lower_alpha",
+            PageNumStyle::UpperAlpha => "upper_alpha",
+        }
+    }
+
+    pub fn from_code(s: &str) -> Option<Self> {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "arabic" => Some(PageNumStyle::Arabic),
+            "lower_roman" => Some(PageNumStyle::LowerRoman),
+            "upper_roman" => Some(PageNumStyle::UpperRoman),
+            "lower_alpha" => Some(PageNumStyle::LowerAlpha),
+            "upper_alpha" => Some(PageNumStyle::UpperAlpha),
+            _ => None,
+        }
+    }
+}
+
+pub fn format_page_num(n: usize, style: PageNumStyle) -> String {
+    let n = n.max(1);
+    match style {
+        PageNumStyle::Arabic => n.to_string(),
+        PageNumStyle::LowerRoman | PageNumStyle::UpperRoman => {
+            let mut rem = n.min(3999);
+            let table: [(usize, &str); 13] = [
+                (1000, "m"),
+                (900, "cm"),
+                (500, "d"),
+                (400, "cd"),
+                (100, "c"),
+                (90, "xc"),
+                (50, "l"),
+                (40, "xl"),
+                (10, "x"),
+                (9, "ix"),
+                (5, "v"),
+                (4, "iv"),
+                (1, "i"),
+            ];
+            let mut out = String::new();
+            for (val, sym) in table {
+                while rem >= val {
+                    out.push_str(sym);
+                    rem -= val;
+                }
+            }
+            if style == PageNumStyle::UpperRoman {
+                out.to_ascii_uppercase()
+            } else {
+                out
+            }
+        }
+        PageNumStyle::LowerAlpha | PageNumStyle::UpperAlpha => {
+            let mut rem = n;
+            let mut chars = Vec::new();
+            while rem > 0 {
+                rem -= 1;
+                let ch = (b'a' + (rem % 26) as u8) as char;
+                chars.push(ch);
+                rem /= 26;
+            }
+            chars.reverse();
+            let s: String = chars.into_iter().collect();
+            if style == PageNumStyle::UpperAlpha {
+                s.to_ascii_uppercase()
+            } else {
+                s
+            }
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum HeaderFooterPages {
+    #[default]
+    Every,
+    Odd,
+    Even,
+}
+
+impl HeaderFooterPages {
+    pub const ALL: [HeaderFooterPages; 3] = [
+        HeaderFooterPages::Every,
+        HeaderFooterPages::Odd,
+        HeaderFooterPages::Even,
+    ];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            HeaderFooterPages::Every => "Every",
+            HeaderFooterPages::Odd => "Odd",
+            HeaderFooterPages::Even => "Even",
+        }
+    }
+
+    pub fn code(self) -> &'static str {
+        match self {
+            HeaderFooterPages::Every => "every",
+            HeaderFooterPages::Odd => "odd",
+            HeaderFooterPages::Even => "even",
+        }
+    }
+
+    pub fn from_code(s: &str) -> Option<Self> {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "every" => Some(HeaderFooterPages::Every),
+            "odd" => Some(HeaderFooterPages::Odd),
+            "even" => Some(HeaderFooterPages::Even),
+            _ => None,
+        }
+    }
+
+    pub fn matches(self, page_1based: usize) -> bool {
+        match self {
+            HeaderFooterPages::Every => true,
+            HeaderFooterPages::Odd => page_1based % 2 == 1,
+            HeaderFooterPages::Even => page_1based % 2 == 0,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct HeaderFooter {
+    pub text: String,
+    pub align: Align,
+    pub pages: HeaderFooterPages,
+}
+
+impl Default for HeaderFooter {
+    fn default() -> Self {
+        Self {
+            text: String::new(),
+            align: Align::Left,
+            pages: HeaderFooterPages::Every,
+        }
+    }
+}
+
+impl HeaderFooter {
+    pub fn is_empty(&self) -> bool {
+        self.text.trim().is_empty()
+    }
+
+    pub fn render_text(&self, page_index_0: usize, total_pages: usize, pn: &PageNumbering) -> String {
+        let num = format_page_num(pn.start_num as usize + page_index_0, pn.style);
+        self.text
+            .replace("^B", &num)
+            .replace("{page}", &num)
+            .replace("{pages}", &total_pages.max(1).to_string())
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PageNumbering {
+    pub position: PageNumPos,
+    pub style: PageNumStyle,
+    pub start_num: u32,
+    pub suppress_first: bool,
+    pub format: String,
+}
+
+impl Default for PageNumbering {
+    fn default() -> Self {
+        Self {
+            position: PageNumPos::BottomCenter,
+            style: PageNumStyle::Arabic,
+            start_num: 1,
+            suppress_first: false,
+            format: "#".to_string(),
+        }
+    }
+}
+
+impl PageNumbering {
+    pub fn format_for_page(&self, page_index_0: usize, total_pages: usize) -> String {
+        let num = format_page_num(self.start_num as usize + page_index_0, self.style);
+        let fmt = if self.format.is_empty() {
+            "#"
+        } else {
+            self.format.as_str()
+        };
+        fmt.replace('#', &num)
+            .replace("^B", &num)
+            .replace("{page}", &num)
+            .replace("{pages}", &total_pages.max(1).to_string())
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Real tab stops & leaders
+// ---------------------------------------------------------------------------
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum TabKind {
+    #[default]
+    Left,
+    Center,
+    Right,
+    Decimal,
+}
+
+impl TabKind {
+    pub const ALL: [TabKind; 4] = [
+        TabKind::Left,
+        TabKind::Center,
+        TabKind::Right,
+        TabKind::Decimal,
+    ];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            TabKind::Left => "Left",
+            TabKind::Center => "Center",
+            TabKind::Right => "Right",
+            TabKind::Decimal => "Decimal",
+        }
+    }
+
+    pub fn short_char(self) -> char {
+        match self {
+            TabKind::Left => 'L',
+            TabKind::Center => 'C',
+            TabKind::Right => 'R',
+            TabKind::Decimal => 'D',
+        }
+    }
+
+    pub fn from_code(s: &str) -> Option<Self> {
+        match s.trim().to_ascii_uppercase().as_str() {
+            "L" | "LEFT" => Some(TabKind::Left),
+            "C" | "CENTER" => Some(TabKind::Center),
+            "R" | "RIGHT" => Some(TabKind::Right),
+            "D" | "DECIMAL" => Some(TabKind::Decimal),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum TabLeader {
+    #[default]
+    None,
+    Dots,
+    Dashes,
+    Underline,
+}
+
+impl TabLeader {
+    pub const ALL: [TabLeader; 4] = [
+        TabLeader::None,
+        TabLeader::Dots,
+        TabLeader::Dashes,
+        TabLeader::Underline,
+    ];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            TabLeader::None => "None",
+            TabLeader::Dots => "Dots",
+            TabLeader::Dashes => "Dashes",
+            TabLeader::Underline => "Underline",
+        }
+    }
+
+    pub fn code(self) -> &'static str {
+        match self {
+            TabLeader::None => "N",
+            TabLeader::Dots => ".",
+            TabLeader::Dashes => "-",
+            TabLeader::Underline => "_",
+        }
+    }
+
+    pub fn from_code(s: &str) -> Option<Self> {
+        match s.trim() {
+            "N" | "n" | "none" | "None" => Some(TabLeader::None),
+            "." | "dots" | "Dots" => Some(TabLeader::Dots),
+            "-" | "dashes" | "Dashes" => Some(TabLeader::Dashes),
+            "_" | "underline" | "Underline" => Some(TabLeader::Underline),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct TabStop {
+    pub pos_in: f32,
+    pub kind: TabKind,
+    pub leader: TabLeader,
+}
+
+pub fn default_tab_stops() -> Vec<TabStop> {
+    (1..=13)
+        .map(|i| TabStop {
+            pos_in: i as f32 * 0.5,
+            kind: TabKind::Left,
+            leader: TabLeader::None,
+        })
+        .collect()
+}
+
+pub fn next_tab_stop(stops: &[TabStop], cur_in: f32) -> TabStop {
+    for s in stops {
+        if s.pos_in > cur_in + 0.02 {
+            return *s;
+        }
+    }
+    let next = ((cur_in / 0.5).floor() + 1.0) * 0.5;
+    TabStop {
+        pos_in: next.max(cur_in + 0.5),
+        kind: TabKind::Left,
+        leader: TabLeader::None,
+    }
+}
+
+pub fn tabs_are_default(stops: &[TabStop]) -> bool {
+    let defs = default_tab_stops();
+    if stops.len() != defs.len() {
+        return false;
+    }
+    stops.iter().zip(defs.iter()).all(|(a, b)| {
+        (a.pos_in - b.pos_in).abs() < 0.005 && a.kind == b.kind && a.leader == b.leader
+    })
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CellTabLayout {
+    /// Visual column (0-based from left margin) where each char index in `start..end` is drawn.
+    pub char_cols: Vec<usize>,
+    /// Total visual column width after the last character.
+    pub end_col: usize,
+    /// Leader spans to paint in `pal.dim`: `(from_col, to_col, TabLeader)`.
+    pub leaders: Vec<(usize, usize, TabLeader)>,
+}
+
+pub fn layout_line_cells(
+    chars: &[Ch],
+    start: usize,
+    end: usize,
+    indent: usize,
+    stops: &[TabStop],
+) -> CellTabLayout {
+    let end = end.min(chars.len());
+    let start = start.min(end);
+    let mut char_cols = Vec::with_capacity(end - start);
+    let mut leaders = Vec::new();
+    let mut cur_col = indent;
+
+    let mut i = start;
+    while i < end {
+        if chars[i].c != '\t' {
+            char_cols.push(cur_col);
+            cur_col += 1;
+            i += 1;
+            continue;
+        }
+        // Record tab char itself at origin column.
+        let tab_origin = cur_col;
+        char_cols.push(tab_origin);
+        let seg_start_idx = i + 1;
+        let mut seg_end_idx = seg_start_idx;
+        while seg_end_idx < end && chars[seg_end_idx].c != '\t' {
+            seg_end_idx += 1;
+        }
+        let seg_len = seg_end_idx - seg_start_idx;
+        let cur_in = cur_col.saturating_sub(indent) as f32 / 10.0;
+        let stop = next_tab_stop(stops, cur_in);
+        let stop_col = indent + (stop.pos_in * 10.0).round() as usize;
+        let seg_col = match stop.kind {
+            TabKind::Left => stop_col.max(tab_origin + 1),
+            TabKind::Right => stop_col.saturating_sub(seg_len).max(tab_origin + 1),
+            TabKind::Center => stop_col.saturating_sub(seg_len / 2).max(tab_origin + 1),
+            TabKind::Decimal => {
+                let dot = chars[seg_start_idx..seg_end_idx]
+                    .iter()
+                    .position(|c| c.c == '.')
+                    .unwrap_or(seg_len);
+                stop_col.saturating_sub(dot).max(tab_origin + 1)
+            }
+        };
+        if stop.leader != TabLeader::None && seg_col > tab_origin {
+            leaders.push((tab_origin, seg_col, stop.leader));
+        }
+        cur_col = seg_col;
+        for _ in seg_start_idx..seg_end_idx {
+            char_cols.push(cur_col);
+            cur_col += 1;
+        }
+        i = seg_end_idx;
+    }
+
+    CellTabLayout {
+        char_cols,
+        end_col: cur_col,
+        leaders,
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Footnotes
+// ---------------------------------------------------------------------------
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum FootnoteRule {
+    None,
+    #[default]
+    Short,
+    Full,
+}
+
+impl FootnoteRule {
+    pub const ALL: [FootnoteRule; 3] = [
+        FootnoteRule::Short,
+        FootnoteRule::Full,
+        FootnoteRule::None,
+    ];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            FootnoteRule::Short => "Short (2\")",
+            FootnoteRule::Full => "Full Width",
+            FootnoteRule::None => "None",
+        }
+    }
+
+    pub fn code(self) -> &'static str {
+        match self {
+            FootnoteRule::Short => "short",
+            FootnoteRule::Full => "full",
+            FootnoteRule::None => "none",
+        }
+    }
+
+    pub fn from_code(s: &str) -> Option<Self> {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "short" => Some(FootnoteRule::Short),
+            "full" => Some(FootnoteRule::Full),
+            "none" => Some(FootnoteRule::None),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FootnoteOptions {
+    pub start_num: u32,
+    pub style: PageNumStyle,
+    pub restart_each_page: bool,
+    pub rule: FootnoteRule,
+}
+
+impl Default for FootnoteOptions {
+    fn default() -> Self {
+        Self {
+            start_num: 1,
+            style: PageNumStyle::Arabic,
+            restart_each_page: false,
+            rule: FootnoteRule::Short,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Footnote {
+    pub id: u32,
+    pub text: String,
+}
+
+// ---------------------------------------------------------------------------
+// Named paragraph styles
+// ---------------------------------------------------------------------------
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DocStyle {
+    pub name: String,
+    pub font: Option<usize>,
+    pub size: Option<u8>,
+    pub bold: bool,
+    pub underline: bool,
+    pub italic: bool,
+    pub small_caps: bool,
+    pub strikeout: bool,
+    pub align: Option<Align>,
+    pub indent: Option<u16>,
+    pub space_after: Option<u8>,
+    pub page_break_before: bool,
+}
+
+impl DocStyle {
+    pub fn defaults() -> Vec<DocStyle> {
+        vec![
+            DocStyle {
+                name: "Title".to_string(),
+                font: None,
+                size: Some(18),
+                bold: true,
+                underline: false,
+                italic: false,
+                small_caps: false,
+                strikeout: false,
+                align: Some(Align::Center),
+                indent: None,
+                space_after: Some(4),
+                page_break_before: false,
+            },
+            DocStyle {
+                name: "Heading 1".to_string(),
+                font: None,
+                size: Some(16),
+                bold: true,
+                underline: false,
+                italic: false,
+                small_caps: false,
+                strikeout: false,
+                align: Some(Align::Left),
+                indent: None,
+                space_after: Some(2),
+                page_break_before: false,
+            },
+            DocStyle {
+                name: "Heading 2".to_string(),
+                font: None,
+                size: Some(14),
+                bold: true,
+                underline: false,
+                italic: false,
+                small_caps: false,
+                strikeout: false,
+                align: Some(Align::Left),
+                indent: None,
+                space_after: Some(2),
+                page_break_before: false,
+            },
+            DocStyle {
+                name: "Heading 3".to_string(),
+                font: None,
+                size: Some(12),
+                bold: true,
+                underline: false,
+                italic: true,
+                small_caps: false,
+                strikeout: false,
+                align: Some(Align::Left),
+                indent: None,
+                space_after: Some(1),
+                page_break_before: false,
+            },
+            DocStyle {
+                name: "Body Text".to_string(),
+                font: None,
+                size: None,
+                bold: false,
+                underline: false,
+                italic: false,
+                small_caps: false,
+                strikeout: false,
+                align: Some(Align::Left),
+                indent: None,
+                space_after: Some(2),
+                page_break_before: false,
+            },
+            DocStyle {
+                name: "Block Quote".to_string(),
+                font: None,
+                size: None,
+                bold: false,
+                underline: false,
+                italic: true,
+                small_caps: false,
+                strikeout: false,
+                align: Some(Align::Left),
+                indent: Some(5),
+                space_after: Some(2),
+                page_break_before: false,
+            },
+            DocStyle {
+                name: "Code".to_string(),
+                font: crate::theme::urw_index("Courier"),
+                size: Some(10),
+                bold: false,
+                underline: false,
+                italic: false,
+                small_caps: false,
+                strikeout: false,
+                align: Some(Align::Left),
+                indent: Some(4),
+                space_after: Some(2),
+                page_break_before: false,
+            },
+        ]
+    }
+
+    pub fn to_style(&self) -> Style {
+        Style {
+            bold: self.bold,
+            underline: self.underline,
+            italic: self.italic,
+            superscript: false,
+            subscript: false,
+            strikeout: self.strikeout,
+            small_caps: self.small_caps,
+            font: self.font,
+            size: self.size,
+        }
+    }
+
+    pub fn summary(&self) -> String {
+        let mut parts: Vec<String> = Vec::new();
+        if let Some(f) = self.font {
+            parts.push(crate::theme::URW_FACES[f.min(crate::theme::URW_FACES.len() - 1)].wp_name.to_string());
+        }
+        if let Some(s) = self.size {
+            parts.push(format!("{s}pt"));
+        }
+        if self.bold {
+            parts.push("Bold".into());
+        }
+        if self.italic {
+            parts.push("Italic".into());
+        }
+        if self.underline {
+            parts.push("Underline".into());
+        }
+        if self.small_caps {
+            parts.push("SmCap".into());
+        }
+        if self.strikeout {
+            parts.push("Strike".into());
+        }
+        if let Some(a) = self.align {
+            match a {
+                Align::Center => parts.push("Center".into()),
+                Align::Right => parts.push("Right".into()),
+                Align::Full => parts.push("Justify".into()),
+                Align::Left => {}
+            }
+        }
+        if let Some(ind) = self.indent {
+            if ind > 0 {
+                parts.push(format!("Ind {ind}"));
+            }
+        }
+        if self.page_break_before {
+            parts.push("PageBreak".into());
+        }
+        if parts.is_empty() {
+            "Normal".to_string()
+        } else {
+            parts.join(", ")
+        }
+    }
+}
+
+fn escape_header_text(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for c in s.chars() {
+        match c {
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\r' => {}
+            _ => out.push(c),
+        }
+    }
+    out
+}
+
+fn unescape_header_text(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let mut it = s.chars();
+    while let Some(c) = it.next() {
+        if c == '\\' {
+            match it.next() {
+                Some('n') => out.push('\n'),
+                Some('\\') => out.push('\\'),
+                Some(other) => {
+                    out.push('\\');
+                    out.push(other);
+                }
+                None => out.push('\\'),
+            }
+        } else {
+            out.push(c);
+        }
+    }
+    out
+}
+
+fn align_code(a: Align) -> &'static str {
+    match a {
+        Align::Left => "left",
+        Align::Center => "center",
+        Align::Right => "right",
+        Align::Full => "full",
+    }
+}
+
+fn align_from_code(s: &str) -> Option<Align> {
+    match s.trim().to_ascii_lowercase().as_str() {
+        "left" => Some(Align::Left),
+        "center" => Some(Align::Center),
+        "right" => Some(Align::Right),
+        "full" => Some(Align::Full),
+        _ => None,
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default)]
 pub enum Align {
     #[default]
     Left,
@@ -51,6 +915,7 @@ impl Default for TableCell {
 }
 
 impl TableCell {
+    #[cfg(test)]
     pub fn text(&self) -> String {
         self.chars.iter().map(|c| c.c).collect()
     }
@@ -101,6 +966,14 @@ pub struct Para {
     pub page_break: bool,
     /// Extra indentation in character cells.
     pub indent: u16,
+    /// Extra hanging indentation for wrapped continuation lines (in character
+    /// cells on screen, and measured width of the first `hanging` chars in
+    /// Print Preview / PDF).
+    pub hanging: u16,
+    /// Extra vertical space after this paragraph in quarter-lines for Print
+    /// Preview / PDF (`2` = half-line).
+    pub space_after: u8,
+    pub style_name: Option<String>,
     pub table: Option<Table>,
 }
 
@@ -111,12 +984,23 @@ impl Default for Para {
             align: Align::Left,
             page_break: false,
             indent: 0,
+            hanging: 0,
+            space_after: 0,
+            style_name: None,
             table: None,
         }
     }
 }
 
 impl Para {
+    pub fn line_indent(&self, start: usize) -> u16 {
+        if start == 0 {
+            self.indent
+        } else {
+            self.indent.saturating_add(self.hanging)
+        }
+    }
+
     pub fn text(&self) -> String {
         if let Some(table) = &self.table {
             let mut out = String::new();
@@ -128,12 +1012,16 @@ impl Para {
                     if ci > 0 {
                         out.push('\t');
                     }
-                    out.push_str(&cell.text());
+                    out.extend(cell.chars.iter().filter(|c| footnote_id_of(c.c).is_none()).map(|c| c.c));
                 }
             }
             out
         } else {
-            self.chars.iter().map(|c| c.c).collect()
+            self.chars
+                .iter()
+                .filter(|c| footnote_id_of(c.c).is_none())
+                .map(|c| c.c)
+                .collect()
         }
     }
 }
@@ -203,11 +1091,131 @@ pub fn wrap_cell_ranges(chars: &[Ch], avail: usize) -> Vec<(usize, usize)> {
 /// shows, as character ranges. A line stops at the last space that fits
 /// inside the column count. The printed page wraps separately in the chosen
 /// face; this function shapes the character-mode writing view only.
-pub fn wrap_ranges(chars: &[Ch], indent: u16, cols: usize) -> Vec<(usize, usize)> {
+pub fn wrap_ranges_hanging(
+    chars: &[Ch],
+    indent: u16,
+    hanging: u16,
+    cols: usize,
+) -> Vec<(usize, usize)> {
     let cols = cols.max(12);
     let indent = indent as usize;
-    let avail = cols.saturating_sub(indent + 1).max(12);
-    wrap_chars_at(chars, avail)
+    let hanging = hanging as usize;
+    let avail_first = cols.saturating_sub(indent + 1).max(12);
+    if hanging == 0 {
+        return wrap_chars_at(chars, avail_first);
+    }
+    if chars.is_empty() {
+        return vec![(0, 0)];
+    }
+    let avail_cont = cols.saturating_sub(indent + hanging + 1).max(12);
+    let len = chars.len();
+    let mut out = Vec::new();
+    let mut start = 0;
+    while start < len {
+        let avail = if out.is_empty() {
+            avail_first
+        } else {
+            avail_cont
+        };
+        let mut end = (start + avail).min(len);
+        if end < len {
+            let mut space = None;
+            for k in (start..end).rev() {
+                if chars[k].c == ' ' {
+                    space = Some(k);
+                    break;
+                }
+            }
+            if let Some(k) = space {
+                if k > start {
+                    end = k;
+                }
+            }
+            if end <= start {
+                end = (start + 1).min(len);
+            }
+        }
+        out.push((start, end));
+        if end >= len {
+            break;
+        }
+        start = if chars[end].c == ' ' { end + 1 } else { end };
+    }
+    out
+}
+
+pub fn wrap_ranges_with_tabs(
+    chars: &[Ch],
+    indent: u16,
+    hanging: u16,
+    cols: usize,
+    stops: &[TabStop],
+) -> Vec<(usize, usize)> {
+    if !chars.iter().any(|c| c.c == '\t') {
+        return wrap_ranges_hanging(chars, indent, hanging, cols);
+    }
+    let cols = cols.max(12);
+    let indent = indent as usize;
+    let hanging = hanging as usize;
+    let avail_first = cols.saturating_sub(1).max(12);
+    let avail_cont = cols.saturating_sub(1).max(12);
+    let len = chars.len();
+    let mut out = Vec::new();
+    let mut start = 0usize;
+    while start < len {
+        let line_ind = if out.is_empty() { indent } else { indent + hanging };
+        let avail = if out.is_empty() { avail_first } else { avail_cont };
+        let mut cur_col = line_ind;
+        let mut last_break = None;
+        let mut end = start;
+        while end < len {
+            if chars[end].c == '\t' {
+                let cur_in = cur_col.saturating_sub(line_ind) as f32 / 10.0;
+                let stop = next_tab_stop(stops, cur_in);
+                let stop_col = line_ind + (stop.pos_in * 10.0).round() as usize;
+                let next_col = stop_col.max(cur_col + 1);
+                if next_col > avail && end > start {
+                    break;
+                }
+                if end > start {
+                    last_break = Some(end);
+                }
+                cur_col = next_col;
+                end += 1;
+            } else {
+                if chars[end].c == ' ' {
+                    last_break = Some(end);
+                }
+                if cur_col + 1 > avail && end > start {
+                    if let Some(bk) = last_break {
+                        if bk > start {
+                            end = bk;
+                        }
+                    }
+                    break;
+                }
+                cur_col += 1;
+                end += 1;
+            }
+        }
+        if end <= start {
+            end = (start + 1).min(len);
+        }
+        out.push((start, end));
+        if end >= len {
+            break;
+        }
+        start = if chars[end].c == ' ' { end + 1 } else { end };
+    }
+    if out.is_empty() {
+        out.push((0, 0));
+    }
+    out
+}
+
+#[cfg(test)]
+pub fn wrap_ranges(chars: &[Ch], indent: u16, cols: usize) -> Vec<(usize, usize)> {
+    wrap_ranges_hanging(chars, indent, 0, cols)
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, PartialOrd, Ord, Default)]
@@ -301,6 +1309,18 @@ impl Default for Margins {
 struct Snap {
     paras: Vec<Para>,
     cursor: Pos,
+    footnotes: Vec<Footnote>,
+    next_footnote_id: u32,
+    tab_stops: Vec<TabStop>,
+    styles: Vec<DocStyle>,
+    header_a: HeaderFooter,
+    header_b: HeaderFooter,
+    footer_a: HeaderFooter,
+    footer_b: HeaderFooter,
+    suppress_header_first: bool,
+    suppress_footer_first: bool,
+    page_numbering: PageNumbering,
+    footnote_opts: FootnoteOptions,
 }
 
 pub struct Doc {
@@ -320,6 +1340,19 @@ pub struct Doc {
     pub paper_size: PaperSize,
     pub landscape: bool,
     pub margins: Margins,
+    pub header_a: HeaderFooter,
+    pub header_b: HeaderFooter,
+    pub footer_a: HeaderFooter,
+    pub footer_b: HeaderFooter,
+    pub suppress_header_first: bool,
+    pub suppress_footer_first: bool,
+    pub page_numbering: PageNumbering,
+    pub tab_stops: Vec<TabStop>,
+    pub footnotes: Vec<Footnote>,
+    pub next_footnote_id: u32,
+    pub footnote_opts: FootnoteOptions,
+    pub styles: Vec<DocStyle>,
+    pub load_warnings: Vec<String>,
     undo: Vec<Snap>,
     redo: Vec<Snap>,
     last_edit: Instant,
@@ -342,6 +1375,19 @@ impl Doc {
             paper_size: PaperSize::Letter,
             landscape: false,
             margins: Margins::default(),
+            header_a: HeaderFooter::default(),
+            header_b: HeaderFooter::default(),
+            footer_a: HeaderFooter::default(),
+            footer_b: HeaderFooter::default(),
+            suppress_header_first: false,
+            suppress_footer_first: false,
+            page_numbering: PageNumbering::default(),
+            tab_stops: default_tab_stops(),
+            footnotes: Vec::new(),
+            next_footnote_id: 1,
+            footnote_opts: FootnoteOptions::default(),
+            styles: DocStyle::defaults(),
+            load_warnings: Vec::new(),
             undo: Vec::new(),
             redo: Vec::new(),
             last_edit: Instant::now(),
@@ -369,7 +1415,7 @@ impl Doc {
     }
 
     pub fn welcome() -> Self {
-        Self::from_markup("WELCOME.WPD", WELCOME_TEXT)
+        Self::from_markup("WELCOME.ODT", WELCOME_TEXT)
     }
 
     pub fn from_plain(name: &str, text: &str) -> Self {
@@ -380,7 +1426,7 @@ impl Doc {
             d.paras.push(Para::default());
         } else {
             for line in body.split('\n') {
-                let line = line.trim_end_matches('\r').replace('\t', "    ");
+                let line = line.trim_end_matches('\r');
                 let chars = line
                     .chars()
                     .map(|c| Ch {
@@ -408,56 +1454,270 @@ impl Doc {
             .strip_prefix("\\#WPD1\r\n")
             .or_else(|| text.strip_prefix("\\#WPD1\n"))
             .unwrap_or(text);
-        // The optional second header line names the document's base font in
-        // PostScript form, for example `\#FONT Times-Roman`.
-        if let Some(rest) = text.strip_prefix("\\#FONT ") {
-            let (name, tail) = match rest.split_once('\n') {
-                Some((name, tail)) => (name, tail),
-                None => (rest, ""),
+        let mut saw_custom_style = false;
+        let mut parsed_styles: Vec<DocStyle> = Vec::new();
+        loop {
+            let (raw_line, tail) = match text.split_once('\n') {
+                Some((l, t)) => (l.trim_end_matches('\r'), t),
+                None => (text.trim_end_matches('\r'), ""),
             };
-            if let Some(index) = crate::theme::urw_index(name) {
-                d.base_font = index;
-            }
-            text = tail;
-        }
-        if let Some(rest) = text.strip_prefix("\\#SIZE ") {
-            let (sz, tail) = match rest.split_once('\n') {
-                Some((sz, tail)) => (sz, tail),
-                None => (rest, ""),
-            };
-            if let Ok(s) = sz.trim().parse::<u8>() {
-                d.base_size = s;
-            }
-            text = tail;
-        }
-        if let Some(rest) = text.strip_prefix("\\#PAGE ") {
-            let (spec, tail) = match rest.split_once('\n') {
-                Some((spec, tail)) => (spec, tail),
-                None => (rest, ""),
-            };
-            let parts: Vec<&str> = spec.split_whitespace().collect();
-            if let Some(ps) = parts.first().and_then(|s| PaperSize::from_code(s)) {
-                d.paper_size = ps;
-            }
-            if let Some(orient) = parts.get(1) {
-                d.landscape = orient.eq_ignore_ascii_case("landscape");
-            }
-            if parts.len() >= 6 {
-                let parse_m = |idx: usize, def: f32| -> f32 {
-                    parts[idx]
-                        .parse::<f32>()
-                        .ok()
-                        .map(|v| v.clamp(0.25, 3.0))
-                        .unwrap_or(def)
+            if let Some(name) = raw_line.strip_prefix("\\#FONT ") {
+                if let Some(index) = crate::theme::urw_index(name) {
+                    d.base_font = index;
+                }
+                text = tail;
+            } else if let Some(sz) = raw_line.strip_prefix("\\#SIZE ") {
+                if let Ok(s) = sz.trim().parse::<u8>() {
+                    d.base_size = s;
+                }
+                text = tail;
+            } else if let Some(spec) = raw_line.strip_prefix("\\#PAGE ") {
+                let parts: Vec<&str> = spec.split_whitespace().collect();
+                if let Some(ps) = parts.first().and_then(|s| PaperSize::from_code(s)) {
+                    d.paper_size = ps;
+                }
+                if let Some(orient) = parts.get(1) {
+                    d.landscape = orient.eq_ignore_ascii_case("landscape");
+                }
+                if parts.len() >= 6 {
+                    let parse_m = |idx: usize, def: f32| -> f32 {
+                        parts[idx]
+                            .parse::<f32>()
+                            .ok()
+                            .map(|v| v.clamp(0.25, 3.0))
+                            .unwrap_or(def)
+                    };
+                    d.margins = Margins {
+                        top: parse_m(2, 1.0),
+                        bottom: parse_m(3, 1.0),
+                        left: parse_m(4, 1.0),
+                        right: parse_m(5, 1.0),
+                    };
+                }
+                text = tail;
+            } else if let Some(spec) = raw_line.strip_prefix("\\#PGNUM ") {
+                let (meta, fmt) = match spec.split_once(" fmt=") {
+                    Some((m, f)) => (m, Some(f)),
+                    None => (spec, None),
                 };
-                d.margins = Margins {
-                    top: parse_m(2, 1.0),
-                    bottom: parse_m(3, 1.0),
-                    left: parse_m(4, 1.0),
-                    right: parse_m(5, 1.0),
+                for tok in meta.split_whitespace() {
+                    if let Some(v) = tok.strip_prefix("pos=") {
+                        if let Some(p) = PageNumPos::from_code(v) {
+                            d.page_numbering.position = p;
+                        }
+                    } else if let Some(v) = tok.strip_prefix("style=") {
+                        if let Some(s) = PageNumStyle::from_code(v) {
+                            d.page_numbering.style = s;
+                        }
+                    } else if let Some(v) = tok.strip_prefix("start=") {
+                        if let Ok(n) = v.parse::<u32>() {
+                            d.page_numbering.start_num = n.clamp(1, 9999);
+                        }
+                    } else if let Some(v) = tok.strip_prefix("suppress_first=") {
+                        d.page_numbering.suppress_first = v == "1";
+                    }
+                }
+                if let Some(f) = fmt {
+                    d.page_numbering.format = unescape_header_text(f);
+                }
+                text = tail;
+            } else if let Some(spec) = raw_line
+                .strip_prefix("\\#HDR ")
+                .or_else(|| raw_line.strip_prefix("\\#FTR "))
+            {
+                let is_hdr = raw_line.starts_with("\\#HDR ");
+                let (meta, body_text) = match spec.split_once(" text=") {
+                    Some((m, t)) => (m, unescape_header_text(t)),
+                    None => (spec, String::new()),
                 };
+                let mut slot = 'A';
+                let mut pages = HeaderFooterPages::Every;
+                let mut align = Align::Left;
+                let mut suppress = false;
+                for tok in meta.split_whitespace() {
+                    if let Some(v) = tok.strip_prefix("slot=") {
+                        if v.eq_ignore_ascii_case("B") {
+                            slot = 'B';
+                        }
+                    } else if let Some(v) = tok.strip_prefix("pages=") {
+                        if let Some(p) = HeaderFooterPages::from_code(v) {
+                            pages = p;
+                        }
+                    } else if let Some(v) = tok.strip_prefix("align=") {
+                        if let Some(a) = align_from_code(v) {
+                            align = a;
+                        }
+                    } else if let Some(v) = tok.strip_prefix("suppress=") {
+                        suppress = v == "1";
+                    }
+                }
+                let hf = HeaderFooter {
+                    text: body_text,
+                    align,
+                    pages,
+                };
+                if is_hdr {
+                    if slot == 'B' {
+                        d.header_b = hf;
+                    } else {
+                        d.header_a = hf;
+                    }
+                    if suppress {
+                        d.suppress_header_first = true;
+                    }
+                } else {
+                    if slot == 'B' {
+                        d.footer_b = hf;
+                    } else {
+                        d.footer_a = hf;
+                    }
+                    if suppress {
+                        d.suppress_footer_first = true;
+                    }
+                }
+                text = tail;
+            } else if let Some(spec) = raw_line.strip_prefix("\\#TABS ") {
+                let s = spec.trim();
+                if s.eq_ignore_ascii_case("none") {
+                    d.tab_stops.clear();
+                } else {
+                    let mut stops = Vec::new();
+                    for tok in s.split_whitespace() {
+                        let mut parts = tok.split(':');
+                        let Some(pos_s) = parts.next() else { continue };
+                        let Ok(pos_in) = pos_s.parse::<f32>() else { continue };
+                        let kind = parts
+                            .next()
+                            .and_then(TabKind::from_code)
+                            .unwrap_or(TabKind::Left);
+                        let leader = parts
+                            .next()
+                            .and_then(TabLeader::from_code)
+                            .unwrap_or(TabLeader::None);
+                        stops.push(TabStop {
+                            pos_in: pos_in.clamp(0.1, 14.0),
+                            kind,
+                            leader,
+                        });
+                    }
+                    stops.sort_by(|a, b| {
+                        a.pos_in
+                            .partial_cmp(&b.pos_in)
+                            .unwrap_or(std::cmp::Ordering::Equal)
+                    });
+                    d.tab_stops = stops;
+                }
+                text = tail;
+            } else if let Some(spec) = raw_line.strip_prefix("\\#FNOPT ") {
+                for tok in spec.split_whitespace() {
+                    if let Some(v) = tok.strip_prefix("start=") {
+                        if let Ok(n) = v.parse::<u32>() {
+                            d.footnote_opts.start_num = n.clamp(1, 9999);
+                        }
+                    } else if let Some(v) = tok.strip_prefix("style=") {
+                        if let Some(st) = PageNumStyle::from_code(v) {
+                            d.footnote_opts.style = st;
+                        }
+                    } else if let Some(v) = tok.strip_prefix("restart=") {
+                        d.footnote_opts.restart_each_page = v == "1";
+                    } else if let Some(v) = tok.strip_prefix("rule=") {
+                        if let Some(r) = FootnoteRule::from_code(v) {
+                            d.footnote_opts.rule = r;
+                        }
+                    }
+                }
+                text = tail;
+            } else if let Some(spec) = raw_line.strip_prefix("\\#FN ") {
+                let (meta, body_text) = match spec.split_once(" text=") {
+                    Some((m, t)) => (m, unescape_header_text(t)),
+                    None => (spec, String::new()),
+                };
+                let mut id = 0u32;
+                for tok in meta.split_whitespace() {
+                    if let Some(v) = tok.strip_prefix("id=") {
+                        id = v.parse::<u32>().unwrap_or(0);
+                    }
+                }
+                if id > 0 && id < (FOOTNOTE_PUA_MAX - FOOTNOTE_PUA_BASE) {
+                    if let Some(existing) = d.footnotes.iter_mut().find(|f| f.id == id) {
+                        existing.text = body_text;
+                    } else {
+                        d.footnotes.push(Footnote {
+                            id,
+                            text: body_text,
+                        });
+                    }
+                    if id >= d.next_footnote_id {
+                        d.next_footnote_id = id + 1;
+                    }
+                }
+                text = tail;
+            } else if let Some(spec) = raw_line.strip_prefix("\\#STYLE ") {
+                let (meta, name_raw) = match spec.split_once(" name=") {
+                    Some((m, n)) => (m, unescape_header_text(n)),
+                    None => (spec, String::new()),
+                };
+                let name = name_raw.trim().to_string();
+                if !name.is_empty() {
+                    saw_custom_style = true;
+                    let mut st = DocStyle {
+                        name,
+                        font: None,
+                        size: None,
+                        bold: false,
+                        underline: false,
+                        italic: false,
+                        small_caps: false,
+                        strikeout: false,
+                        align: None,
+                        indent: None,
+                        space_after: None,
+                        page_break_before: false,
+                    };
+                    for tok in meta.split_whitespace() {
+                        if let Some(v) = tok.strip_prefix("font=") {
+                            if v != "-" {
+                                st.font = crate::theme::urw_index(v);
+                            }
+                        } else if let Some(v) = tok.strip_prefix("size=") {
+                            if v != "-" {
+                                st.size = v.parse::<u8>().ok().map(|n| n.clamp(4, 96));
+                            }
+                        } else if let Some(v) = tok.strip_prefix("bold=") {
+                            st.bold = v == "1";
+                        } else if let Some(v) = tok.strip_prefix("und=") {
+                            st.underline = v == "1";
+                        } else if let Some(v) = tok.strip_prefix("ital=") {
+                            st.italic = v == "1";
+                        } else if let Some(v) = tok.strip_prefix("smcap=") {
+                            st.small_caps = v == "1";
+                        } else if let Some(v) = tok.strip_prefix("strike=") {
+                            st.strikeout = v == "1";
+                        } else if let Some(v) = tok.strip_prefix("align=") {
+                            if v != "-" {
+                                st.align = align_from_code(v);
+                            }
+                        } else if let Some(v) = tok.strip_prefix("indent=") {
+                            if v != "-" {
+                                st.indent = v.parse::<u16>().ok();
+                            }
+                        } else if let Some(v) = tok.strip_prefix("space=") {
+                            if v != "-" {
+                                st.space_after = v.parse::<u8>().ok();
+                            }
+                        } else if let Some(v) = tok.strip_prefix("pagebreak=") {
+                            st.page_break_before = v == "1";
+                        }
+                    }
+                    parsed_styles.push(st);
+                }
+                text = tail;
+            } else {
+                break;
             }
-            text = tail;
+        }
+        if saw_custom_style {
+            d.styles = parsed_styles;
         }
         let body = text.strip_suffix('\n').unwrap_or(text);
         let lines: Vec<&str> = body.split('\n').collect();
@@ -508,7 +1768,7 @@ impl Doc {
                             if cl == "\\#ROW" || cl == "\\#ENDTABLE" {
                                 break;
                             }
-                            let (chars, align, _, _) = parse_styled_line(cl, true);
+                            let (chars, align, _, _, _, _, _) = parse_styled_line(cl, true);
                             row_cells.push(TableCell { chars, align });
                             idx += 1;
                         }
@@ -530,6 +1790,9 @@ impl Doc {
                     align: Align::Left,
                     page_break,
                     indent: 0,
+                    hanging: 0,
+                    space_after: 0,
+                    style_name: None,
                     table: Some(Table {
                         cols,
                         col_widths,
@@ -541,12 +1804,16 @@ impl Doc {
                 continue;
             }
 
-            let (chars, align, page_break, indent) = parse_styled_line(line, false);
+            let (chars, align, page_break, indent, hanging, space_after, style_name) =
+                parse_styled_line(line, false);
             d.paras.push(Para {
                 chars,
                 align,
                 page_break,
                 indent,
+                hanging,
+                space_after,
+                style_name,
                 table: None,
             });
             idx += 1;
@@ -577,6 +1844,116 @@ impl Doc {
                 self.margins.right
             ));
         }
+        if self.page_numbering != PageNumbering::default() {
+            let pn = &self.page_numbering;
+            out.push_str(&format!(
+                "\\#PGNUM pos={} style={} start={} suppress_first={} fmt={}\n",
+                pn.position.code(),
+                pn.style.code(),
+                pn.start_num,
+                if pn.suppress_first { 1 } else { 0 },
+                escape_header_text(&pn.format),
+            ));
+        }
+        for (slot, hf, sup) in [
+            ('A', &self.header_a, self.suppress_header_first),
+            ('B', &self.header_b, self.suppress_header_first),
+        ] {
+            if !hf.is_empty() || (slot == 'A' && sup) {
+                out.push_str(&format!(
+                    "\\#HDR slot={} pages={} align={} suppress={} text={}\n",
+                    slot,
+                    hf.pages.code(),
+                    align_code(hf.align),
+                    if sup { 1 } else { 0 },
+                    escape_header_text(&hf.text),
+                ));
+            }
+        }
+        for (slot, hf, sup) in [
+            ('A', &self.footer_a, self.suppress_footer_first),
+            ('B', &self.footer_b, self.suppress_footer_first),
+        ] {
+            if !hf.is_empty() || (slot == 'A' && sup) {
+                out.push_str(&format!(
+                    "\\#FTR slot={} pages={} align={} suppress={} text={}\n",
+                    slot,
+                    hf.pages.code(),
+                    align_code(hf.align),
+                    if sup { 1 } else { 0 },
+                    escape_header_text(&hf.text),
+                ));
+            }
+        }
+        if !tabs_are_default(&self.tab_stops) {
+            if self.tab_stops.is_empty() {
+                out.push_str("\\#TABS none\n");
+            } else {
+                let list = self
+                    .tab_stops
+                    .iter()
+                    .map(|t| format!("{:.2}:{}:{}", t.pos_in, t.kind.short_char(), t.leader.code()))
+                    .collect::<Vec<_>>()
+                    .join(" ");
+                out.push_str(&format!("\\#TABS {}\n", list));
+            }
+        }
+        let any_styled_para = self.paras.iter().any(|p| p.style_name.is_some());
+        if self.styles != DocStyle::defaults() || any_styled_para {
+            for st in &self.styles {
+                let font_s = st
+                    .font
+                    .map(|f| crate::theme::urw_name(f).to_string())
+                    .unwrap_or_else(|| "-".to_string());
+                let size_s = st
+                    .size
+                    .map(|s| s.to_string())
+                    .unwrap_or_else(|| "-".to_string());
+                let align_s = st.align.map(align_code).unwrap_or("-");
+                let ind_s = st
+                    .indent
+                    .map(|i| i.to_string())
+                    .unwrap_or_else(|| "-".to_string());
+                let sp_s = st
+                    .space_after
+                    .map(|v| v.to_string())
+                    .unwrap_or_else(|| "-".to_string());
+                out.push_str(&format!(
+                    "\\#STYLE font={} size={} bold={} und={} ital={} smcap={} strike={} align={} indent={} space={} pagebreak={} name={}\n",
+                    font_s,
+                    size_s,
+                    if st.bold { 1 } else { 0 },
+                    if st.underline { 1 } else { 0 },
+                    if st.italic { 1 } else { 0 },
+                    if st.small_caps { 1 } else { 0 },
+                    if st.strikeout { 1 } else { 0 },
+                    align_s,
+                    ind_s,
+                    sp_s,
+                    if st.page_break_before { 1 } else { 0 },
+                    escape_header_text(&st.name),
+                ));
+            }
+        }
+        if self.footnote_opts != FootnoteOptions::default() {
+            let fo = &self.footnote_opts;
+            out.push_str(&format!(
+                "\\#FNOPT start={} style={} restart={} rule={}\n",
+                fo.start_num,
+                fo.style.code(),
+                if fo.restart_each_page { 1 } else { 0 },
+                fo.rule.code(),
+            ));
+        }
+        for (id, _) in self.footnote_order() {
+            if let Some(fn_item) = self.footnote_by_id(id) {
+                out.push_str(&format!(
+                    "\\#FN id={} text={}\n",
+                    fn_item.id,
+                    escape_header_text(&fn_item.text),
+                ));
+            }
+        }
         for p in &self.paras {
             if let Some(table) = &p.table {
                 let widths = table
@@ -596,7 +1973,16 @@ impl Doc {
                 for row in &table.rows {
                     out.push_str("\\#ROW\n");
                     for cell in row {
-                        out.push_str(&format_styled_line(&cell.chars, cell.align, false, 0, true));
+                        out.push_str(&format_styled_line(
+                            &cell.chars,
+                            cell.align,
+                            false,
+                            0,
+                            0,
+                            0,
+                            None,
+                            true,
+                        ));
                         out.push('\n');
                     }
                 }
@@ -607,6 +1993,9 @@ impl Doc {
                     p.align,
                     p.page_break,
                     p.indent,
+                    p.hanging,
+                    p.space_after,
+                    p.style_name.as_deref(),
                     false,
                 ));
                 out.push('\n');
@@ -616,12 +2005,63 @@ impl Doc {
     }
 
     pub fn plain_text(&self) -> String {
+        let fn_nums = self.footnote_display_numbers();
+        let fn_order = self.footnote_order();
         let mut out = String::new();
         for (i, p) in self.paras.iter().enumerate() {
             if i > 0 {
                 out.push('\n');
             }
-            out.push_str(&p.text());
+            if let Some(table) = &p.table {
+                for (ri, row) in table.rows.iter().enumerate() {
+                    if ri > 0 {
+                        out.push('\n');
+                    }
+                    for (ci, cell) in row.iter().enumerate() {
+                        if ci > 0 {
+                            out.push('\t');
+                        }
+                        for ch in &cell.chars {
+                            if let Some(id) = footnote_id_of(ch.c) {
+                                if let Some(lbl) = fn_nums.get(&id) {
+                                    out.push('[');
+                                    out.push_str(lbl);
+                                    out.push(']');
+                                }
+                            } else {
+                                out.push(ch.c);
+                            }
+                        }
+                    }
+                }
+            } else {
+                for ch in &p.chars {
+                    if let Some(id) = footnote_id_of(ch.c) {
+                        if let Some(lbl) = fn_nums.get(&id) {
+                            out.push('[');
+                            out.push_str(lbl);
+                            out.push(']');
+                        }
+                    } else {
+                        out.push(ch.c);
+                    }
+                }
+            }
+        }
+        if !fn_order.is_empty() {
+            out.push_str("\n\n---\n");
+            for (idx, (id, _)) in fn_order.iter().enumerate() {
+                if idx > 0 {
+                    out.push('\n');
+                }
+                if let Some(fn_item) = self.footnote_by_id(*id) {
+                    let lbl = fn_nums
+                        .get(id)
+                        .map(|s| s.as_str())
+                        .unwrap_or("?");
+                    out.push_str(&format!("{}. {}", lbl, fn_item.text));
+                }
+            }
         }
         out
     }
@@ -710,11 +2150,45 @@ impl Doc {
 
     // ----- undo -------------------------------------------------------
 
-    fn snapshot(&mut self) {
-        self.undo.push(Snap {
+    fn capture_snap(&self) -> Snap {
+        Snap {
             paras: self.paras.clone(),
             cursor: self.cursor,
-        });
+            footnotes: self.footnotes.clone(),
+            next_footnote_id: self.next_footnote_id,
+            tab_stops: self.tab_stops.clone(),
+            styles: self.styles.clone(),
+            header_a: self.header_a.clone(),
+            header_b: self.header_b.clone(),
+            footer_a: self.footer_a.clone(),
+            footer_b: self.footer_b.clone(),
+            suppress_header_first: self.suppress_header_first,
+            suppress_footer_first: self.suppress_footer_first,
+            page_numbering: self.page_numbering.clone(),
+            footnote_opts: self.footnote_opts.clone(),
+        }
+    }
+
+    fn apply_snap(&mut self, s: Snap) {
+        self.paras = s.paras;
+        self.cursor = s.cursor;
+        self.footnotes = s.footnotes;
+        self.next_footnote_id = s.next_footnote_id;
+        self.tab_stops = s.tab_stops;
+        self.styles = s.styles;
+        self.header_a = s.header_a;
+        self.header_b = s.header_b;
+        self.footer_a = s.footer_a;
+        self.footer_b = s.footer_b;
+        self.suppress_header_first = s.suppress_header_first;
+        self.suppress_footer_first = s.suppress_footer_first;
+        self.page_numbering = s.page_numbering;
+        self.footnote_opts = s.footnote_opts;
+    }
+
+    fn snapshot(&mut self) {
+        let snap = self.capture_snap();
+        self.undo.push(snap);
         if self.undo.len() > 160 {
             self.undo.remove(0);
         }
@@ -742,12 +2216,9 @@ impl Doc {
 
     pub fn undo(&mut self) -> bool {
         if let Some(s) = self.undo.pop() {
-            self.redo.push(Snap {
-                paras: self.paras.clone(),
-                cursor: self.cursor,
-            });
-            self.paras = s.paras;
-            self.cursor = s.cursor;
+            let cur = self.capture_snap();
+            self.redo.push(cur);
+            self.apply_snap(s);
             self.block = None;
             self.dirty = true;
             self.ensure_valid();
@@ -759,12 +2230,9 @@ impl Doc {
 
     pub fn redo(&mut self) -> bool {
         if let Some(s) = self.redo.pop() {
-            self.undo.push(Snap {
-                paras: self.paras.clone(),
-                cursor: self.cursor,
-            });
-            self.paras = s.paras;
-            self.cursor = s.cursor;
+            let cur = self.capture_snap();
+            self.undo.push(cur);
+            self.apply_snap(s);
             self.block = None;
             self.dirty = true;
             self.ensure_valid();
@@ -1110,6 +2578,137 @@ impl Doc {
         self.ensure_valid();
     }
 
+    /// Inserts parsed paragraphs (and tables) at the cursor position.
+    pub fn insert_paras(&mut self, incoming: Vec<Para>) {
+        if incoming.is_empty() {
+            return;
+        }
+        if self.block.is_some() {
+            self.delete_block();
+        }
+        if self.is_in_table() {
+            let mut flat = Vec::new();
+            for (pi, para) in incoming.into_iter().enumerate() {
+                if pi > 0 {
+                    flat.push(Ch {
+                        c: '\n',
+                        style: Style::default(),
+                    });
+                }
+                if let Some(table) = para.table {
+                    for (ri, row) in table.rows.into_iter().enumerate() {
+                        if ri > 0 {
+                            flat.push(Ch {
+                                c: '\n',
+                                style: Style::default(),
+                            });
+                        }
+                        for (ci, cell) in row.into_iter().enumerate() {
+                            if ci > 0 {
+                                flat.push(Ch {
+                                    c: '\t',
+                                    style: Style::default(),
+                                });
+                            }
+                            flat.extend(cell.chars);
+                        }
+                    }
+                } else {
+                    flat.extend(para.chars);
+                }
+            }
+            let cur = self.cursor;
+            let len = flat.len();
+            let chars = self.chars_at_mut(cur);
+            let i = cur.c.min(chars.len());
+            chars.splice(i..i, flat);
+            self.cursor.c = i + len;
+        } else {
+            let p = self.cursor.p;
+            let c = self.cursor.c.min(self.paras[p].chars.len());
+            let tail = self.paras[p].chars.split_off(c);
+            let at_para_start = self.paras[p].chars.is_empty();
+            let had_tail = !tail.is_empty();
+
+            if incoming.len() == 1 && incoming[0].table.is_none() {
+                let mut only = incoming.into_iter().next().unwrap();
+                if at_para_start && !had_tail {
+                    self.paras[p] = only;
+                    self.cursor = Pos::new(p, self.paras[p].chars.len());
+                } else {
+                    if at_para_start && self.paras[p].indent == 0 && only.indent > 0 {
+                        self.paras[p].indent = only.indent;
+                    }
+                    if at_para_start && self.paras[p].hanging == 0 && only.hanging > 0 {
+                        self.paras[p].hanging = only.hanging;
+                    }
+                    if at_para_start && self.paras[p].space_after == 0 && only.space_after > 0 {
+                        self.paras[p].space_after = only.space_after;
+                    }
+                    let inserted = only.chars.len();
+                    self.paras[p].chars.append(&mut only.chars);
+                    self.paras[p].chars.extend(tail);
+                    self.cursor = Pos::new(p, c + inserted);
+                }
+            } else {
+                let last_idx = if at_para_start {
+                    let mut iter = incoming.into_iter();
+                    self.paras[p] = iter.next().unwrap();
+                    let rest: Vec<Para> = iter.collect();
+                    let count = rest.len();
+                    if count > 0 {
+                        self.paras.splice(p + 1..p + 1, rest);
+                    }
+                    p + count
+                } else if incoming[0].table.is_none() && incoming[0].indent == 0 {
+                    let mut iter = incoming.into_iter();
+                    let first = iter.next().unwrap();
+                    self.paras[p].chars.extend(first.chars);
+                    let rest: Vec<Para> = iter.collect();
+                    let count = rest.len();
+                    if count > 0 {
+                        self.paras.splice(p + 1..p + 1, rest);
+                    }
+                    p + count
+                } else {
+                    let count = incoming.len();
+                    self.paras.splice(p + 1..p + 1, incoming);
+                    p + count
+                };
+
+                if had_tail {
+                    if self.paras[last_idx].table.is_none() {
+                        let end_c = self.paras[last_idx].chars.len();
+                        self.paras[last_idx].chars.extend(tail);
+                        self.cursor = Pos::new(last_idx, end_c);
+                    } else {
+                        self.paras.insert(
+                            last_idx + 1,
+                            Para {
+                                chars: tail,
+                                ..Default::default()
+                            },
+                        );
+                        self.cursor = Pos::new(last_idx + 1, 0);
+                    }
+                } else if self.paras[last_idx].table.is_none() {
+                    self.cursor = Pos::new(last_idx, self.paras[last_idx].chars.len());
+                } else {
+                    if last_idx + 1 == self.paras.len()
+                        || self.paras[last_idx + 1].table.is_some()
+                    {
+                        self.paras.insert(last_idx + 1, Para::default());
+                    }
+                    self.cursor = Pos::new(last_idx + 1, 0);
+                }
+            }
+        }
+        self.last_edit = Instant::now();
+        self.last_edit_pos = self.cursor;
+        self.dirty = true;
+        self.ensure_valid();
+    }
+
     /// Typeover mode: new characters replace the character under the cursor.
     pub fn overwrite_text(&mut self, text: &str, style: Style) {
         for c in text.chars() {
@@ -1151,15 +2750,7 @@ impl Doc {
     }
 
     fn insert_tab(&mut self, style: Style) {
-        // Word-processor tab stops every five cells.
-        let col = self.cursor.c;
-        let mut n = 5 - (col % 5);
-        if n == 0 {
-            n = 5;
-        }
-        for _ in 0..n {
-            self.insert_char(' ', style);
-        }
+        self.insert_char('\t', style);
     }
 
     pub fn split_paragraph(&mut self) {
@@ -1180,6 +2771,23 @@ impl Doc {
         } else {
             Align::Left
         };
+        let next_style_name = if let Some(name) = self.paras[p].style_name.as_deref() {
+            let reset = self
+                .find_style(name)
+                .map(|st| {
+                    st.size.is_some_and(|sz| sz > self.base_size)
+                        || st.align == Some(Align::Center)
+                        || st.page_break_before
+                })
+                .unwrap_or(false);
+            if reset {
+                None
+            } else {
+                Some(name.to_string())
+            }
+        } else {
+            None
+        };
         self.paras.insert(
             p + 1,
             Para {
@@ -1187,6 +2795,9 @@ impl Doc {
                 align,
                 page_break: false,
                 indent,
+                hanging: 0,
+                space_after: 0,
+                style_name: next_style_name,
                 table: None,
             },
         );
@@ -1487,6 +3098,281 @@ impl Doc {
         self.dirty = true;
     }
 
+    pub fn decrease_indent(&mut self) {
+        if self.is_in_table() {
+            return;
+        }
+        let p = self.cursor.p;
+        self.paras[p].indent = self.paras[p].indent.saturating_sub(5);
+        self.dirty = true;
+    }
+
+    // ----- named styles -----------------------------------------------
+
+    pub fn find_style(&self, name: &str) -> Option<&DocStyle> {
+        self.styles
+            .iter()
+            .find(|s| s.name.eq_ignore_ascii_case(name))
+    }
+
+    pub fn para_base_style(&self, p: usize) -> Style {
+        self.paras
+            .get(p)
+            .and_then(|para| para.style_name.as_deref())
+            .and_then(|name| self.find_style(name))
+            .map(|st| st.to_style())
+            .unwrap_or_default()
+    }
+
+    pub fn effective_align(&self, p: usize) -> Align {
+        let Some(para) = self.paras.get(p) else {
+            return Align::Left;
+        };
+        if para.align != Align::Left {
+            return para.align;
+        }
+        para.style_name
+            .as_deref()
+            .and_then(|n| self.find_style(n))
+            .and_then(|st| st.align)
+            .unwrap_or(Align::Left)
+    }
+
+    pub fn effective_indent(&self, p: usize) -> u16 {
+        let Some(para) = self.paras.get(p) else {
+            return 0;
+        };
+        if para.indent > 0 {
+            return para.indent;
+        }
+        para.style_name
+            .as_deref()
+            .and_then(|n| self.find_style(n))
+            .and_then(|st| st.indent)
+            .unwrap_or(0)
+    }
+
+    pub fn effective_space_after(&self, p: usize) -> u8 {
+        let Some(para) = self.paras.get(p) else {
+            return 0;
+        };
+        if para.space_after > 0 {
+            return para.space_after;
+        }
+        para.style_name
+            .as_deref()
+            .and_then(|n| self.find_style(n))
+            .and_then(|st| st.space_after)
+            .unwrap_or(0)
+    }
+
+    pub fn effective_page_break(&self, p: usize) -> bool {
+        let Some(para) = self.paras.get(p) else {
+            return false;
+        };
+        if para.page_break {
+            return true;
+        }
+        para.style_name
+            .as_deref()
+            .and_then(|n| self.find_style(n))
+            .map(|st| st.page_break_before)
+            .unwrap_or(false)
+    }
+
+    pub fn apply_style(&mut self, name: &str) {
+        let (p0, p1) = if let Some((a, b)) = self.selection() {
+            (a.p, b.p.min(self.paras.len().saturating_sub(1)))
+        } else {
+            (self.cursor.p, self.cursor.p)
+        };
+        for p in p0..=p1 {
+            if self.paras[p].table.is_none() {
+                self.paras[p].style_name = Some(name.to_string());
+            }
+        }
+        self.dirty = true;
+    }
+
+    pub fn clear_style(&mut self) {
+        let (p0, p1) = if let Some((a, b)) = self.selection() {
+            (a.p, b.p.min(self.paras.len().saturating_sub(1)))
+        } else {
+            (self.cursor.p, self.cursor.p)
+        };
+        for p in p0..=p1 {
+            if self.paras[p].table.is_none() {
+                self.paras[p].style_name = None;
+            }
+        }
+        self.dirty = true;
+    }
+
+    pub fn upsert_style(&mut self, old_name: Option<&str>, style: DocStyle) {
+        let new_name = style.name.clone();
+        if let Some(old) = old_name {
+            if let Some(pos) = self.styles.iter().position(|s| s.name == old) {
+                self.styles[pos] = style;
+                if old != new_name {
+                    for p in &mut self.paras {
+                        if p.style_name.as_deref() == Some(old) {
+                            p.style_name = Some(new_name.clone());
+                        }
+                    }
+                }
+                self.dirty = true;
+                return;
+            }
+        }
+        if let Some(pos) = self
+            .styles
+            .iter()
+            .position(|s| s.name.eq_ignore_ascii_case(&new_name))
+        {
+            self.styles[pos] = style;
+        } else {
+            self.styles.push(style);
+        }
+        self.dirty = true;
+    }
+
+    pub fn delete_style(&mut self, name: &str) -> bool {
+        let before = self.styles.len();
+        self.styles.retain(|s| s.name != name);
+        if self.styles.len() != before {
+            for p in &mut self.paras {
+                if p.style_name.as_deref() == Some(name) {
+                    p.style_name = None;
+                }
+            }
+            self.dirty = true;
+            true
+        } else {
+            false
+        }
+    }
+
+    // ----- footnotes --------------------------------------------------
+
+    pub fn insert_footnote(&mut self, text: String) -> u32 {
+        if self.block.is_some() {
+            self.delete_block();
+        }
+        let id = self.next_footnote_id.clamp(1, FOOTNOTE_PUA_MAX - FOOTNOTE_PUA_BASE);
+        self.next_footnote_id = id.saturating_add(1).min(FOOTNOTE_PUA_MAX - FOOTNOTE_PUA_BASE);
+        self.footnotes.push(Footnote { id, text });
+        let style = self.style_at_cursor();
+        self.insert_char(footnote_char(id), style);
+        self.dirty = true;
+        id
+    }
+
+    pub fn footnote_by_id(&self, id: u32) -> Option<&Footnote> {
+        self.footnotes.iter().find(|f| f.id == id)
+    }
+
+    pub fn footnote_by_id_mut(&mut self, id: u32) -> Option<&mut Footnote> {
+        self.footnotes.iter_mut().find(|f| f.id == id)
+    }
+
+    pub fn update_footnote(&mut self, id: u32, text: String) -> bool {
+        if let Some(f) = self.footnote_by_id_mut(id) {
+            f.text = text;
+            self.dirty = true;
+            true
+        } else {
+            false
+        }
+    }
+
+    pub fn delete_footnote(&mut self, id: u32) -> bool {
+        let mut found = false;
+        let anchor = footnote_char(id);
+        for para in &mut self.paras {
+            if let Some(table) = &mut para.table {
+                for row in &mut table.rows {
+                    for cell in row.iter_mut() {
+                        let before = cell.chars.len();
+                        cell.chars.retain(|c| c.c != anchor);
+                        if cell.chars.len() != before {
+                            found = true;
+                        }
+                    }
+                }
+            } else {
+                let before = para.chars.len();
+                para.chars.retain(|c| c.c != anchor);
+                if para.chars.len() != before {
+                    found = true;
+                }
+            }
+        }
+        let f_before = self.footnotes.len();
+        self.footnotes.retain(|f| f.id != id);
+        if found || self.footnotes.len() != f_before {
+            self.dirty = true;
+            self.ensure_valid();
+            true
+        } else {
+            false
+        }
+    }
+
+    pub fn footnote_order(&self) -> Vec<(u32, Pos)> {
+        let mut out = Vec::new();
+        for (pi, para) in self.paras.iter().enumerate() {
+            if let Some(table) = &para.table {
+                for (ri, row) in table.rows.iter().enumerate() {
+                    for (ci, cell) in row.iter().enumerate() {
+                        for (ki, ch) in cell.chars.iter().enumerate() {
+                            if let Some(id) = footnote_id_of(ch.c) {
+                                out.push((id, Pos::cell(pi, ri, ci, ki)));
+                            }
+                        }
+                    }
+                }
+            } else {
+                for (ki, ch) in para.chars.iter().enumerate() {
+                    if let Some(id) = footnote_id_of(ch.c) {
+                        out.push((id, Pos::new(pi, ki)));
+                    }
+                }
+            }
+        }
+        out
+    }
+
+    pub fn footnote_display_numbers(&self) -> HashMap<u32, String> {
+        let mut map = HashMap::new();
+        for (idx, (id, _)) in self.footnote_order().into_iter().enumerate() {
+            map.insert(
+                id,
+                format_page_num(
+                    self.footnote_opts.start_num as usize + idx,
+                    self.footnote_opts.style,
+                ),
+            );
+        }
+        map
+    }
+
+    pub fn footnote_at_cursor(&self) -> Option<u32> {
+        let chars = self.chars_at(self.cursor);
+        if let Some(ch) = chars.get(self.cursor.c) {
+            if let Some(id) = footnote_id_of(ch.c) {
+                return Some(id);
+            }
+        }
+        if self.cursor.c > 0 {
+            if let Some(ch) = chars.get(self.cursor.c - 1) {
+                if let Some(id) = footnote_id_of(ch.c) {
+                    return Some(id);
+                }
+            }
+        }
+        None
+    }
+
     pub fn style_at_cursor(&self) -> Style {
         let chars = self.chars_at(self.cursor);
         if self.cursor.c > 0 {
@@ -1566,6 +3452,11 @@ impl Doc {
         if cur.p >= self.paras.len() {
             return false;
         }
+        if cur.c == 0 && self.paras[cur.p].table.is_none() && self.paras[cur.p].style_name.is_some() {
+            self.paras[cur.p].style_name = None;
+            self.dirty = true;
+            return true;
+        }
         if cur.c > 0 {
             let chars = self.chars_at_mut(cur);
             if cur.c < chars.len() {
@@ -1600,6 +3491,11 @@ impl Doc {
         let cur = self.cursor;
         if cur.p >= self.paras.len() {
             return false;
+        }
+        if cur.c == 0 && self.paras[cur.p].table.is_none() && self.paras[cur.p].style_name.is_some() {
+            self.paras[cur.p].style_name = None;
+            self.dirty = true;
+            return true;
         }
         if cur.c == 0 && cur.p == 0 && self.paras[0].table.is_none() {
             if self.base_font != crate::theme::DEFAULT_FONT {
@@ -1643,6 +3539,8 @@ impl Doc {
             self.paras[p].table = Some(table);
             self.paras[p].align = Align::Left;
             self.paras[p].indent = 0;
+            self.paras[p].hanging = 0;
+            self.paras[p].space_after = 0;
             p
         } else {
             if self.cursor.c < self.paras[p].chars.len() {
@@ -1911,7 +3809,16 @@ impl Doc {
     // ----- files ------------------------------------------------------
 
     pub fn save_to(&mut self, path: &PathBuf) -> std::io::Result<()> {
-        let data = self.to_markup();
+        let ext = path
+            .extension()
+            .map(|e| e.to_string_lossy().to_lowercase())
+            .unwrap_or_default();
+        let data: Vec<u8> = if matches!(ext.as_str(), "wpd" | "wp") {
+            self.to_markup().into_bytes()
+        } else {
+            crate::odf::export_odt(self)
+                .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?
+        };
         if let Some(parent) = path.parent() {
             if !parent.as_os_str().is_empty() {
                 std::fs::create_dir_all(parent)?;
@@ -1922,31 +3829,39 @@ impl Doc {
         self.name = path
             .file_name()
             .map(|s| s.to_string_lossy().to_uppercase())
-            .unwrap_or_else(|| "DOCUMENT.WPD".to_string());
+            .unwrap_or_else(|| "DOCUMENT.ODT".to_string());
         self.dirty = false;
         Ok(())
     }
 
     pub fn open(path: &PathBuf) -> std::io::Result<Self> {
         let bytes = std::fs::read(path)?;
-        let text = String::from_utf8_lossy(&bytes).to_string();
         let ext = path
             .extension()
             .map(|e| e.to_string_lossy().to_lowercase())
             .unwrap_or_default();
-        // Files written by this program carry a small header.  An older
-        // WordPerfect-style document (or any .wpd) is read as markup; other
-        // plain text keeps every backslash literal.
-        let markup = text.starts_with("\\#WPD1")
-            || matches!(ext.as_str(), "wpd" | "wp");
         let name = path
             .file_name()
             .map(|s| s.to_string_lossy().to_uppercase())
-            .unwrap_or_else(|| "DOCUMENT.WPD".to_string());
-        let mut d = if markup {
-            Self::from_markup(&name, &text)
+            .unwrap_or_else(|| "DOCUMENT.ODT".to_string());
+        let mut d = if bytes.starts_with(b"PK\x03\x04") || ext == "odt" {
+            let imp = crate::odf::import_odt(&name, &bytes)
+                .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
+            let mut doc = imp.doc;
+            doc.load_warnings = imp.warnings;
+            doc
         } else {
-            Self::from_plain(&name, &text)
+            let text = String::from_utf8_lossy(&bytes).to_string();
+            // Files written by older builds carry a small header.  An older
+            // WordPerfect-style document (or any .wpd) is read as markup; other
+            // plain text keeps every backslash literal.
+            let markup = text.starts_with("\\#WPD1")
+                || matches!(ext.as_str(), "wpd" | "wp");
+            if markup {
+                Self::from_markup(&name, &text)
+            } else {
+                Self::from_plain(&name, &text)
+            }
         };
         d.path = Some(path.clone());
         d.name = name;
@@ -2006,13 +3921,56 @@ fn revert_style_boundary(chars: &mut [Ch], start: usize, from_style: Style, to_s
         }
         return true;
     }
+    if from_style.superscript != to_style.superscript {
+        for ch in &mut chars[start..] {
+            if ch.style.superscript == from_style.superscript {
+                ch.style.superscript = to_style.superscript;
+            } else {
+                break;
+            }
+        }
+        return true;
+    }
+    if from_style.subscript != to_style.subscript {
+        for ch in &mut chars[start..] {
+            if ch.style.subscript == from_style.subscript {
+                ch.style.subscript = to_style.subscript;
+            } else {
+                break;
+            }
+        }
+        return true;
+    }
+    if from_style.strikeout != to_style.strikeout {
+        for ch in &mut chars[start..] {
+            if ch.style.strikeout == from_style.strikeout {
+                ch.style.strikeout = to_style.strikeout;
+            } else {
+                break;
+            }
+        }
+        return true;
+    }
+    if from_style.small_caps != to_style.small_caps {
+        for ch in &mut chars[start..] {
+            if ch.style.small_caps == from_style.small_caps {
+                ch.style.small_caps = to_style.small_caps;
+            } else {
+                break;
+            }
+        }
+        return true;
+    }
     false
 }
 
-fn parse_styled_line(line: &str, decode_newline: bool) -> (Vec<Ch>, Align, bool, u16) {
+fn parse_styled_line(line: &str, decode_newline: bool) -> (Vec<Ch>, Align, bool, u16, u16, u8, Option<String>) {
     let mut align = Align::Left;
     let mut page_break = false;
     let mut indent = 0u16;
+    let mut hanging = 0u16;
+    let mut space_after = 0u8;
+    let mut style_name: Option<String> = None;
     let mut style = Style::default();
     let mut chars: Vec<Ch> = Vec::new();
     let mut it = line.chars().peekable();
@@ -2028,6 +3986,50 @@ fn parse_styled_line(line: &str, decode_newline: bool) -> (Vec<Ch>, Align, bool,
             Some('u') => style.underline = false,
             Some('I') => style.italic = true,
             Some('i') => style.italic = false,
+            Some('E') => style.superscript = true,
+            Some('e') => style.superscript = false,
+            Some('D') => style.subscript = true,
+            Some('d') => style.subscript = false,
+            Some('K') => style.strikeout = true,
+            Some('k') => style.strikeout = false,
+            Some('M') => style.small_caps = true,
+            Some('m') => style.small_caps = false,
+            Some('T') => chars.push(Ch { c: '\t', style }),
+            Some('X') => {
+                if it.peek() == Some(&'{') {
+                    it.next();
+                    let mut val = String::new();
+                    while let Some(ch) = it.next() {
+                        if ch == '}' {
+                            break;
+                        }
+                        val.push(ch);
+                    }
+                    if let Ok(id) = val.parse::<u32>() {
+                        if id > 0 && id < (FOOTNOTE_PUA_MAX - FOOTNOTE_PUA_BASE) {
+                            chars.push(Ch {
+                                c: footnote_char(id),
+                                style,
+                            });
+                        }
+                    }
+                }
+            }
+            Some('Y') => {
+                if it.peek() == Some(&'{') {
+                    it.next();
+                    let mut name = String::new();
+                    while let Some(ch) = it.next() {
+                        if ch == '}' {
+                            break;
+                        }
+                        name.push(ch);
+                    }
+                    if !name.is_empty() {
+                        style_name = Some(name);
+                    }
+                }
+            }
             Some('C') => align = Align::Center,
             Some('R') => align = Align::Right,
             Some('L') => align = Align::Left,
@@ -2070,15 +4072,51 @@ fn parse_styled_line(line: &str, decode_newline: bool) -> (Vec<Ch>, Align, bool,
             }
             Some('>') => {
                 let mut num = String::new();
-                while let Some(digit) = it.peek().copied() {
-                    if digit.is_ascii_digit() {
-                        num.push(digit);
-                        it.next();
-                    } else {
-                        break;
+                if it.peek() == Some(&'{') {
+                    it.next();
+                    while let Some(ch) = it.next() {
+                        if ch == '}' {
+                            break;
+                        }
+                        num.push(ch);
+                    }
+                } else {
+                    while let Some(digit) = it.peek().copied() {
+                        if digit.is_ascii_digit() {
+                            num.push(digit);
+                            it.next();
+                        } else {
+                            break;
+                        }
                     }
                 }
                 indent = num.parse::<u16>().unwrap_or(0);
+            }
+            Some('H') => {
+                if it.peek() == Some(&'{') {
+                    it.next();
+                    let mut val = String::new();
+                    while let Some(ch) = it.next() {
+                        if ch == '}' {
+                            break;
+                        }
+                        val.push(ch);
+                    }
+                    hanging = val.parse::<u16>().unwrap_or(0);
+                }
+            }
+            Some('V') => {
+                if it.peek() == Some(&'{') {
+                    it.next();
+                    let mut val = String::new();
+                    while let Some(ch) = it.next() {
+                        if ch == '}' {
+                            break;
+                        }
+                        val.push(ch);
+                    }
+                    space_after = val.parse::<u8>().unwrap_or(0);
+                }
             }
             Some('\\') => chars.push(Ch { c: '\\', style }),
             Some(other) => {
@@ -2088,19 +4126,26 @@ fn parse_styled_line(line: &str, decode_newline: bool) -> (Vec<Ch>, Align, bool,
             None => chars.push(Ch { c: '\\', style }),
         }
     }
-    (chars, align, page_break, indent)
+    (chars, align, page_break, indent, hanging, space_after, style_name)
 }
 
+#[allow(clippy::too_many_arguments)]
 fn format_styled_line(
     chars: &[Ch],
     align: Align,
     page_break: bool,
     indent: u16,
+    hanging: u16,
+    space_after: u8,
+    style_name: Option<&str>,
     encode_newline: bool,
 ) -> String {
     let mut line = String::new();
     if page_break {
         line.push_str("\\P");
+    }
+    if let Some(name) = style_name {
+        line.push_str(&format!("\\Y{{{}}}", name));
     }
     match align {
         Align::Center => line.push_str("\\C"),
@@ -2109,7 +4154,22 @@ fn format_styled_line(
         Align::Left => {}
     }
     if indent > 0 {
-        line.push_str(&format!("\\>{}", indent));
+        let needs_braces = hanging == 0
+            && space_after == 0
+            && chars
+                .first()
+                .is_some_and(|ch| ch.c.is_ascii_digit() && ch.style == Style::default());
+        if needs_braces {
+            line.push_str(&format!("\\>{{{}}}", indent));
+        } else {
+            line.push_str(&format!("\\>{}", indent));
+        }
+    }
+    if hanging > 0 {
+        line.push_str(&format!("\\H{{{}}}", hanging));
+    }
+    if space_after > 0 {
+        line.push_str(&format!("\\V{{{}}}", space_after));
     }
     let mut cur = Style::default();
     for ch in chars {
@@ -2137,9 +4197,25 @@ fn format_styled_line(
             if ch.style.italic != cur.italic {
                 line.push_str(if ch.style.italic { "\\I" } else { "\\i" });
             }
+            if ch.style.superscript != cur.superscript {
+                line.push_str(if ch.style.superscript { "\\E" } else { "\\e" });
+            }
+            if ch.style.subscript != cur.subscript {
+                line.push_str(if ch.style.subscript { "\\D" } else { "\\d" });
+            }
+            if ch.style.strikeout != cur.strikeout {
+                line.push_str(if ch.style.strikeout { "\\K" } else { "\\k" });
+            }
+            if ch.style.small_caps != cur.small_caps {
+                line.push_str(if ch.style.small_caps { "\\M" } else { "\\m" });
+            }
             cur = ch.style;
         }
-        if ch.c == '\\' {
+        if let Some(id) = footnote_id_of(ch.c) {
+            line.push_str(&format!("\\X{{{}}}", id));
+        } else if ch.c == '\t' {
+            line.push_str("\\T");
+        } else if ch.c == '\\' {
             line.push_str("\\\\");
         } else if ch.c == '\n' {
             if encode_newline {
@@ -2157,6 +4233,18 @@ fn format_styled_line(
     }
     if cur.italic {
         line.push_str("\\i");
+    }
+    if cur.superscript {
+        line.push_str("\\e");
+    }
+    if cur.subscript {
+        line.push_str("\\d");
+    }
+    if cur.strikeout {
+        line.push_str("\\k");
+    }
+    if cur.small_caps {
+        line.push_str("\\m");
     }
     line
 }
@@ -2196,6 +4284,17 @@ mod tests {
         let p = Doc::open(&plain).unwrap();
         assert_eq!(p.paras[0].text(), "C:\\bin and a \\B here");
         let _ = std::fs::remove_file(&plain);
+
+        let odt = dir.join("round.odt");
+        let mut od = Doc::from_markup("T.ODT", "\\C\\BHello\\b ODF\n");
+        od.save_to(&odt).unwrap();
+        let raw = std::fs::read(&odt).unwrap();
+        assert!(raw.starts_with(b"PK\x03\x04"), "odt must be a ZIP archive");
+        let back_od = Doc::open(&odt).unwrap();
+        assert_eq!(back_od.paras[0].align, Align::Center);
+        assert!(back_od.paras[0].chars[0].style.bold);
+        assert_eq!(back_od.paras[0].text(), "Hello ODF");
+        let _ = std::fs::remove_file(&odt);
     }
 
     #[test]
@@ -2446,5 +4545,182 @@ mod tests {
         d.cursor = Pos::new(2, 0);
         d.split_paragraph();
         assert_eq!(d.paras[3].align, Align::Left);
+    }
+
+    #[test]
+    fn extended_char_attributes_round_trip_and_code_delete() {
+        let markup = "H\\E2\\eO \\D2\\d \\Kold\\k \\MSmall Caps\\m\n";
+        let mut d = Doc::from_markup("ATTR.WPD", markup);
+        assert_eq!(d.paras[0].text(), "H2O 2 old Small Caps");
+        assert!(d.paras[0].chars[1].style.superscript);
+        assert!(d.paras[0].chars[4].style.subscript);
+        assert!(d.paras[0].chars[6].style.strikeout);
+        assert!(d.paras[0].chars[10].style.small_caps);
+        assert!(d.paras[0].chars[15].style.small_caps);
+
+        let saved = d.to_markup();
+        assert!(saved.contains("\\E2\\e"));
+        assert!(saved.contains("\\D2\\d"));
+        assert!(saved.contains("\\Kold\\k"));
+        assert!(saved.contains("\\MSmall Caps\\m"));
+        let back = Doc::from_markup("ATTR.WPD", &saved);
+        assert_eq!(back.to_markup(), saved);
+
+        d.cursor = Pos::new(0, 6);
+        assert!(d.delete_code_back());
+        assert!(!d.paras[0].chars[6].style.strikeout);
+    }
+
+    #[test]
+    fn headers_footers_and_page_numbering_round_trip() {
+        let mut d = Doc::from_plain("HF.WPD", "Body\n");
+        d.header_a = HeaderFooter {
+            text: "Chapter ^B of {pages}".into(),
+            align: Align::Left,
+            pages: HeaderFooterPages::Odd,
+        };
+        d.header_b = HeaderFooter {
+            text: "Even Header".into(),
+            align: Align::Right,
+            pages: HeaderFooterPages::Even,
+        };
+        d.footer_a = HeaderFooter {
+            text: "Confidential".into(),
+            align: Align::Center,
+            pages: HeaderFooterPages::Every,
+        };
+        d.suppress_header_first = true;
+        d.suppress_footer_first = true;
+        d.page_numbering = PageNumbering {
+            position: PageNumPos::AlternatingTop,
+            style: PageNumStyle::LowerRoman,
+            start_num: 3,
+            suppress_first: true,
+            format: "Page # of {pages}".into(),
+        };
+        assert_eq!(format_page_num(4, PageNumStyle::LowerRoman), "iv");
+        assert_eq!(format_page_num(14, PageNumStyle::UpperRoman), "XIV");
+        assert_eq!(format_page_num(27, PageNumStyle::LowerAlpha), "aa");
+        assert_eq!(d.page_numbering.format_for_page(1, 5), "Page iv of 5");
+
+        let saved = d.to_markup();
+        let back = Doc::from_markup("HF.WPD", &saved);
+        assert_eq!(back.header_a, d.header_a);
+        assert_eq!(back.header_b, d.header_b);
+        assert_eq!(back.footer_a, d.footer_a);
+        assert_eq!(back.suppress_header_first, true);
+        assert_eq!(back.suppress_footer_first, true);
+        assert_eq!(back.page_numbering, d.page_numbering);
+    }
+
+    #[test]
+    fn real_tab_stops_layout_and_round_trip() {
+        let mut d = Doc::new("TABS.WPD");
+        d.tab_stops = vec![
+            TabStop { pos_in: 2.0, kind: TabKind::Decimal, leader: TabLeader::Dots },
+            TabStop { pos_in: 4.5, kind: TabKind::Right, leader: TabLeader::None },
+        ];
+        d.insert_text("Item\t12.50\tEnd", Style::default());
+        assert_eq!(d.paras[0].chars[4].c, '\t');
+
+        let lay = layout_line_cells(&d.paras[0].chars, 0, d.paras[0].chars.len(), 0, &d.tab_stops);
+        assert_eq!(lay.leaders.len(), 1);
+        assert_eq!(lay.leaders[0].2, TabLeader::Dots);
+        // Decimal point '.' in "12.50" (char index 7) aligns to column 20 (2.0").
+        assert_eq!(lay.char_cols[7], 20);
+        // Right-aligned "End" (len 3) ends at column 45 (4.5").
+        let end_start = lay.char_cols[11];
+        assert_eq!(end_start + 3, 45);
+
+        let saved = d.to_markup();
+        assert!(saved.contains("\\#TABS 2.00:D:. 4.50:R:N"));
+        assert!(saved.contains("Item\\T12.50\\TEnd"));
+        let back = Doc::from_markup("TABS.WPD", &saved);
+        assert_eq!(back.tab_stops, d.tab_stops);
+        assert_eq!(back.paras[0].chars[4].c, '\t');
+
+        // Undo reverts tab stop changes.
+        d.begin_action();
+        d.tab_stops.clear();
+        assert!(d.undo());
+        assert_eq!(d.tab_stops.len(), 2);
+    }
+
+    #[test]
+    fn footnotes_renumber_undo_plain_text_and_round_trip() {
+        let mut d = Doc::from_plain("FN.WPD", "First second.\n");
+        d.cursor = Pos::new(0, 12);
+        let id2 = d.insert_footnote("Second note.".into());
+        d.cursor = Pos::new(0, 5);
+        let id1 = d.insert_footnote("First note.".into());
+        let order = d.footnote_order();
+        assert_eq!(order.len(), 2);
+        assert_eq!(order[0].0, id1);
+        assert_eq!(order[1].0, id2);
+        let nums = d.footnote_display_numbers();
+        assert_eq!(nums.get(&id1).map(|s| s.as_str()), Some("1"));
+        assert_eq!(nums.get(&id2).map(|s| s.as_str()), Some("2"));
+        assert_eq!(d.word_count(), 2, "PUA footnote anchors must not count as words");
+
+        let plain = d.plain_text();
+        assert!(plain.contains("First[1] second[2]."));
+        assert!(plain.contains("1. First note."));
+        assert!(plain.contains("2. Second note."));
+
+        let saved = d.to_markup();
+        assert!(saved.contains("\\#FN id="));
+        assert!(saved.contains("\\X{"));
+        let back = Doc::from_markup("FN.WPD", &saved);
+        assert_eq!(back.footnotes.len(), 2);
+        assert_eq!(back.footnote_order().len(), 2);
+
+        d.begin_action();
+        assert!(d.delete_footnote(id1));
+        assert_eq!(d.footnote_order().len(), 1);
+        assert_eq!(d.footnote_display_numbers().get(&id2).map(|s| s.as_str()), Some("1"));
+        assert!(d.undo());
+        assert_eq!(d.footnote_order().len(), 2);
+    }
+
+    #[test]
+    fn styles_apply_live_edit_rename_enter_reset_and_round_trip() {
+        let mut d = Doc::from_plain("STY.WPD", "Chapter One\n");
+        d.apply_style("Heading 1");
+        assert_eq!(d.paras[0].style_name.as_deref(), Some("Heading 1"));
+        assert!(d.para_base_style(0).bold);
+        assert_eq!(d.para_base_style(0).size, Some(16));
+
+        // Pressing Enter after a heading resets next paragraph to Normal.
+        d.cursor = Pos::new(0, d.paras[0].chars.len());
+        d.split_paragraph();
+        assert_eq!(d.paras[1].style_name, None);
+
+        // Live edit + rename updates referencing paragraph.
+        let mut edited = d.find_style("Heading 1").unwrap().clone();
+        edited.name = "Chapter Head".into();
+        edited.italic = true;
+        edited.size = Some(20);
+        d.upsert_style(Some("Heading 1"), edited);
+        assert_eq!(d.paras[0].style_name.as_deref(), Some("Chapter Head"));
+        assert!(d.para_base_style(0).italic);
+        assert_eq!(d.para_base_style(0).size, Some(20));
+
+        // Round-trip preserves custom style and paragraph linkage.
+        let saved = d.to_markup();
+        assert!(saved.contains("\\#STYLE "));
+        assert!(saved.contains("\\Y{Chapter Head}"));
+        let back = Doc::from_markup("STY.WPD", &saved);
+        assert_eq!(back.paras[0].style_name.as_deref(), Some("Chapter Head"));
+        assert_eq!(back.para_base_style(0).size, Some(20));
+
+        // Delete code at cursor 0 clears style.
+        d.cursor = Pos::new(0, 0);
+        assert!(d.delete_code_back());
+        assert_eq!(d.paras[0].style_name, None);
+
+        // Re-apply and delete style definition clears reference.
+        d.apply_style("Chapter Head");
+        assert!(d.delete_style("Chapter Head"));
+        assert_eq!(d.paras[0].style_name, None);
     }
 }

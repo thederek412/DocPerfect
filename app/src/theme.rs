@@ -17,14 +17,43 @@ pub struct Palette {
     pub sel_fg: Color32,
     /// Dashed underline under a word the spelling checker does not know.
     pub mark: Color32,
+    /// Program-interface chrome (menu bar, dropdowns, status bar, dialogs).
+    pub ui_bg: Color32,
+    pub ui_fg: Color32,
+    pub ui_bright: Color32,
+    pub ui_dim: Color32,
+    pub ui_hotkey: Color32,
+    pub ui_sel_bg: Color32,
+    pub ui_sel_fg: Color32,
+    pub ui_border: Color32,
+    pub ui_hi: Color32,
+    /// Reveal Codes pane background beneath its ruler bar.
+    pub codes_bg: Color32,
     pub paper: Color32,
     pub paper_ink: Color32,
     pub paper_dim: Color32,
 }
 
+impl Palette {
+    /// Returns a palette whose document fields are mapped to the program's
+    /// interface chrome colours, so modal dialogs and popups share one
+    /// consistent visual layer distinct from the document canvas.
+    pub fn chrome_palette(&self) -> Self {
+        Self {
+            bg: self.ui_bg,
+            fg: self.ui_fg,
+            bright: self.ui_bright,
+            dim: self.ui_dim,
+            sel_bg: self.ui_sel_bg,
+            sel_fg: self.ui_sel_fg,
+            mark: self.ui_hotkey,
+            ..*self
+        }
+    }
+}
+
 /// The look the program opens with: the classic WordPerfect editing screen,
-/// white letters on the standard VGA blue (0, 0, 170). The status line at the
-/// foot uses the same blue and white.
+/// white letters on the standard VGA blue (0, 0, 170).
 pub const DEFAULT_THEME: usize = 0;
 
 pub const PALETTES: [Palette; 5] = [
@@ -37,6 +66,16 @@ pub const PALETTES: [Palette; 5] = [
         sel_bg: Color32::from_rgb(255, 255, 255),
         sel_fg: Color32::from_rgb(0, 0, 170),
         mark: Color32::from_rgb(255, 138, 138),
+        ui_bg: Color32::from_rgb(204, 204, 204),
+        ui_fg: Color32::from_rgb(20, 20, 24),
+        ui_bright: Color32::from_rgb(0, 0, 0),
+        ui_dim: Color32::from_rgb(84, 84, 92),
+        ui_hotkey: Color32::from_rgb(176, 0, 0),
+        ui_sel_bg: Color32::from_rgb(0, 0, 170),
+        ui_sel_fg: Color32::from_rgb(255, 255, 255),
+        ui_border: Color32::from_rgb(56, 56, 64),
+        ui_hi: Color32::from_rgb(238, 238, 238),
+        codes_bg: Color32::from_rgb(0, 0, 124),
         paper: Color32::from_rgb(252, 250, 243),
         paper_ink: Color32::from_rgb(32, 32, 38),
         paper_dim: Color32::from_rgb(120, 120, 125),
@@ -50,6 +89,16 @@ pub const PALETTES: [Palette; 5] = [
         sel_bg: Color32::from_rgb(191, 201, 244),
         sel_fg: Color32::from_rgb(26, 27, 38),
         mark: Color32::from_rgb(250, 120, 135),
+        ui_bg: Color32::from_rgb(42, 45, 62),
+        ui_fg: Color32::from_rgb(224, 230, 252),
+        ui_bright: Color32::from_rgb(255, 255, 255),
+        ui_dim: Color32::from_rgb(146, 154, 188),
+        ui_hotkey: Color32::from_rgb(247, 118, 142),
+        ui_sel_bg: Color32::from_rgb(122, 162, 247),
+        ui_sel_fg: Color32::from_rgb(18, 20, 30),
+        ui_border: Color32::from_rgb(78, 84, 114),
+        ui_hi: Color32::from_rgb(58, 62, 86),
+        codes_bg: Color32::from_rgb(18, 19, 28),
         paper: Color32::from_rgb(252, 250, 243),
         paper_ink: Color32::from_rgb(32, 32, 38),
         paper_dim: Color32::from_rgb(120, 120, 125),
@@ -63,6 +112,16 @@ pub const PALETTES: [Palette; 5] = [
         sel_bg: Color32::from_rgb(255, 178, 40),
         sel_fg: Color32::from_rgb(32, 16, 0),
         mark: Color32::from_rgb(255, 110, 96),
+        ui_bg: Color32::from_rgb(58, 36, 6),
+        ui_fg: Color32::from_rgb(255, 196, 76),
+        ui_bright: Color32::from_rgb(255, 236, 176),
+        ui_dim: Color32::from_rgb(186, 126, 36),
+        ui_hotkey: Color32::from_rgb(255, 244, 196),
+        ui_sel_bg: Color32::from_rgb(255, 178, 40),
+        ui_sel_fg: Color32::from_rgb(28, 16, 0),
+        ui_border: Color32::from_rgb(132, 84, 18),
+        ui_hi: Color32::from_rgb(86, 54, 12),
+        codes_bg: Color32::from_rgb(18, 10, 0),
         paper: Color32::from_rgb(252, 250, 243),
         paper_ink: Color32::from_rgb(32, 32, 38),
         paper_dim: Color32::from_rgb(120, 120, 125),
@@ -76,6 +135,16 @@ pub const PALETTES: [Palette; 5] = [
         sel_bg: Color32::from_rgb(220, 220, 220),
         sel_fg: Color32::from_rgb(10, 10, 10),
         mark: Color32::from_rgb(235, 130, 130),
+        ui_bg: Color32::from_rgb(46, 46, 46),
+        ui_fg: Color32::from_rgb(228, 228, 228),
+        ui_bright: Color32::from_rgb(255, 255, 255),
+        ui_dim: Color32::from_rgb(152, 152, 152),
+        ui_hotkey: Color32::from_rgb(255, 255, 255),
+        ui_sel_bg: Color32::from_rgb(220, 220, 220),
+        ui_sel_fg: Color32::from_rgb(12, 12, 12),
+        ui_border: Color32::from_rgb(110, 110, 110),
+        ui_hi: Color32::from_rgb(72, 72, 72),
+        codes_bg: Color32::from_rgb(4, 4, 4),
         paper: Color32::from_rgb(252, 250, 243),
         paper_ink: Color32::from_rgb(32, 32, 38),
         paper_dim: Color32::from_rgb(120, 120, 125),
@@ -89,6 +158,16 @@ pub const PALETTES: [Palette; 5] = [
         sel_bg: Color32::from_rgb(48, 45, 40),
         sel_fg: Color32::from_rgb(238, 234, 222),
         mark: Color32::from_rgb(184, 28, 28),
+        ui_bg: Color32::from_rgb(212, 206, 194),
+        ui_fg: Color32::from_rgb(32, 30, 26),
+        ui_bright: Color32::from_rgb(0, 0, 0),
+        ui_dim: Color32::from_rgb(100, 94, 84),
+        ui_hotkey: Color32::from_rgb(168, 24, 24),
+        ui_sel_bg: Color32::from_rgb(48, 45, 40),
+        ui_sel_fg: Color32::from_rgb(246, 243, 236),
+        ui_border: Color32::from_rgb(138, 132, 120),
+        ui_hi: Color32::from_rgb(232, 227, 216),
+        codes_bg: Color32::from_rgb(224, 219, 207),
         paper: Color32::WHITE,
         paper_ink: Color32::from_rgb(32, 32, 38),
         paper_dim: Color32::from_rgb(120, 120, 125),
@@ -519,6 +598,36 @@ pub fn install_fonts(ctx: &eframe::egui::Context) {
     ctx.set_fonts(fonts);
 }
 
+pub const ICON_PNG: &[u8] = include_bytes!("../assets/icon.png");
+pub const SPLASH_JPG: &[u8] = include_bytes!("../assets/splash.jpg");
+
+pub fn decode_rgba(bytes: &[u8]) -> Option<(usize, usize, Vec<u8>)> {
+    let img = image::load_from_memory(bytes).ok()?.into_rgba8();
+    let (w, h) = img.dimensions();
+    Some((w as usize, h as usize, img.into_raw()))
+}
+
+pub fn window_icon() -> Option<eframe::egui::IconData> {
+    let (w, h, rgba) = decode_rgba(ICON_PNG)?;
+    Some(eframe::egui::IconData {
+        rgba,
+        width: w as u32,
+        height: h as u32,
+    })
+}
+
+pub fn version_os_lines() -> (String, String) {
+    let ver = format!("Version {}", env!("CARGO_PKG_VERSION"));
+    let os = match std::env::consts::OS {
+        "linux" => "Linux",
+        "windows" => "Windows",
+        "macos" => "macOS",
+        other => other,
+    };
+    let os_line = format!("{} ({})", os, std::env::consts::ARCH);
+    (ver, os_line)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -533,6 +642,32 @@ mod tests {
         // The status line and the document share the same blue and white.
         assert_eq!(palette.sel_bg, Color32::WHITE);
         assert_eq!(palette.sel_fg, Color32::from_rgb(0, 0, 170));
+    }
+
+    #[test]
+    fn chrome_separates_interface_from_document() {
+        for p in &PALETTES {
+            assert_ne!(p.ui_bg, p.bg, "{} ui_bg must differ from bg", p.name);
+            assert_ne!(p.codes_bg, p.bg, "{} codes_bg must differ from bg", p.name);
+        }
+        assert_eq!(PALETTES[DEFAULT_THEME].ui_hotkey, Color32::from_rgb(176, 0, 0));
+    }
+
+    #[test]
+    fn embedded_icon_and_splash_decode() {
+        let (iw, ih, irgba) = decode_rgba(ICON_PNG).expect("icon.png must decode");
+        assert_eq!((iw, ih), (256, 256));
+        assert_eq!(irgba[3], 0, "icon corner should be transparent");
+        let center = (128 * iw + 128) * 4 + 3;
+        assert_eq!(irgba[center], 255, "icon center should be opaque");
+
+        let (sw, sh, _) = decode_rgba(SPLASH_JPG).expect("splash.jpg must decode");
+        assert_eq!((sw, sh), (1280, 720));
+
+        assert!(window_icon().is_some());
+        let (ver, os_line) = version_os_lines();
+        assert!(ver.contains(env!("CARGO_PKG_VERSION")));
+        assert!(os_line.contains(std::env::consts::ARCH));
     }
 
     #[test]

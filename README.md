@@ -37,10 +37,11 @@ each computer, what is built, what is not, and where to make changes.
 ## What it does
 
 - **Classic WordPerfect Blue writing view**: white letters on VGA blue (`0, 0, 170`)
-  with the menu bar (`File Edit Search Layout Mark Tools Font Graphics Help`),
-  right-aligned `Doc / Pg / Ln / Pos` status line, and block cursor. Terminal,
-  Amber, Mono, and Paper themes—plus an optional function-key guide—are under
-  **File > Setup**.
+  framed by classic grey program chrome with crimson menu accelerators
+  (`File Edit View Search Layout Tools Font Table Help`), right-aligned
+  `Doc / Pg / Ln / Pos` status bar, and block cursor. Terminal, Amber, Mono,
+  and Paper themes are under **File > Setup**; toggle the optional function-key
+  bar under **View > Function Key Bar**.
 - **Base Font Chooser (`Ctrl+F8` / `Font > Base Font`)**: searchable list of all
   35 faces from the URW Base 35 set (Courier, Helvetica, Helvetica Narrow, New
   Century Schoolbook, Symbol, Times Roman, URW Bookman, URW Chancery, URW Gothic,
@@ -48,9 +49,21 @@ each computer, what is built, what is not, and where to make changes.
   WordPerfect's Base Font screen. All TrueType faces embed cleanly in exported
   PDFs and use exact TrueType advance metrics.
 - **Full Formatting & Justification**: word-wrapped text with bold, underline,
-  italic, centred, flush-right, and **Layout > Justify Full** paragraphs
-  (persisting across `Enter` with a `Justify` status indicator), indents, line
-  spacing, hard page breaks, and tabs.
+  italic, **superscript (`Ctrl+.`), subscript (`Ctrl+,`), strikeout (`Ctrl+K`),
+  small caps (`Ctrl+Shift+K`)**, centred, flush-right, and **Layout > Justify Full**
+  paragraphs (persisting across `Enter` with a `Justify` status indicator),
+  indents (`F4` / `Shift+Tab`), line spacing, hard page breaks, and **real tab
+  stops** (`Layout > Tab Set...`: Left, Center, Right, Decimal with Dots,
+  Dashes, or Underline leaders).
+- **Headers, Footers & Page Numbering**: Header/Footer A & B (Every, Odd, or
+  Even pages, `^B` / `{page}` / `{pages}` placeholders, Page 1 suppression) and
+  configurable Page Numbering (9 positions including Alternating Top/Bottom,
+  Arabic / Roman / Alpha numerals, starting page, and custom formats).
+- **Footnotes & Named Styles**: auto-numbered inline **Footnotes**
+  (`Ctrl+Shift+F`, `Layout > Footnotes & Options...`) laid out at the bottom of
+  each page with a Short (2"), Full, or None separator rule and optional per-page
+  renumbering; plus live-linked **Styles** (`Alt+F8`) with 7 built-in styles and
+  custom create/edit/rename/delete.
 - **Simple Table Editor (`Alt+F7` / `Ctrl+F7`)**: grid tables inside text
   documents with column resizing/equalizing, row and column insert/delete,
   per-cell Left / Center / Right / Full alignment, and Grid + Header / Grid /
@@ -69,8 +82,8 @@ each computer, what is built, what is not, and where to make changes.
   **Alt+F3**, and preview exact printed pages in **Shift+F7** at Full, 100%, or
   Fit zoom.
 - **Up to 4 open documents** switched with `Shift+F3`.
-- **CLI helpers**: `--screenshot <file.png>`, `--show-spell`, `--show-preview <document>`,
-  and `--export-pdf <out.pdf>`.
+- **CLI helpers**: `--screenshot <file.png>`, `--show-splash`, `--show-spell`,
+  `--show-preview <document>`, and `--export-pdf <out.pdf>`.
 
 ## Base fonts, justification, and page wrapping
 
@@ -120,13 +133,15 @@ cargo run --release -- study.wpd
 
 | Key | Action |
 | --- | --- |
-| `Esc` then `=`, or `Alt+=` | open the menu bar |
+| `Esc` then `=`, `Alt+=`, or `Alt+letter` | open the menu bar |
 | `F1` | cancel / clear a block |
 | `F2`, `Shift+F2` | find forward / backward |
 | `F3` | help (`F3` three times for About) |
-| `F4` | indent the paragraph |
+| `F4`, `Shift+Tab` | indent / outdent the paragraph |
 | `F5`, `Shift+F10`, `Ctrl+O` | open file |
 | `F6`, `F8`, `Ctrl+I` | bold, underline, italic |
+| `Ctrl+.`, `Ctrl+,` | superscript, subscript |
+| `Ctrl+K`, `Ctrl+Shift+K` | strikeout, small caps |
 | `F7` | exit |
 | `F10` | save |
 | `Shift+F1` | setup |
@@ -136,13 +151,19 @@ cargo run --release -- study.wpd
 | `Alt+F2` | find and replace |
 | `Alt+F3` | reveal codes |
 | `Alt+F4` or `Ctrl+Shift+F4` | start a block |
+| `Alt+F8` | styles manager & editor |
+| `Ctrl+Shift+F` | insert / edit footnote at cursor |
 | `Alt+Enter` | hard page break |
 | `Alt+F1` | thesaurus |
 | `Ctrl+F2` | fix marked word at cursor; elsewhere, check document |
 | Left-click dashed word | open numbered spelling suggestions |
 | `Ctrl+F8` | choose base font |
+| `Layout > Tab Set...` | configure Left/Center/Right/Decimal tabs & leaders |
+| `Layout > Headers / Footers...` | Header/Footer A & B, odd/even, suppress P1 |
+| `Layout > Page Numbering...` | position, Roman/Alpha/Arabic, start #, format |
+| `Layout > Footnotes & Options...` | list/jump/delete footnotes, rule & numbering |
 | `Layout > Justify Full` | full margin justification for paragraphs |
-| `Alt+F7`, `Ctrl+F7` | create table / table edit (`Tab` / `Shift+Tab` moves cells) |
+| `Table > Create Table... / Table Edit...` (`Alt+F7`, `Ctrl+F7`) | create table / table edit (`Tab` / `Shift+Tab` moves cells) |
 | `Insert` | toggle Insert / Typeover |
 | `Ctrl+Z` / `Ctrl+Y` | undo / redo |
 | `Ctrl+C` / `Ctrl+X` / `Ctrl+V` | copy / cut / paste |
@@ -152,9 +173,17 @@ cargo run --release -- study.wpd
 
 ## Files & Storage
 
-Documents are UTF-8 text (`\#WPD1` header, optional `\#FONT Times-Roman`, short
-backslash codes such as `\B...\b`, `\C`, `\J`, `\P`, and `\#TABLE ... \#ENDTABLE`).
-Plain `.txt` and `.md` files open cleanly as text.
+Documents save by default as **OpenDocument Text (`.odt`)**, an ISO-standard
+ZIP/XML format that opens natively in LibreOffice Writer, Microsoft Word, Google
+Docs, and Apple Pages (keeping formatting, fonts, page setup, headers/footers,
+page numbering, tab stops & leaders, footnotes, styles, and tables).
+
+Existing legacy `\#WPD1` `.wpd` files (readable UTF-8 text with short backslash
+codes) still open and save transparently when using the `.wpd` / `.wp` extension.
+Plain `.txt` and `.md` files open cleanly as text. When opening an external
+`.odt` containing unsupported features (such as images, merged table cells, or
+comments), DocPerfect warns in the status bar so you can use **Save As** to keep
+the original intact.
 
 Settings, personal dictionary, and crash recovery files live in:
 
@@ -163,8 +192,8 @@ Settings, personal dictionary, and crash recovery files live in:
 
 ## Limits & Licenses
 
-Macros, mail merge, newspaper columns, footnotes, styles, and the equation and
-graphics editors are not included.
+Macros, mail merge, newspaper columns, and the equation and graphics editors
+are not included.
 
 The terminal screen uses Terminus (SIL Open Font License;
 `app/assets/fonts/TERMINUS-LICENSE.txt`). Printable base fonts use the bundled

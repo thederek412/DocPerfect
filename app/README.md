@@ -47,9 +47,14 @@ what is built, what is not, and where to make changes.
   below it. Click a face to use it at once; there is no separate Apply button.
   The chosen face and size are remembered with the document and used for the
   printed page and preview.
-- Word-wrapped text with bold, underline, italic, centred, flush-right and
-  fully justified paragraphs, indents, line spacing, hard page breaks, tabs,
-  and simple tables (`Alt+F7` / `Ctrl+F7`).
+- Word-wrapped text with bold, underline, italic, superscript, subscript,
+  strikeout, small caps, centred, flush-right and fully justified paragraphs,
+  indents (`F4` / `Shift+Tab`), line spacing, hard page breaks, real tab stops
+  (Left, Center, Right, Decimal with dot/dash/underline leaders), headers and
+  footers (A/B, odd/even, page 1 suppression), configurable page numbering
+  (Arabic, Roman, Alpha, custom format, 9 positions), auto-numbered footnotes
+  (`Ctrl+Shift+F`), live-linked paragraph styles (`Alt+F8`), and simple tables
+  (`Alt+F7` / `Ctrl+F7`).
 - Block selection by word, sentence, paragraph or whole document, case
   conversion, copy/cut/paste, undo and redo.
 - Save and retrieve in a small readable text format; Text Out writes a clean
@@ -188,9 +193,11 @@ cargo run --release -- study.wpd
 | F1 | cancel / clear a block |
 | F2, Shift+F2 | find forward / backward |
 | F3 | help (F3 three times for About) |
-| F4 | indent the paragraph |
+| F4, Shift+Tab | indent / outdent the paragraph |
 | F5, Shift+F10, Ctrl+O | open file |
-| F6, F8 | bold, underline |
+| F6, F8, Ctrl+I | bold, underline, italic |
+| Ctrl+., Ctrl+, | superscript, subscript |
+| Ctrl+K, Ctrl+Shift+K | strikeout, small caps |
 | F7 | exit |
 | F10 | save |
 | Shift+F1 | setup |
@@ -200,6 +207,8 @@ cargo run --release -- study.wpd
 | Alt+F2 | find and replace |
 | Alt+F3 | reveal codes |
 | Alt+F4 or Ctrl+Shift+F4 | start a block |
+| Alt+F8 | styles manager & editor |
+| Ctrl+Shift+F | insert or edit footnote at cursor |
 | Alt+Enter | hard page break |
 | Alt+F1 | thesaurus |
 | Ctrl+F2 | fix the marked word at the cursor; elsewhere, check the whole document |
@@ -210,8 +219,12 @@ cargo run --release -- study.wpd
 | Edit > Select Sentence / Select Paragraph | block a whole sentence or paragraph |
 | Edit > Convert Case | change the block or word to upper or lower case |
 | Search > Go to Page | jump to a numbered page |
+| Layout > Tab Set... | Left, Center, Right, Decimal tab stops & leaders |
+| Layout > Headers / Footers... | Header/Footer A & B, odd/even, suppress page 1 |
+| Layout > Page Numbering... | 9 positions, Arabic/Roman/Alpha, start #, format |
+| Layout > Footnotes & Options... | manage footnotes, separator rule & renumbering |
 | Layout > Justify Full | even both margins on the printed page |
-| Layout > Create Table / Table Edit (Alt+F7, Ctrl+F7) | create and edit tables; `Tab` / `Shift+Tab` moves between cells |
+| Table > Create Table / Table Edit (Alt+F7, Ctrl+F7) | create and edit tables; `Tab` / `Shift+Tab` moves between cells |
 | Insert | switch between Insert and Typeover; Typeover shows at the left of the status line |
 | Ctrl+Z / Ctrl+Y | undo / redo |
 | Ctrl+C / Ctrl+X / Ctrl+V | copy / cut / paste |
@@ -225,19 +238,26 @@ click clear it. F6/F8 apply to the block when one is selected.
 
 ## Files
 
-Documents are UTF-8 text. A short `\#WPD1` header marks the format, an
-optional `\#FONT Times-Roman` line records the base font, and formatting is
-written with short backslash codes: `\B` for bold on, `\b` for
-bold off, `\C` for a centred paragraph, `\P` for a page break and `\\` for a
-literal backslash. Files without the header (including ordinary `.txt` and
-`.md` files) are opened as plain text. Because the format is text, it can be read, backed
-up, searched and moved with any other tool.
+Documents save by default as **OpenDocument Text (`.odt`)**, so they open
+directly in LibreOffice Writer, Microsoft Word, Google Docs, and Apple Pages
+with formatting, headers/footers, page numbers, tab stops & leaders, footnotes,
+styles, and tables intact.
+
+Legacy `\#WPD1` `.wpd` files (UTF-8 text with backslash codes such as `\B...\b`,
+`\C`, `\P`) still open and save cleanly when you pick a `.wpd` or `.wp`
+extension, and plain `.txt` / `.md` files open as text. **Text Out** writes a
+clean plain-text copy. Internal crash-recovery copies remain fast text snapshots
+in `session.wpd`.
 
 The default look is the classic WordPerfect blue screen: white letters on the
-standard VGA blue, with the `Doc / Pg / Ln / Pos` line along the bottom edge.
-File > Setup > Display colours also offers the dark Terminal screen, amber,
-mono and paper. The function-key guide at the foot of the screen is off by
-default; turn it on in Setup.
+standard VGA blue, framed by classic grey chrome (`File Edit View Search Layout
+Tools Font Table Help`) with crimson menu hotkeys and a `Doc / Pg / Ln / Pos`
+status bar along the bottom edge. File > Setup > Display colours also offers the
+dark Terminal screen, amber, mono and paper. Toggle the function-key bar under
+View > Function Key Bar or Setup. The startup splash screen (with Version and
+OS readout) stays visible until clicked or dismissed with Enter/Space/Esc and
+can be toggled under File > Setup > Splash screen (or re-opened from Help >
+About DocPerfect).
 
 Settings, the personal dictionary and the crash-recovery copy live in:
 
@@ -249,9 +269,8 @@ Set the document folder under File > Setup > Document folder.
 
 ## Limits of this edition
 
-Macros, mail merge, newspaper columns, footnotes, styles, the equation and
-graphics editors are not included. Printing uses the operating system's own
-printer drivers; DocPerfect does not contain a driver of its own. Print
+Macros, mail merge, newspaper columns, and the equation and graphics editors
+are not included. Printing uses the operating system's own printer drivers; DocPerfect does not contain a driver of its own. Print
 Preview (with Page Setup for paper size, orientation, and margins), direct
 printing and Export to PDF cover the usual printing needs.
 Spelling uses a general-purpose English word list; proper nouns and words in

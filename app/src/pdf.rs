@@ -1,7 +1,7 @@
 //! PDF export for DocPerfect documents.
 
-use crate::model::{Align, Style};
-use crate::preview::{JustifyParts, PageItem, Preview, Run};
+use crate::model::{Align, Style, TabLeader};
+use crate::preview::{self, JustifyParts, PageItem, Preview, Run};
 use crate::theme;
 use printpdf::*;
 use std::collections::HashMap;
@@ -93,17 +93,36 @@ fn draw_simple_runs(
             continue;
         }
         let font_ref = fonts.pick(doc, run.style, preview.base_font)?;
-        let pt = run
-            .style
-            .size
-            .map(|s| (s as f32 / preview.base_size as f32) * preview.size)
-            .unwrap_or(preview.size);
-        layer.use_text(&run.text, pt, Pt(x).into(), Pt(baseline_y).into(), &font_ref);
-        if run.style.underline {
-            let uy = baseline_y - 2.0;
-            draw_pdf_line(layer, x, uy, x + run.width, uy, 0.75);
+        let n_pt = preview::normal_pt(run.style, preview.size, preview.base_size);
+        let y_shift = if run.style.superscript {
+            0.34 * n_pt
+        } else if run.style.subscript {
+            -0.18 * n_pt
+        } else {
+            0.0
+        };
+        let parts = preview::expand_small_caps(&run.text, run.style, preview.size, preview.base_size);
+        let single_part = parts.len() == 1;
+        let picked_idx = theme::urw_pick(run.style.font.unwrap_or(preview.base_font), run.style);
+        for (part, st, pt) in parts {
+            let y = baseline_y + y_shift;
+            layer.use_text(&part, pt, Pt(x).into(), Pt(y).into(), &font_ref);
+            let part_w = if single_part && !st.small_caps && !st.superscript && !st.subscript {
+                run.width
+            } else {
+                theme::ttf_text_width(picked_idx, &part, pt)
+                    .unwrap_or_else(|| part.chars().count() as f32 * pt * 0.5)
+            };
+            if st.underline {
+                let uy = baseline_y - 2.0;
+                draw_pdf_line(layer, x, uy, x + part_w, uy, 0.75);
+            }
+            if st.strikeout {
+                let sy = y + pt * 0.30;
+                draw_pdf_line(layer, x, sy, x + part_w, sy, 0.65);
+            }
+            x += part_w;
         }
-        x += run.width;
     }
     Ok(())
 }
@@ -138,10 +157,14 @@ fn draw_justified_runs(
     let extra = slack / parts.gaps.len().max(1) as f32;
 
     let uy = baseline_y - 2.0;
+    let sy = baseline_y + preview.size * 0.30;
     let mut x = start_x;
     for run in &parts.leading {
         if run.style.underline && run.width > 0.0 {
             draw_pdf_line(layer, x, uy, x + run.width, uy, 0.75);
+        }
+        if run.style.strikeout && run.width > 0.0 {
+            draw_pdf_line(layer, x, sy, x + run.width, sy, 0.65);
         }
         x += run.width;
     }
@@ -162,6 +185,9 @@ fn draw_justified_runs(
                 };
                 if run.style.underline && share > 0.0 {
                     draw_pdf_line(layer, gx, uy, gx + share, uy, 0.75);
+                }
+                if run.style.strikeout && share > 0.0 {
+                    draw_pdf_line(layer, gx, sy, gx + share, sy, 0.65);
                 }
                 gx += share;
             }
@@ -231,27 +257,103 @@ pub fn export_pdf_selection(
             match item {
                 PageItem::Text { y, line } => {
                     let y_from_top = preview.margin_top + *y;
-                    let align_offset = match line.align {
-                        Align::Left | Align::Full => 0.0,
-                        Align::Center => ((usable - line.indent - line.width) * 0.5).max(0.0),
-                        Align::Right => (usable - line.indent - line.width).max(0.0),
-                    };
+                    let baseline_y = preview.paper_h - (y_from_top + line.max_size * 0.85);
+                    if let Some(segs) = &line.tab_segments {
+                        let leader_font = if theme::URW_FACES
+                            [preview.base_font.min(theme::URW_FACES.len() - 1)]
+                        .is_ttf
+                        {
+                            preview.base_font
+                        } else {
+                            theme::DEFAULT_FONT
+                        };
+                        let leader_ref = fonts.pick(&doc, Style::default(), leader_font)?;
+                        for seg in segs {
+                            if seg.leader != TabLeader::None && seg.leader_x1 > seg.leader_x0 {
+                                let lx0 = preview.margin_left + seg.leader_x0;
+                                let lx1 = preview.margin_left + seg.leader_x1;
+                                match seg.leader {
+                                    TabLeader::Dots => {
+                                        current_layer.set_fill_color(Color::Rgb(Rgb::new(0.45, 0.45, 0.48, None)));
+                                        let mut px = lx0;
+                                        while px < lx1 - 1.0 {
+                                            current_layer.use_text(
+                                                ".",
+                                                preview.size * 0.9,
+                                                Pt(px).into(),
+                                                Pt(baseline_y).into(),
+                                                &leader_ref,
+                                            );
+                                            px += 5.5;
+                                        }
+                                        current_layer.set_fill_color(Color::Rgb(Rgb::new(0.12, 0.12, 0.15, None)));
+                                    }
+                                    TabLeader::Dashes => {
+                                        current_layer.set_outline_color(Color::Rgb(Rgb::new(0.45, 0.45, 0.48, None)));
+                                        let mut px = lx0;
+                                        while px < lx1 - 2.0 {
+                                            draw_pdf_line(
+                                                &current_layer,
+                                                px,
+                                                baseline_y + preview.size * 0.22,
+                                                (px + 3.5).min(lx1),
+                                                baseline_y + preview.size * 0.22,
+                                                0.5,
+                                            );
+                                            px += 6.5;
+                                        }
+                                        current_layer.set_outline_color(Color::Rgb(Rgb::new(0.12, 0.12, 0.15, None)));
+                                    }
+                                    TabLeader::Underline => {
+                                        draw_pdf_line(&current_layer, lx0, baseline_y - 1.5, lx1, baseline_y - 1.5, 0.5);
+                                    }
+                                    TabLeader::None => {}
+                                }
+                            }
+                            if !seg.runs.is_empty() {
+                                draw_simple_runs(
+                                    &doc,
+                                    &current_layer,
+                                    &mut fonts,
+                                    preview,
+                                    &seg.runs,
+                                    preview.margin_left + seg.x,
+                                    baseline_y,
+                                )?;
+                            }
+                        }
+                    } else {
+                        let align_offset = match line.align {
+                            Align::Left | Align::Full => 0.0,
+                            Align::Center => ((usable - line.indent - line.width) * 0.5).max(0.0),
+                            Align::Right => (usable - line.indent - line.width).max(0.0),
+                        };
 
-                    let x = preview.margin_left + line.indent + align_offset;
-                    let baseline_y = preview.paper_h - (y_from_top + preview.size * 0.85);
-                    if line.justify {
-                        if let Some(parts) = line.justify_parts.as_ref().filter(|p| !p.gaps.is_empty()) {
-                            let target_w = (usable - line.indent).max(0.0);
-                            draw_justified_runs(
-                                &doc,
-                                &current_layer,
-                                &mut fonts,
-                                preview,
-                                parts,
-                                x,
-                                baseline_y,
-                                target_w,
-                            )?;
+                        let x = preview.margin_left + line.indent + align_offset;
+                        if line.justify {
+                            if let Some(parts) = line.justify_parts.as_ref().filter(|p| !p.gaps.is_empty()) {
+                                let target_w = (usable - line.indent).max(0.0);
+                                draw_justified_runs(
+                                    &doc,
+                                    &current_layer,
+                                    &mut fonts,
+                                    preview,
+                                    parts,
+                                    x,
+                                    baseline_y,
+                                    target_w,
+                                )?;
+                            } else {
+                                draw_simple_runs(
+                                    &doc,
+                                    &current_layer,
+                                    &mut fonts,
+                                    preview,
+                                    &line.runs,
+                                    x,
+                                    baseline_y,
+                                )?;
+                            }
                         } else {
                             draw_simple_runs(
                                 &doc,
@@ -263,16 +365,6 @@ pub fn export_pdf_selection(
                                 baseline_y,
                             )?;
                         }
-                    } else {
-                        draw_simple_runs(
-                            &doc,
-                            &current_layer,
-                            &mut fonts,
-                            preview,
-                            &line.runs,
-                            x,
-                            baseline_y,
-                        )?;
                     }
                 }
                 PageItem::TableRow(tr) => {
@@ -363,12 +455,7 @@ pub fn export_pdf_selection(
             }
         }
 
-        // Page number centered at bottom (30pt from bottom edge)
-        let page_num_str = format!("{}", p_idx + 1);
-        let num_w = page_num_str.len() as f32 * 5.5;
-        let num_x = (preview.paper_w - num_w) * 0.5;
-        let num_y = (preview.margin_bottom * 0.42).clamp(16.0, 30.0);
-        let footer_font = if theme::URW_FACES
+        let margin_font = if theme::URW_FACES
             [preview.base_font.min(theme::URW_FACES.len() - 1)]
         .is_ttf
         {
@@ -376,14 +463,72 @@ pub fn export_pdf_selection(
         } else {
             theme::DEFAULT_FONT
         };
-        let footer_ref = fonts.pick(&doc, Style::default(), footer_font)?;
-        current_layer.use_text(
-            &page_num_str,
-            10.0,
-            Pt(num_x).into(),
-            Pt(num_y).into(),
-            &footer_ref,
-        );
+
+        // Footnote separator rule and footnote lines.
+        if let Some((rule_y, x0, x1)) = page.footnote_rule {
+            let ry_pdf = preview.paper_h - rule_y;
+            draw_pdf_line(
+                &current_layer,
+                preview.margin_left + x0,
+                ry_pdf,
+                preview.margin_left + x1,
+                ry_pdf,
+                0.5,
+            );
+        }
+        if !page.footnote_lines.is_empty() {
+            let fn_ref = fonts.pick(&doc, Style::default(), margin_font)?;
+            for fl in &page.footnote_lines {
+                let baseline_y = preview.paper_h - (fl.y_from_top + fl.pt * 0.85);
+                if let Some(prefix) = &fl.prefix {
+                    current_layer.use_text(
+                        prefix,
+                        fl.pt,
+                        Pt(preview.margin_left).into(),
+                        Pt(baseline_y).into(),
+                        &fn_ref,
+                    );
+                }
+                if !fl.runs.is_empty() {
+                    let mut fn_prev = preview.clone();
+                    fn_prev.size = fl.pt;
+                    draw_simple_runs(
+                        &doc,
+                        &current_layer,
+                        &mut fonts,
+                        &fn_prev,
+                        &fl.runs,
+                        preview.margin_left + fl.x_offset,
+                        baseline_y,
+                    )?;
+                }
+            }
+        }
+
+        // Headers, footers, and configurable page numbers.
+        for mt in &page.margin_texts {
+            let mt_style = Style {
+                italic: mt.italic,
+                ..Style::default()
+            };
+            let picked = theme::urw_pick(margin_font, mt_style);
+            let mt_ref = fonts.pick(&doc, mt_style, margin_font)?;
+            let text_w = theme::ttf_text_width(picked, &mt.text, mt.size)
+                .unwrap_or_else(|| mt.text.chars().count() as f32 * mt.size * 0.5);
+            let mx = match mt.align {
+                Align::Left | Align::Full => preview.margin_left,
+                Align::Center => ((preview.paper_w - text_w) * 0.5).max(preview.margin_left),
+                Align::Right => (preview.paper_w - preview.margin_right - text_w).max(preview.margin_left),
+            };
+            let my = preview.paper_h - (mt.y_from_top + mt.size * 0.85);
+            if mt.dimmed {
+                current_layer.set_fill_color(Color::Rgb(Rgb::new(0.45, 0.45, 0.48, None)));
+            }
+            current_layer.use_text(&mt.text, mt.size, Pt(mx).into(), Pt(my).into(), &mt_ref);
+            if mt.dimmed {
+                current_layer.set_fill_color(Color::Rgb(Rgb::new(0.12, 0.12, 0.15, None)));
+            }
+        }
     }
 
     doc.save_to_bytes()
@@ -867,5 +1012,64 @@ Left cell\n\
             (col0_end - cell_right_x).abs() < 0.25,
             "justified table cell line ended at {col0_end} instead of {cell_right_x}"
         );
+    }
+
+    #[test]
+    fn test_export_pdf_all_five_features() {
+        let mut d = Doc::from_markup(
+            "ALL5.WPD",
+            "\\Y{Title}Quarterly Review\n\
+             Item\\T12.50\\T\\E2\\e \\D2\\d \\Kold\\k \\MSmall Caps\\m\n",
+        );
+        d.header_a = crate::model::HeaderFooter {
+            text: "Annual Report {page}/{pages}".into(),
+            align: Align::Left,
+            pages: crate::model::HeaderFooterPages::Every,
+        };
+        d.footer_a = crate::model::HeaderFooter {
+            text: "Internal Draft".into(),
+            align: Align::Right,
+            pages: crate::model::HeaderFooterPages::Every,
+        };
+        d.page_numbering = crate::model::PageNumbering {
+            position: crate::model::PageNumPos::BottomCenter,
+            style: crate::model::PageNumStyle::LowerRoman,
+            start_num: 1,
+            suppress_first: false,
+            format: "#".into(),
+        };
+        d.tab_stops = vec![
+            crate::model::TabStop {
+                pos_in: 3.0,
+                kind: crate::model::TabKind::Decimal,
+                leader: crate::model::TabLeader::Dots,
+            },
+            crate::model::TabStop {
+                pos_in: 5.5,
+                kind: crate::model::TabKind::Right,
+                leader: crate::model::TabLeader::None,
+            },
+        ];
+        d.cursor = crate::model::Pos::new(1, d.paras[1].chars.len());
+        d.insert_footnote("Verified against ledger.".into());
+
+        let preview = crate::preview::build_for_test(&d);
+        let bytes = export_pdf(&preview).expect("pdf export all 5 features");
+        let parsed = lopdf::Document::load_mem(&bytes).expect("valid PDF");
+        assert_eq!(parsed.get_pages().len(), 1);
+        let extracted = extract_cid_text_page1(&parsed);
+        assert!(extracted.contains("Quarterly Review"), "missing title: {extracted:?}");
+        assert!(extracted.contains("Annual Report i/1"), "missing header: {extracted:?}");
+        assert!(extracted.contains("Internal Draft"), "missing footer: {extracted:?}");
+        assert!(extracted.contains("Verified against ledger."), "missing footnote: {extracted:?}");
+        let compact = extracted.replace('\n', "");
+        assert!(compact.contains("SMALLCAPS") || extracted.contains("MALL"), "missing small caps uppercase: {extracted:?}");
+        assert!(extracted.contains("S\nMALL") && extracted.contains("C\nAPS"), "expected split full/small caps runs: {extracted:?}");
+        let has_font_file2 = parsed.objects.values().any(|obj| {
+            obj.as_dict()
+                .map(|dict| dict.has(b"FontFile2"))
+                .unwrap_or(false)
+        });
+        assert!(has_font_file2, "expected embedded FontFile2 TrueType fonts");
     }
 }

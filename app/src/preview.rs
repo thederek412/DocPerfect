@@ -1,9 +1,12 @@
 //! Print preview: lays the document out on letter-size pages with a
 //! proportional serif face, then paints one page at a time.
 
-use crate::model::{Align, Doc, Pos, Style};
+use crate::model::{
+    self, Align, Ch, Doc, FootnoteRule, PageNumPos, Pos, Style, TabKind, TabLeader, TabStop,
+};
 use crate::theme::{self, Palette};
 use eframe::egui::{self, Align2, Color32, FontId, Pos2, Rect, Stroke, Vec2};
+use std::collections::HashMap;
 use std::sync::Arc;
 
 const FOOTER: f32 = 34.0;
@@ -40,6 +43,15 @@ pub struct JustifyParts {
     pub trailing: Vec<Run>,
 }
 
+#[derive(Clone, Debug)]
+pub struct TabSegmentLayout {
+    pub x: f32,
+    pub runs: Vec<Run>,
+    pub leader: TabLeader,
+    pub leader_x0: f32,
+    pub leader_x1: f32,
+}
+
 #[derive(Clone)]
 pub struct Line {
     pub runs: Vec<Run>,
@@ -50,12 +62,34 @@ pub struct Line {
     pub justify: bool,
     /// Segmented word/gap structure for justified rendering.
     pub justify_parts: Option<JustifyParts>,
+    /// Tab-aligned segments when the line contains tab stops.
+    pub tab_segments: Option<Vec<TabSegmentLayout>>,
     /// Paragraph and character range this line came from, so the cursor can
     /// find its printed page even when the page wraps differently from the
     /// typing screen.
     pub para: usize,
     pub start: usize,
     pub end: usize,
+    pub max_size: f32,
+}
+
+#[derive(Clone, Debug)]
+pub struct FootnoteLine {
+    pub y_from_top: f32,
+    pub x_offset: f32,
+    pub prefix: Option<String>,
+    pub runs: Vec<Run>,
+    pub pt: f32,
+}
+
+#[derive(Clone, Debug)]
+pub struct MarginText {
+    pub text: String,
+    pub align: Align,
+    pub y_from_top: f32,
+    pub size: f32,
+    pub italic: bool,
+    pub dimmed: bool,
 }
 
 #[derive(Clone)]
@@ -98,6 +132,9 @@ pub enum PageItem {
 #[derive(Clone, Default)]
 pub struct Page {
     pub items: Vec<PageItem>,
+    pub footnote_rule: Option<(f32, f32, f32)>,
+    pub footnote_lines: Vec<FootnoteLine>,
+    pub margin_texts: Vec<MarginText>,
 }
 
 impl Page {
@@ -132,20 +169,73 @@ pub struct Preview {
     pub paper_w: f32,
     pub paper_h: f32,
     pub margin_top: f32,
+    #[allow(dead_code)]
     pub margin_bottom: f32,
     pub margin_left: f32,
     pub margin_right: f32,
 }
 
-fn measure(ctx: &egui::Context, text: &str, style: Style, size: f32, base_font: usize, base_size: u8) -> f32 {
+pub fn normal_pt(style: Style, size: f32, base_size: u8) -> f32 {
+    style
+        .size
+        .map(|s| (s as f32 / base_size.max(1) as f32) * size)
+        .unwrap_or(size)
+}
+
+pub fn effective_pt(style: Style, size: f32, base_size: u8) -> f32 {
+    let pt = normal_pt(style, size, base_size);
+    if style.superscript || style.subscript {
+        pt * 0.68
+    } else {
+        pt
+    }
+}
+
+pub fn expand_small_caps(text: &str, style: Style, size: f32, base_size: u8) -> Vec<(String, Style, f32)> {
+    let base_pt = effective_pt(style, size, base_size);
+    if !style.small_caps || text.is_empty() {
+        return vec![(text.to_string(), style, base_pt)];
+    }
+    let mut out: Vec<(String, Style, f32)> = Vec::new();
+    let mut cur = String::new();
+    let mut cur_lower: Option<bool> = None;
+    for ch in text.chars() {
+        let is_lower = ch.is_lowercase();
+        if let Some(prev) = cur_lower {
+            if prev != is_lower && !cur.is_empty() {
+                let pt = if prev { base_pt * 0.78 } else { base_pt };
+                out.push((std::mem::take(&mut cur), style, pt));
+            }
+        }
+        cur_lower = Some(is_lower);
+        if is_lower {
+            cur.extend(ch.to_uppercase());
+        } else {
+            cur.push(ch);
+        }
+    }
+    if !cur.is_empty() {
+        let pt = if cur_lower == Some(true) {
+            base_pt * 0.78
+        } else {
+            base_pt
+        };
+        out.push((cur, style, pt));
+    }
+    out
+}
+
+fn measure_single_pt(
+    ctx: &egui::Context,
+    text: &str,
+    style: Style,
+    pt: f32,
+    base_font: usize,
+) -> f32 {
     if text.is_empty() {
         return 0.0;
     }
     let font_idx = style.font.unwrap_or(base_font);
-    let pt = style
-        .size
-        .map(|s| (s as f32 / base_size as f32) * size)
-        .unwrap_or(size);
     let picked = theme::urw_pick(font_idx, style);
     if let Some(w) = theme::ttf_text_width(picked, text, pt) {
         return w;
@@ -169,6 +259,23 @@ fn measure(ctx: &egui::Context, text: &str, style: Style, size: f32, base_font: 
         };
         (base_w + space_adv) / 8.0
     })
+}
+
+fn measure(
+    ctx: &egui::Context,
+    text: &str,
+    style: Style,
+    size: f32,
+    base_font: usize,
+    base_size: u8,
+) -> f32 {
+    if text.is_empty() {
+        return 0.0;
+    }
+    expand_small_caps(text, style, size, base_size)
+        .into_iter()
+        .map(|(part, st, pt)| measure_single_pt(ctx, &part, st, pt, base_font))
+        .sum()
 }
 
 fn push_run(runs: &mut Vec<Run>, text: &str, style: Style) {
@@ -210,11 +317,35 @@ fn start_page(pages: &mut Vec<Page>, page: &mut Page, y: &mut f32) {
     *y = 0.0;
 }
 
-fn runs_from_chars(chars: &[crate::model::Ch], start: usize, end: usize) -> Vec<Run> {
+fn fn_sup_style(base: Style) -> Style {
+    Style {
+        superscript: true,
+        subscript: false,
+        strikeout: false,
+        underline: false,
+        small_caps: false,
+        ..base
+    }
+}
+
+fn runs_from_chars(
+    chars: &[Ch],
+    start: usize,
+    end: usize,
+    fn_labels: &HashMap<u32, String>,
+) -> Vec<Run> {
     let mut runs: Vec<Run> = Vec::new();
     for ch in &chars[start..end] {
-        let mut buf = [0u8; 4];
-        push_run(&mut runs, ch.c.encode_utf8(&mut buf), ch.style);
+        if let Some(id) = model::footnote_id_of(ch.c) {
+            let lbl = fn_labels
+                .get(&id)
+                .map(|s| s.as_str())
+                .unwrap_or("1");
+            push_run(&mut runs, lbl, fn_sup_style(ch.style));
+        } else {
+            let mut buf = [0u8; 4];
+            push_run(&mut runs, ch.c.encode_utf8(&mut buf), ch.style);
+        }
     }
     runs
 }
@@ -222,17 +353,26 @@ fn runs_from_chars(chars: &[crate::model::Ch], start: usize, end: usize) -> Vec<
 #[allow(clippy::too_many_arguments)]
 fn wrap_cell_measured(
     ctx: &egui::Context,
-    chars: &[crate::model::Ch],
+    chars: &[Ch],
     avail: f32,
     size: f32,
     base_font: usize,
     base_size: u8,
+    fn_labels: &HashMap<u32, String>,
 ) -> Vec<(usize, usize, bool)> {
     let mut out = Vec::new();
     let mut seg_start = 0usize;
     for (i, ch) in chars.iter().enumerate() {
         if ch.c == '\n' {
-            let sub = wrap_measured(ctx, &chars[seg_start..i], avail, size, base_font, base_size);
+            let sub = wrap_measured(
+                ctx,
+                &chars[seg_start..i],
+                avail,
+                size,
+                base_font,
+                base_size,
+                fn_labels,
+            );
             let n = sub.len();
             for (k, (a, b)) in sub.into_iter().enumerate() {
                 out.push((seg_start + a, seg_start + b, k + 1 == n));
@@ -240,7 +380,15 @@ fn wrap_cell_measured(
             seg_start = i + 1;
         }
     }
-    let sub = wrap_measured(ctx, &chars[seg_start..], avail, size, base_font, base_size);
+    let sub = wrap_measured(
+        ctx,
+        &chars[seg_start..],
+        avail,
+        size,
+        base_font,
+        base_size,
+        fn_labels,
+    );
     let n = sub.len();
     for (k, (a, b)) in sub.into_iter().enumerate() {
         out.push((seg_start + a, seg_start + b, k + 1 == n));
@@ -256,31 +404,24 @@ fn wrap_cell_measured(
 #[allow(clippy::too_many_arguments)]
 fn measure_chars(
     ctx: &egui::Context,
-    chars: &[crate::model::Ch],
+    chars: &[Ch],
     start: usize,
     end: usize,
     size: f32,
     base_font: usize,
     base_size: u8,
+    fn_labels: &HashMap<u32, String>,
 ) -> f32 {
     if start >= end {
         return 0.0;
     }
-    let mut runs: Vec<Run> = Vec::new();
-    for ch in &chars[start..end] {
-        let mut buf = [0u8; 4];
-        push_run(&mut runs, ch.c.encode_utf8(&mut buf), ch.style);
-    }
-    let mut total = 0.0f32;
-    for run in &mut runs {
-        total += measure(ctx, &run.text, run.style, size, base_font, base_size);
-    }
-    total
+    let mut runs = runs_from_chars(chars, start, end, fn_labels);
+    measure_runs(ctx, &mut runs, size, base_font, base_size)
 }
 
 /// Start and end of each run of non-space characters. Spaces between words
 /// stay in the source range so repeated spaces keep their width on the page.
-fn word_ranges(chars: &[crate::model::Ch]) -> Vec<(usize, usize)> {
+fn word_ranges(chars: &[Ch]) -> Vec<(usize, usize)> {
     let mut out = Vec::new();
     let mut i = 0usize;
     while i < chars.len() {
@@ -303,13 +444,15 @@ fn word_ranges(chars: &[crate::model::Ch]) -> Vec<(usize, usize)> {
 /// face and point size. The typing screen keeps its fixed character cells;
 /// the printed page is laid out the way a printed page looks.
 #[allow(clippy::too_many_arguments)]
-fn wrap_measured(
+fn wrap_measured_hanging(
     ctx: &egui::Context,
-    chars: &[crate::model::Ch],
-    avail: f32,
+    chars: &[Ch],
+    avail_first: f32,
+    avail_cont: f32,
     size: f32,
     base_font: usize,
     base_size: u8,
+    fn_labels: &HashMap<u32, String>,
 ) -> Vec<(usize, usize)> {
     if chars.is_empty() {
         return vec![(0, 0)];
@@ -326,13 +469,27 @@ fn wrap_measured(
     let mut has_content = false;
 
     for (word_start, word_end) in words {
+        let avail = if ranges.is_empty() {
+            avail_first
+        } else {
+            avail_cont
+        };
         let gap = if has_content {
-            measure_chars(ctx, chars, line_end, word_start, size, base_font, base_size)
+            measure_chars(ctx, chars, line_end, word_start, size, base_font, base_size, fn_labels)
         } else {
             // Leading spaces in the paragraph are part of the text.
-            measure_chars(ctx, chars, line_start, word_start, size, base_font, base_size)
+            measure_chars(ctx, chars, line_start, word_start, size, base_font, base_size, fn_labels)
         };
-        let word_w = measure_chars(ctx, chars, word_start, word_end, size, base_font, base_size);
+        let word_w = measure_chars(
+            ctx,
+            chars,
+            word_start,
+            word_end,
+            size,
+            base_font,
+            base_size,
+            fn_labels,
+        );
 
         if has_content && line_w + gap + word_w > avail {
             ranges.push((line_start, line_end));
@@ -347,14 +504,22 @@ fn wrap_measured(
         }
 
         // A single word wider than the column has to be split by characters.
-        if line_w > avail {
+        let cur_avail = if ranges.is_empty() {
+            avail_first
+        } else {
+            avail_cont
+        };
+        if line_w > cur_avail {
             let mut chunk_start = line_start;
             let mut chunk_w = 0.0f32;
             for k in line_start..line_end {
-                let mut buf = [0u8; 4];
-                let s = chars[k].c.encode_utf8(&mut buf);
-                let ch_w = measure(ctx, s, chars[k].style, size, base_font, base_size);
-                if chunk_w + ch_w > avail && k > chunk_start {
+                let ch_w = measure_chars(ctx, chars, k, k + 1, size, base_font, base_size, fn_labels);
+                let split_avail = if ranges.is_empty() {
+                    avail_first
+                } else {
+                    avail_cont
+                };
+                if chunk_w + ch_w > split_avail && k > chunk_start {
                     ranges.push((chunk_start, k));
                     chunk_start = k;
                     chunk_w = 0.0;
@@ -373,6 +538,253 @@ fn wrap_measured(
         ranges.push((0, 0));
     }
     ranges
+}
+
+#[allow(clippy::too_many_arguments)]
+fn wrap_measured_with_tabs(
+    ctx: &egui::Context,
+    chars: &[Ch],
+    base_indent: f32,
+    cont_indent: f32,
+    usable: f32,
+    stops: &[TabStop],
+    size: f32,
+    base_font: usize,
+    base_size: u8,
+    fn_labels: &HashMap<u32, String>,
+) -> Vec<(usize, usize)> {
+    if !chars.iter().any(|c| c.c == '\t') {
+        let avail_first = (usable - base_indent).max(size * 4.0);
+        let avail_cont = (usable - cont_indent).max(size * 4.0);
+        return wrap_measured_hanging(
+            ctx,
+            chars,
+            avail_first,
+            avail_cont,
+            size,
+            base_font,
+            base_size,
+            fn_labels,
+        );
+    }
+    if chars.is_empty() {
+        return vec![(0, 0)];
+    }
+
+    let mut ranges: Vec<(usize, usize)> = Vec::new();
+    let mut start = 0usize;
+    let len = chars.len();
+    while start < len {
+        let line_ind = if ranges.is_empty() {
+            base_indent
+        } else {
+            cont_indent
+        };
+        let avail = (usable - line_ind).max(size * 4.0);
+        let mut cur_w = 0.0f32;
+        let mut idx = start;
+        let mut last_break: Option<(usize, f32)> = None;
+        let mut broke = false;
+
+        while idx < len {
+            if chars[idx].c == '\t' {
+                let stop = model::next_tab_stop(stops, cur_w / 72.0);
+                let stop_x = (stop.pos_in * 72.0).max(cur_w + 4.0);
+                if stop_x > avail && idx > start {
+                    // Tab itself doesn't fit; break before the tab.
+                    ranges.push((start, idx));
+                    start = idx;
+                    broke = true;
+                    break;
+                }
+                if idx > start {
+                    last_break = Some((idx, cur_w));
+                }
+                cur_w = stop_x;
+                idx += 1;
+            } else if chars[idx].c == ' ' {
+                let sp_w = measure_chars(ctx, chars, idx, idx + 1, size, base_font, base_size, fn_labels);
+                if idx > start {
+                    last_break = Some((idx, cur_w));
+                }
+                if cur_w + sp_w > avail && idx > start {
+                    ranges.push((start, idx));
+                    start = idx + 1;
+                    broke = true;
+                    break;
+                }
+                cur_w += sp_w;
+                idx += 1;
+            } else {
+                let w_start = idx;
+                while idx < len && chars[idx].c != ' ' && chars[idx].c != '\t' {
+                    idx += 1;
+                }
+                let word_w = measure_chars(
+                    ctx,
+                    chars,
+                    w_start,
+                    idx,
+                    size,
+                    base_font,
+                    base_size,
+                    fn_labels,
+                );
+                if cur_w + word_w > avail && w_start > start {
+                    if let Some((bk, _)) = last_break {
+                        if bk > start {
+                            ranges.push((start, bk));
+                            start = if chars[bk].c == ' ' { bk + 1 } else { bk };
+                            broke = true;
+                            break;
+                        }
+                    }
+                    ranges.push((start, w_start));
+                    start = w_start;
+                    broke = true;
+                    break;
+                }
+                cur_w += word_w;
+                if cur_w > avail {
+                    // Word itself overflows; split by characters.
+                    let mut chunk_w = cur_w - word_w;
+                    let mut split_at = w_start;
+                    for k in w_start..idx {
+                        let cw = measure_chars(ctx, chars, k, k + 1, size, base_font, base_size, fn_labels);
+                        if chunk_w + cw > avail && k > start {
+                            split_at = k;
+                            break;
+                        }
+                        chunk_w += cw;
+                    }
+                    if split_at > start {
+                        ranges.push((start, split_at));
+                        start = split_at;
+                        broke = true;
+                        break;
+                    }
+                }
+            }
+        }
+        if !broke {
+            ranges.push((start, len));
+            break;
+        }
+    }
+    if ranges.is_empty() {
+        ranges.push((0, 0));
+    }
+    ranges
+}
+
+#[allow(clippy::too_many_arguments)]
+fn build_tab_segments(
+    ctx: &egui::Context,
+    chars: &[Ch],
+    start: usize,
+    end: usize,
+    indent: f32,
+    stops: &[TabStop],
+    fn_labels: &HashMap<u32, String>,
+    size: f32,
+    base_font: usize,
+    base_size: u8,
+) -> Vec<TabSegmentLayout> {
+    let mut segs: Vec<TabSegmentLayout> = Vec::new();
+    let mut cur_x = indent;
+    let mut i = start;
+
+    // Text before the first tab.
+    let mut first_tab = i;
+    while first_tab < end && chars[first_tab].c != '\t' {
+        first_tab += 1;
+    }
+    let mut head_runs = runs_from_chars(chars, i, first_tab, fn_labels);
+    let head_w = measure_runs(ctx, &mut head_runs, size, base_font, base_size);
+    segs.push(TabSegmentLayout {
+        x: cur_x,
+        runs: head_runs,
+        leader: TabLeader::None,
+        leader_x0: 0.0,
+        leader_x1: 0.0,
+    });
+    cur_x += head_w;
+    i = first_tab;
+
+    while i < end {
+        // Consume '\t'
+        i += 1;
+        let seg_start = i;
+        while i < end && chars[i].c != '\t' {
+            i += 1;
+        }
+        let mut runs = runs_from_chars(chars, seg_start, i, fn_labels);
+        let seg_w = measure_runs(ctx, &mut runs, size, base_font, base_size);
+
+        let cur_in = (cur_x - indent).max(0.0) / 72.0;
+        let stop = model::next_tab_stop(stops, cur_in);
+        let stop_x = indent + stop.pos_in * 72.0;
+        let min_x = cur_x + 4.0;
+        let x_start = match stop.kind {
+            TabKind::Left => stop_x.max(min_x),
+            TabKind::Right => (stop_x - seg_w).max(min_x),
+            TabKind::Center => (stop_x - seg_w * 0.5).max(min_x),
+            TabKind::Decimal => {
+                let mut before_dot = 0usize;
+                let mut found = false;
+                for (k, ch) in chars[seg_start..i].iter().enumerate() {
+                    if ch.c == '.' {
+                        before_dot = k;
+                        found = true;
+                        break;
+                    }
+                }
+                let prefix_w = if found {
+                    measure_chars(
+                        ctx,
+                        chars,
+                        seg_start,
+                        seg_start + before_dot,
+                        size,
+                        base_font,
+                        base_size,
+                        fn_labels,
+                    )
+                } else {
+                    seg_w
+                };
+                (stop_x - prefix_w).max(min_x)
+            }
+        };
+        let (leader_x0, leader_x1) = if stop.leader != TabLeader::None && x_start > cur_x + 6.0 {
+            (cur_x + 3.0, x_start - 3.0)
+        } else {
+            (0.0, 0.0)
+        };
+        segs.push(TabSegmentLayout {
+            x: x_start,
+            runs,
+            leader: stop.leader,
+            leader_x0,
+            leader_x1,
+        });
+        cur_x = x_start + seg_w;
+    }
+
+    segs
+}
+
+#[allow(clippy::too_many_arguments)]
+fn wrap_measured(
+    ctx: &egui::Context,
+    chars: &[Ch],
+    avail: f32,
+    size: f32,
+    base_font: usize,
+    base_size: u8,
+    fn_labels: &HashMap<u32, String>,
+) -> Vec<(usize, usize)> {
+    wrap_measured_hanging(ctx, chars, avail, avail, size, base_font, base_size, fn_labels)
 }
 
 fn push_measured_run(runs: &mut Vec<Run>, run: Run) {
@@ -442,6 +854,14 @@ pub fn split_justified_runs(
     }
 }
 
+fn line_font_size(runs: &[Run], size: f32, base_size: u8) -> f32 {
+    runs.iter()
+        .filter(|r| !r.text.is_empty())
+        .filter_map(|r| r.style.size)
+        .map(|s| (s as f32 / base_size.max(1) as f32) * size)
+        .fold(size, f32::max)
+}
+
 #[allow(clippy::too_many_arguments)]
 fn flush_line(
     ctx: &egui::Context,
@@ -450,19 +870,25 @@ fn flush_line(
     align: Align,
     indent: f32,
     justify: bool,
+    tab_segments: Option<Vec<TabSegmentLayout>>,
     para: usize,
     start: usize,
     end: usize,
     page: &mut Page,
     y: &mut f32,
     line_h: f32,
+    max_size: f32,
     size: f32,
     base_font: usize,
     base_size: u8,
 ) {
     let mut runs = std::mem::take(line);
-    let exact_w = measure_runs(ctx, &mut runs, size, base_font, base_size);
-    let justify_parts = justify.then(|| {
+    let exact_w = if tab_segments.is_none() {
+        measure_runs(ctx, &mut runs, size, base_font, base_size)
+    } else {
+        0.0
+    };
+    let justify_parts = (justify && tab_segments.is_none()).then(|| {
         split_justified_runs(&runs, |t, st| measure(ctx, t, st, size, base_font, base_size))
     });
     page.items.push(PageItem::Text {
@@ -472,15 +898,143 @@ fn flush_line(
             align,
             indent,
             width: exact_w,
-            justify,
+            justify: justify && tab_segments.is_none(),
             justify_parts,
+            tab_segments,
             para,
             start,
             end,
+            max_size,
         },
     });
     *y += line_h;
     *width = 0.0;
+}
+
+const FN_RULE_GAP: f32 = 12.0;
+
+#[allow(clippy::too_many_arguments)]
+fn layout_footnote_entries(
+    ctx: &egui::Context,
+    entries: &[(u32, String, String)],
+    usable: f32,
+    size: f32,
+    base_font: usize,
+    base_size: u8,
+) -> (Vec<FootnoteLine>, f32) {
+    if entries.is_empty() {
+        return (Vec::new(), 0.0);
+    }
+    let fn_pt = (size - 2.0).clamp(8.0, 11.0);
+    let fn_line_h = fn_pt * 1.2;
+    let empty_labels = HashMap::new();
+    let mut out = Vec::new();
+    let mut y = 0.0f32;
+    for (_, label, text) in entries {
+        let prefix = format!("{}. ", label);
+        let prefix_w = measure(ctx, &prefix, Style::default(), fn_pt, base_font, base_size);
+        let avail = (usable - prefix_w).max(fn_pt * 4.0);
+        let mut first_entry_line = true;
+        for raw_line in text.split('\n') {
+            let chars: Vec<Ch> = raw_line
+                .chars()
+                .map(|c| Ch {
+                    c,
+                    style: Style::default(),
+                })
+                .collect();
+            let ranges = wrap_measured(ctx, &chars, avail, fn_pt, base_font, base_size, &empty_labels);
+            for (a, b) in ranges {
+                let mut runs = runs_from_chars(&chars, a, b, &empty_labels);
+                measure_runs(ctx, &mut runs, fn_pt, base_font, base_size);
+                out.push(FootnoteLine {
+                    y_from_top: y,
+                    x_offset: prefix_w,
+                    prefix: if first_entry_line {
+                        Some(prefix.clone())
+                    } else {
+                        None
+                    },
+                    runs,
+                    pt: fn_pt,
+                });
+                first_entry_line = false;
+                y += fn_line_h;
+            }
+        }
+    }
+    (out, y)
+}
+
+fn finalize_page_footnotes(
+    ctx: &egui::Context,
+    page: &mut Page,
+    entries: &[(u32, String, String)],
+    bottom: f32,
+    margin_top: f32,
+    usable: f32,
+    doc: &Doc,
+    size: f32,
+    base_font: usize,
+    base_size: u8,
+) {
+    if entries.is_empty() {
+        return;
+    }
+    let (mut lines, total_text_h) =
+        layout_footnote_entries(ctx, entries, usable, size, base_font, base_size);
+    let block_h = FN_RULE_GAP + total_text_h;
+    let rule_y = margin_top + (bottom - block_h + 4.0).max(0.0);
+    let text_top_y = rule_y + 8.0;
+    for fl in &mut lines {
+        fl.y_from_top += text_top_y;
+    }
+    page.footnote_rule = match doc.footnote_opts.rule {
+        FootnoteRule::None => None,
+        FootnoteRule::Short => Some((rule_y, 0.0, 144.0_f32.min(usable))),
+        FootnoteRule::Full => Some((rule_y, 0.0, usable)),
+    };
+    page.footnote_lines = lines;
+}
+
+fn collect_fn_ids(chars: &[Ch], start: usize, end: usize) -> Vec<u32> {
+    let mut ids = Vec::new();
+    for ch in &chars[start..end.min(chars.len())] {
+        if let Some(id) = model::footnote_id_of(ch.c) {
+            if !ids.contains(&id) {
+                ids.push(id);
+            }
+        }
+    }
+    ids
+}
+
+fn footnote_height_for(
+    ctx: &egui::Context,
+    existing: &[(u32, String, String)],
+    new_ids: &[u32],
+    doc: &Doc,
+    usable: f32,
+    size: f32,
+    base_font: usize,
+    base_size: u8,
+) -> f32 {
+    if new_ids.is_empty() {
+        return 0.0;
+    }
+    let mut combined = existing.to_vec();
+    for &id in new_ids {
+        if !combined.iter().any(|(eid, _, _)| *eid == id) {
+            if let Some(f) = doc.footnote_by_id(id) {
+                combined.push((id, "1".to_string(), f.text.clone()));
+            }
+        }
+    }
+    if combined.len() == existing.len() {
+        return 0.0;
+    }
+    let (_, text_h) = layout_footnote_entries(ctx, &combined, usable, size, base_font, base_size);
+    FN_RULE_GAP + text_h
 }
 
 const CELL_PAD_X: f32 = 5.0;
@@ -500,13 +1054,54 @@ pub fn build(ctx: &egui::Context, doc: &Doc, title: &str) -> Preview {
     let line_h = line_height_for(size, doc.spacing);
     let bottom = (paper_h - margin_top - margin_bottom - FOOTER).max(line_h);
 
+    let global_fn_labels = doc.footnote_display_numbers();
+    let mut page_fn_labels: HashMap<u32, String> = HashMap::new();
+    let mut page_fn_counter = doc.footnote_opts.start_num as usize;
+    let mut page_footnotes: Vec<(u32, String, String)> = Vec::new();
+    let mut current_fn_block_h = 0.0f32;
+
     let mut pages: Vec<Page> = Vec::new();
     let mut page = Page::default();
     let mut y = 0.0f32;
 
+    let finish_page = |pages: &mut Vec<Page>,
+                       page: &mut Page,
+                       y: &mut f32,
+                       page_footnotes: &mut Vec<(u32, String, String)>,
+                       page_fn_labels: &mut HashMap<u32, String>,
+                       page_fn_counter: &mut usize,
+                       current_fn_block_h: &mut f32| {
+        finalize_page_footnotes(
+            ctx,
+            page,
+            page_footnotes,
+            bottom,
+            margin_top,
+            usable,
+            doc,
+            size,
+            base_font,
+            base_size,
+        );
+        start_page(pages, page, y);
+        page_footnotes.clear();
+        page_fn_labels.clear();
+        *page_fn_counter = doc.footnote_opts.start_num as usize;
+        *current_fn_block_h = 0.0;
+    };
+
     for (para_index, para) in doc.paras.iter().enumerate() {
-        if para.page_break && !page.is_empty() {
-            start_page(&mut pages, &mut page, &mut y);
+        let eff_page_break = doc.effective_page_break(para_index);
+        if eff_page_break && !page.is_empty() {
+            finish_page(
+                &mut pages,
+                &mut page,
+                &mut y,
+                &mut page_footnotes,
+                &mut page_fn_labels,
+                &mut page_fn_counter,
+                &mut current_fn_block_h,
+            );
         }
         if let Some(table) = &para.table {
             if y > 0.0 {
@@ -526,6 +1121,19 @@ pub fn build(ctx: &egui::Context, doc: &Doc, title: &str) -> Preview {
                 .collect();
             let mut first_on_page = true;
             for (row_idx, row) in table.rows.iter().enumerate() {
+                let mut row_fn_ids = Vec::new();
+                for cell in row {
+                    for id in collect_fn_ids(&cell.chars, 0, cell.chars.len()) {
+                        if !row_fn_ids.contains(&id) {
+                            row_fn_ids.push(id);
+                        }
+                    }
+                }
+                let active_labels = if doc.footnote_opts.restart_each_page {
+                    &page_fn_labels
+                } else {
+                    &global_fn_labels
+                };
                 let mut cells = Vec::with_capacity(table.cols);
                 let mut cx = 0.0f32;
                 for (col_idx, cell) in row.iter().enumerate() {
@@ -538,38 +1146,109 @@ pub fn build(ctx: &egui::Context, doc: &Doc, title: &str) -> Preview {
                         size,
                         base_font,
                         base_size,
+                        active_labels,
                     );
-                    let mut cell_lines = Vec::with_capacity(ranges.len());
-                    for (start, end, is_last) in ranges {
-                        let mut runs = runs_from_chars(&cell.chars, start, end);
-                        let width = measure_runs(ctx, &mut runs, size, base_font, base_size);
-                        let justify = cell.align == Align::Full && !is_last;
-                        let justify_parts = justify.then(|| {
-                            split_justified_runs(&runs, |t, st| {
-                                measure(ctx, t, st, size, base_font, base_size)
-                            })
-                        });
-                        cell_lines.push(CellLine {
-                            runs,
-                            width,
-                            justify,
-                            justify_parts,
-                        });
-                    }
-                    cells.push(TableCellLayout {
-                        x: cx,
-                        w: cw,
-                        align: cell.align,
-                        lines: cell_lines,
-                    });
+                    let max_lines = ranges.len();
+                    let _ = max_lines;
+                    cells.push((cx, cw, inner_w, cell.align, ranges));
                     cx += cw;
                 }
-                let max_lines = cells.iter().map(|c| c.lines.len().max(1)).max().unwrap_or(1);
+                let max_lines = cells.iter().map(|c| c.4.len().max(1)).max().unwrap_or(1);
                 let row_h = max_lines as f32 * line_h + 2.0 * CELL_PAD_Y;
-                if y + row_h > bottom && !page.is_empty() {
-                    start_page(&mut pages, &mut page, &mut y);
+                let next_fn_h = if row_fn_ids.is_empty() {
+                    current_fn_block_h
+                } else {
+                    footnote_height_for(
+                        ctx,
+                        &page_footnotes,
+                        &row_fn_ids,
+                        doc,
+                        usable,
+                        size,
+                        base_font,
+                        base_size,
+                    )
+                    .max(current_fn_block_h)
+                };
+                if y + row_h + next_fn_h > bottom && !page.is_empty() {
+                    finish_page(
+                        &mut pages,
+                        &mut page,
+                        &mut y,
+                        &mut page_footnotes,
+                        &mut page_fn_labels,
+                        &mut page_fn_counter,
+                        &mut current_fn_block_h,
+                    );
                     first_on_page = true;
                 }
+                for &id in &row_fn_ids {
+                    if !page_footnotes.iter().any(|(eid, _, _)| *eid == id) {
+                        if let Some(fn_item) = doc.footnote_by_id(id) {
+                            let lbl = if doc.footnote_opts.restart_each_page {
+                                let s = model::format_page_num(
+                                    page_fn_counter,
+                                    doc.footnote_opts.style,
+                                );
+                                page_fn_counter += 1;
+                                page_fn_labels.insert(id, s.clone());
+                                s
+                            } else {
+                                global_fn_labels
+                                    .get(&id)
+                                    .cloned()
+                                    .unwrap_or_else(|| "1".to_string())
+                            };
+                            page_footnotes.push((id, lbl, fn_item.text.clone()));
+                        }
+                    }
+                }
+                if !row_fn_ids.is_empty() {
+                    let (_, th) = layout_footnote_entries(
+                        ctx,
+                        &page_footnotes,
+                        usable,
+                        size,
+                        base_font,
+                        base_size,
+                    );
+                    current_fn_block_h = FN_RULE_GAP + th;
+                }
+                let final_labels = if doc.footnote_opts.restart_each_page {
+                    &page_fn_labels
+                } else {
+                    &global_fn_labels
+                };
+                let laid_cells: Vec<TableCellLayout> = cells
+                    .into_iter()
+                    .enumerate()
+                    .map(|(col_idx, (cx, cw, _inner_w, align, ranges))| {
+                        let cell = &row[col_idx];
+                        let mut cell_lines = Vec::with_capacity(ranges.len());
+                        for (start, end, is_last) in ranges {
+                            let mut runs = runs_from_chars(&cell.chars, start, end, final_labels);
+                            let width = measure_runs(ctx, &mut runs, size, base_font, base_size);
+                            let justify = align == Align::Full && !is_last;
+                            let justify_parts = justify.then(|| {
+                                split_justified_runs(&runs, |t, st| {
+                                    measure(ctx, t, st, size, base_font, base_size)
+                                })
+                            });
+                            cell_lines.push(CellLine {
+                                runs,
+                                width,
+                                justify,
+                                justify_parts,
+                            });
+                        }
+                        TableCellLayout {
+                            x: cx,
+                            w: cw,
+                            align,
+                            lines: cell_lines,
+                        }
+                    })
+                    .collect();
                 page.items.push(PageItem::TableRow(TableRowLayout {
                     para: para_index,
                     row: row_idx,
@@ -577,7 +1256,7 @@ pub fn build(ctx: &egui::Context, doc: &Doc, title: &str) -> Preview {
                     height: row_h,
                     pad_x: CELL_PAD_X,
                     pad_y: CELL_PAD_Y,
-                    cells,
+                    cells: laid_cells,
                     borders: table.borders,
                     top_border: first_on_page || row_idx == 0,
                     bottom_border: true,
@@ -590,39 +1269,288 @@ pub fn build(ctx: &egui::Context, doc: &Doc, title: &str) -> Preview {
             continue;
         }
 
-        let indent_px = para.indent as f32 * size * 0.5;
-        let avail = (usable - indent_px).max(size * 4.0);
-        let ranges = wrap_measured(ctx, &para.chars, avail, size, base_font, base_size);
+        let para_base = doc.para_base_style(para_index);
+        let eff_align = doc.effective_align(para_index);
+        let eff_indent = doc.effective_indent(para_index);
+        let eff_space_after = doc.effective_space_after(para_index);
+        let resolved_chars: Vec<Ch> = para
+            .chars
+            .iter()
+            .map(|ch| Ch {
+                c: ch.c,
+                style: model::merge_style(para_base, ch.style),
+            })
+            .collect();
+
+        let base_indent_px = eff_indent as f32 * size * 0.5;
+        let hang_px = if para.hanging > 0 {
+            let n = (para.hanging as usize).min(resolved_chars.len());
+            if n > 0 {
+                measure_chars(
+                    ctx,
+                    &resolved_chars,
+                    0,
+                    n,
+                    size,
+                    base_font,
+                    base_size,
+                    &global_fn_labels,
+                )
+            } else {
+                para.hanging as f32 * size * 0.5
+            }
+        } else {
+            0.0
+        };
+        let cont_indent_px = base_indent_px + hang_px;
+        let ranges = wrap_measured_with_tabs(
+            ctx,
+            &resolved_chars,
+            base_indent_px,
+            cont_indent_px,
+            usable,
+            &doc.tab_stops,
+            size,
+            base_font,
+            base_size,
+            &global_fn_labels,
+        );
         let line_count = ranges.len();
         for (line_no, &(start, end)) in ranges.iter().enumerate() {
-            if y + line_h > bottom && !page.is_empty() {
-                start_page(&mut pages, &mut page, &mut y);
+            let line_fn_ids = collect_fn_ids(&resolved_chars, start, end);
+            let tmp_runs = runs_from_chars(&resolved_chars, start, end, &global_fn_labels);
+            let max_size = line_font_size(&tmp_runs, size, base_size);
+            let this_line_h = line_height_for(max_size, doc.spacing);
+            let next_fn_h = if line_fn_ids.is_empty() {
+                current_fn_block_h
+            } else {
+                footnote_height_for(
+                    ctx,
+                    &page_footnotes,
+                    &line_fn_ids,
+                    doc,
+                    usable,
+                    size,
+                    base_font,
+                    base_size,
+                )
+                .max(current_fn_block_h)
+            };
+            if y + this_line_h + next_fn_h > bottom && !page.is_empty() {
+                finish_page(
+                    &mut pages,
+                    &mut page,
+                    &mut y,
+                    &mut page_footnotes,
+                    &mut page_fn_labels,
+                    &mut page_fn_counter,
+                    &mut current_fn_block_h,
+                );
             }
-            let mut runs = runs_from_chars(&para.chars, start, end);
-            let justify = para.align == Align::Full && line_no + 1 < line_count;
+            for &id in &line_fn_ids {
+                if !page_footnotes.iter().any(|(eid, _, _)| *eid == id) {
+                    if let Some(fn_item) = doc.footnote_by_id(id) {
+                        let lbl = if doc.footnote_opts.restart_each_page {
+                            let s = model::format_page_num(
+                                page_fn_counter,
+                                doc.footnote_opts.style,
+                            );
+                            page_fn_counter += 1;
+                            page_fn_labels.insert(id, s.clone());
+                            s
+                        } else {
+                            global_fn_labels
+                                .get(&id)
+                                .cloned()
+                                .unwrap_or_else(|| "1".to_string())
+                        };
+                        page_footnotes.push((id, lbl, fn_item.text.clone()));
+                    }
+                }
+            }
+            if !line_fn_ids.is_empty() {
+                let (_, th) = layout_footnote_entries(
+                    ctx,
+                    &page_footnotes,
+                    usable,
+                    size,
+                    base_font,
+                    base_size,
+                );
+                current_fn_block_h = FN_RULE_GAP + th;
+            }
+            let active_labels = if doc.footnote_opts.restart_each_page {
+                &page_fn_labels
+            } else {
+                &global_fn_labels
+            };
+            let this_indent = if line_no == 0 {
+                base_indent_px
+            } else {
+                cont_indent_px
+            };
+            let has_tab = resolved_chars[start..end].iter().any(|c| c.c == '\t');
+            let mut justify = eff_align == Align::Full && line_no + 1 < line_count;
+            let mut tab_segments: Option<Vec<TabSegmentLayout>> = None;
+            let mut runs: Vec<Run> = Vec::new();
+            let mut line_indent = this_indent;
+
+            if has_tab {
+                let segs = build_tab_segments(
+                    ctx,
+                    &resolved_chars,
+                    start,
+                    end,
+                    this_indent,
+                    &doc.tab_stops,
+                    active_labels,
+                    size,
+                    base_font,
+                    base_size,
+                );
+                // If a justified wrapped line has only a single leading tab
+                // with no leader, treat it as a first-line indent and justify.
+                if justify
+                    && segs.len() == 2
+                    && segs[0].runs.is_empty()
+                    && segs[1].leader == TabLeader::None
+                {
+                    line_indent = segs[1].x;
+                    runs = segs.into_iter().nth(1).unwrap().runs;
+                } else {
+                    justify = false;
+                    tab_segments = Some(segs);
+                }
+            } else {
+                runs = runs_from_chars(&resolved_chars, start, end, active_labels);
+            }
             let mut width = 0.0f32;
             flush_line(
                 ctx,
                 &mut runs,
                 &mut width,
-                para.align,
-                indent_px,
+                eff_align,
+                line_indent,
                 justify,
+                tab_segments,
                 para_index,
                 start,
                 end,
                 &mut page,
                 &mut y,
-                line_h,
+                this_line_h,
+                max_size,
                 size,
                 base_font,
                 base_size,
             );
         }
+        if eff_space_after > 0 {
+            y += line_h * (eff_space_after as f32 / 4.0);
+        }
     }
 
     if !page.is_empty() || pages.is_empty() {
+        finalize_page_footnotes(
+            ctx,
+            &mut page,
+            &page_footnotes,
+            bottom,
+            margin_top,
+            usable,
+            doc,
+            size,
+            base_font,
+            base_size,
+        );
         pages.push(page);
+    }
+
+    // Populate headers, footers, and configurable page numbers now that total_pages is known.
+    let total_pages = pages.len();
+    let hdr_y = (margin_top * 0.45).clamp(16.0, 42.0);
+    let ftr_y = paper_h - (margin_bottom * 0.48).clamp(18.0, 38.0);
+    let default_num_y = paper_h - (margin_bottom * 0.42).clamp(16.0, 30.0) - 5.0;
+    for (p_idx, pg) in pages.iter_mut().enumerate() {
+        let p1 = p_idx + 1;
+        if !(p_idx == 0 && doc.suppress_header_first) {
+            let mut emitted_hdr = false;
+            if !doc.header_a.is_empty() && doc.header_a.pages.matches(p1) {
+                pg.margin_texts.push(MarginText {
+                    text: doc.header_a.render_text(p_idx, total_pages, &doc.page_numbering),
+                    align: doc.header_a.align,
+                    y_from_top: hdr_y,
+                    size: 9.5,
+                    italic: true,
+                    dimmed: false,
+                });
+                emitted_hdr = true;
+            }
+            if !doc.header_b.is_empty() && doc.header_b.pages.matches(p1) {
+                pg.margin_texts.push(MarginText {
+                    text: doc.header_b.render_text(p_idx, total_pages, &doc.page_numbering),
+                    align: doc.header_b.align,
+                    y_from_top: if emitted_hdr { hdr_y + 12.0 } else { hdr_y },
+                    size: 9.5,
+                    italic: true,
+                    dimmed: false,
+                });
+            }
+        }
+        if !(p_idx == 0 && doc.suppress_footer_first) {
+            let mut emitted_ftr = false;
+            if !doc.footer_a.is_empty() && doc.footer_a.pages.matches(p1) {
+                pg.margin_texts.push(MarginText {
+                    text: doc.footer_a.render_text(p_idx, total_pages, &doc.page_numbering),
+                    align: doc.footer_a.align,
+                    y_from_top: ftr_y,
+                    size: 9.5,
+                    italic: true,
+                    dimmed: false,
+                });
+                emitted_ftr = true;
+            }
+            if !doc.footer_b.is_empty() && doc.footer_b.pages.matches(p1) {
+                pg.margin_texts.push(MarginText {
+                    text: doc.footer_b.render_text(p_idx, total_pages, &doc.page_numbering),
+                    align: doc.footer_b.align,
+                    y_from_top: if emitted_ftr { ftr_y - 12.0 } else { ftr_y },
+                    size: 9.5,
+                    italic: true,
+                    dimmed: false,
+                });
+            }
+        }
+        let pn = &doc.page_numbering;
+        if pn.position != PageNumPos::None && !(p_idx == 0 && pn.suppress_first) {
+            let (is_top, align) = match pn.position {
+                PageNumPos::TopLeft => (true, Align::Left),
+                PageNumPos::TopCenter => (true, Align::Center),
+                PageNumPos::TopRight => (true, Align::Right),
+                PageNumPos::BottomLeft => (false, Align::Left),
+                PageNumPos::BottomCenter => (false, Align::Center),
+                PageNumPos::BottomRight => (false, Align::Right),
+                PageNumPos::AlternatingTop => (true, if p1 % 2 == 1 { Align::Right } else { Align::Left }),
+                PageNumPos::AlternatingBottom => (false, if p1 % 2 == 1 { Align::Right } else { Align::Left }),
+                PageNumPos::None => unreachable!(),
+            };
+            let mut ny = if is_top { hdr_y } else { default_num_y };
+            if pg
+                .margin_texts
+                .iter()
+                .any(|mt| (mt.y_from_top - ny).abs() < 8.0 && mt.align == align)
+            {
+                ny = if is_top { ny + 12.0 } else { ny - 12.0 };
+            }
+            pg.margin_texts.push(MarginText {
+                text: pn.format_for_page(p_idx, total_pages),
+                align,
+                y_from_top: ny,
+                size: 10.0,
+                italic: false,
+                dimmed: true,
+            });
+        }
     }
 
     Preview {
@@ -740,21 +1668,79 @@ pub fn draw(
             match item {
                 PageItem::Text { y: item_y, line } => {
                     let y = paper.top() + (preview.margin_top + *item_y) * scale;
-                    let align_offset = match line.align {
-                        Align::Left | Align::Full => 0.0,
-                        Align::Center => ((usable - line.indent - line.width) * 0.5).max(0.0),
-                        Align::Right => (usable - line.indent - line.width).max(0.0),
-                    };
-                    let x = paper.left() + (preview.margin_left + line.indent + align_offset) * scale;
-                    if line.justify {
-                        if let Some(parts) = line.justify_parts.as_ref().filter(|p| !p.gaps.is_empty()) {
-                            let target_w = ((usable - line.indent).max(0.0)) * scale;
-                            draw_justified_line(ctx, &clip, parts, x, y, target_w, preview, scale, pal);
+                    if let Some(segs) = &line.tab_segments {
+                        for seg in segs {
+                            if seg.leader != TabLeader::None && seg.leader_x1 > seg.leader_x0 {
+                                let lx0 = paper.left() + (preview.margin_left + seg.leader_x0) * scale;
+                                let lx1 = paper.left() + (preview.margin_left + seg.leader_x1) * scale;
+                                let base_font_id = scaled_font_id(Style::default(), preview, scale);
+                                let row_h = ctx.fonts(|f| f.row_height(&base_font_id));
+                                match seg.leader {
+                                    TabLeader::Dots => {
+                                        let step = (5.5 * scale).max(3.5);
+                                        let mut px = lx0;
+                                        while px < lx1 - 1.0 {
+                                            clip.text(
+                                                Pos2::new(px, y + row_h * 0.58),
+                                                Align2::LEFT_CENTER,
+                                                ".",
+                                                FontId::new(
+                                                    preview.size * scale * 0.9,
+                                                    theme::urw_family(preview.base_font, Style::default()),
+                                                ),
+                                                pal.paper_dim,
+                                            );
+                                            px += step;
+                                        }
+                                    }
+                                    TabLeader::Dashes => {
+                                        let step = (6.5 * scale).max(4.5);
+                                        let mut px = lx0;
+                                        while px < lx1 - 2.0 {
+                                            clip.line_segment(
+                                                [
+                                                    Pos2::new(px, y + row_h * 0.62),
+                                                    Pos2::new((px + step * 0.55).min(lx1), y + row_h * 0.62),
+                                                ],
+                                                Stroke::new((0.65 * scale).max(0.6), pal.paper_dim),
+                                            );
+                                            px += step;
+                                        }
+                                    }
+                                    TabLeader::Underline => {
+                                        clip.line_segment(
+                                            [
+                                                Pos2::new(lx0, y + row_h * 0.88),
+                                                Pos2::new(lx1, y + row_h * 0.88),
+                                            ],
+                                            Stroke::new((0.65 * scale).max(0.6), pal.paper_ink),
+                                        );
+                                    }
+                                    TabLeader::None => {}
+                                }
+                            }
+                            if !seg.runs.is_empty() {
+                                let sx = paper.left() + (preview.margin_left + seg.x) * scale;
+                                draw_simple_galley(ctx, &clip, &seg.runs, sx, y, preview, scale, pal);
+                            }
+                        }
+                    } else {
+                        let align_offset = match line.align {
+                            Align::Left | Align::Full => 0.0,
+                            Align::Center => ((usable - line.indent - line.width) * 0.5).max(0.0),
+                            Align::Right => (usable - line.indent - line.width).max(0.0),
+                        };
+                        let x = paper.left() + (preview.margin_left + line.indent + align_offset) * scale;
+                        if line.justify {
+                            if let Some(parts) = line.justify_parts.as_ref().filter(|p| !p.gaps.is_empty()) {
+                                let target_w = ((usable - line.indent).max(0.0)) * scale;
+                                draw_justified_line(ctx, &clip, parts, x, y, target_w, preview, scale, pal);
+                            } else {
+                                draw_simple_galley(ctx, &clip, &line.runs, x, y, preview, scale, pal);
+                            }
                         } else {
                             draw_simple_galley(ctx, &clip, &line.runs, x, y, preview, scale, pal);
                         }
-                    } else {
-                        draw_simple_galley(ctx, &clip, &line.runs, x, y, preview, scale, pal);
                     }
                 }
                 PageItem::TableRow(tr) => {
@@ -844,18 +1830,71 @@ pub fn draw(
                 }
             }
         }
-        // Page number in the quiet area at the foot of the sheet.
-        let num_y = (preview.margin_bottom * 0.42).clamp(16.0, 30.0) * scale;
-        clip.text(
-            Pos2::new(paper.center().x, paper.bottom() - num_y),
-            Align2::CENTER_CENTER,
-            format!("{}", page_index + 1),
-            FontId::new(
-                10.0 * scale,
-                theme::urw_family(preview.base_font, Style::default()),
-            ),
-            pal.paper_dim,
-        );
+        // Footnote separator rule and footnote lines.
+        if let Some((rule_y, x0, x1)) = page.footnote_rule {
+            let ry = paper.top() + rule_y * scale;
+            let rx0 = paper.left() + (preview.margin_left + x0) * scale;
+            let rx1 = paper.left() + (preview.margin_left + x1) * scale;
+            clip.line_segment(
+                [Pos2::new(rx0, ry), Pos2::new(rx1, ry)],
+                Stroke::new((0.6 * scale).max(0.6), pal.paper_ink),
+            );
+        }
+        for fl in &page.footnote_lines {
+            let fy = paper.top() + fl.y_from_top * scale;
+            let base_x = paper.left() + preview.margin_left * scale;
+            if let Some(prefix) = &fl.prefix {
+                clip.text(
+                    Pos2::new(base_x, fy),
+                    Align2::LEFT_TOP,
+                    prefix,
+                    FontId::new(
+                        fl.pt * scale,
+                        theme::urw_family(preview.base_font, Style::default()),
+                    ),
+                    pal.paper_ink,
+                );
+            }
+            if !fl.runs.is_empty() {
+                let mut fn_prev = preview.clone();
+                fn_prev.size = fl.pt;
+                draw_simple_galley(
+                    ctx,
+                    &clip,
+                    &fl.runs,
+                    base_x + fl.x_offset * scale,
+                    fy,
+                    &fn_prev,
+                    scale,
+                    pal,
+                );
+            }
+        }
+
+        // Headers, footers, and configurable page numbers.
+        for mt in &page.margin_texts {
+            let style = Style {
+                italic: mt.italic,
+                ..Style::default()
+            };
+            let font = FontId::new(
+                mt.size * scale,
+                theme::urw_family(preview.base_font, style),
+            );
+            let color = if mt.dimmed { pal.paper_dim } else { pal.paper_ink };
+            let my = paper.top() + mt.y_from_top * scale;
+            let (mx, align2) = match mt.align {
+                Align::Left | Align::Full => {
+                    (paper.left() + preview.margin_left * scale, Align2::LEFT_TOP)
+                }
+                Align::Center => (paper.center().x, Align2::CENTER_TOP),
+                Align::Right => (
+                    paper.right() - preview.margin_right * scale,
+                    Align2::RIGHT_TOP,
+                ),
+            };
+            clip.text(Pos2::new(mx, my), align2, &mt.text, font, color);
+        }
     }
 
     if max_scroll > 0.5 {
@@ -905,11 +1944,13 @@ pub fn scroll_max(preview: &Preview, area: Rect, zoom: u8) -> f32 {
 
 fn text_format(style: Style, preview: &Preview, scale: f32, pal: &Palette) -> egui::TextFormat {
     let font_idx = style.font.unwrap_or(preview.base_font);
-    let pt = style
-        .size
-        .map(|s| (s as f32 / preview.base_size as f32) * preview.size * scale)
-        .unwrap_or(preview.size * scale);
+    let pt = effective_pt(style, preview.size, preview.base_size) * scale;
     let underline = if style.underline {
+        Stroke::new((preview.size * scale * 0.055).max(0.6), pal.paper_ink)
+    } else {
+        Stroke::NONE
+    };
+    let strikethrough = if style.strikeout {
         Stroke::new((preview.size * scale * 0.055).max(0.6), pal.paper_ink)
     } else {
         Stroke::NONE
@@ -918,16 +1959,14 @@ fn text_format(style: Style, preview: &Preview, scale: f32, pal: &Palette) -> eg
         font_id: FontId::new(pt, theme::urw_family(font_idx, style)),
         color: pal.paper_ink,
         underline,
+        strikethrough,
         ..Default::default()
     }
 }
 
 fn scaled_font_id(style: Style, preview: &Preview, scale: f32) -> FontId {
     let font_idx = style.font.unwrap_or(preview.base_font);
-    let pt = style
-        .size
-        .map(|s| (s as f32 / preview.base_size as f32) * preview.size * scale)
-        .unwrap_or(preview.size * scale);
+    let pt = effective_pt(style, preview.size, preview.base_size) * scale;
     FontId::new(pt, theme::urw_family(font_idx, style))
 }
 
@@ -953,12 +1992,71 @@ fn draw_simple_galley(
     scale: f32,
     pal: &Palette,
 ) {
-    let mut job = egui::text::LayoutJob::default();
-    for run in runs {
-        job.append(&run.text, 0.0, text_format(run.style, preview, scale, pal));
+    let has_special = runs
+        .iter()
+        .any(|r| r.style.superscript || r.style.subscript || r.style.small_caps);
+    if !has_special {
+        let mut job = egui::text::LayoutJob::default();
+        for run in runs {
+            job.append(&run.text, 0.0, text_format(run.style, preview, scale, pal));
+        }
+        let galley = ctx.fonts(|f| f.layout_job(job));
+        clip.galley(Pos2::new(x, y), galley, pal.paper_ink);
+        return;
     }
-    let galley = ctx.fonts(|f| f.layout_job(job));
-    clip.galley(Pos2::new(x, y), galley, pal.paper_ink);
+
+    let base_font_id = FontId::new(
+        preview.size * scale,
+        theme::urw_family(preview.base_font, Style::default()),
+    );
+    let base_row_h = ctx.fonts(|f| f.row_height(&base_font_id));
+    let mut cx = x;
+    for run in runs {
+        if run.text.is_empty() {
+            continue;
+        }
+        let n_pt = normal_pt(run.style, preview.size, preview.base_size) * scale;
+        let parts = expand_small_caps(&run.text, run.style, preview.size, preview.base_size);
+        let font_idx = run.style.font.unwrap_or(preview.base_font);
+        let fam = theme::urw_family(font_idx, run.style);
+        for (part, st, pt) in parts {
+            let s_pt = pt * scale;
+            let underline = if st.underline {
+                Stroke::new((preview.size * scale * 0.055).max(0.6), pal.paper_ink)
+            } else {
+                Stroke::NONE
+            };
+            let strikethrough = if st.strikeout {
+                Stroke::new((preview.size * scale * 0.055).max(0.6), pal.paper_ink)
+            } else {
+                Stroke::NONE
+            };
+            let mut job = egui::text::LayoutJob::default();
+            job.append(
+                &part,
+                0.0,
+                egui::TextFormat {
+                    font_id: FontId::new(s_pt, fam.clone()),
+                    color: pal.paper_ink,
+                    underline,
+                    strikethrough,
+                    ..Default::default()
+                },
+            );
+            let galley = ctx.fonts(|f| f.layout_job(job));
+            let gw = galley.size().x;
+            let gh = galley.size().y;
+            let dy = if st.superscript {
+                -0.14 * n_pt
+            } else if st.subscript {
+                (base_row_h - gh) * 0.78 + 0.18 * n_pt
+            } else {
+                (base_row_h - gh) * 0.78
+            };
+            clip.galley(Pos2::new(cx, y + dy), galley, pal.paper_ink);
+            cx += gw;
+        }
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -980,6 +2078,10 @@ fn draw_justified_line(
         let row_h = ctx.fonts(|f| f.row_height(&scaled_font_id(style, preview, scale)));
         y + (base_row_h - row_h) * 0.78 + row_h
     };
+    let run_st_y = |style: Style| -> f32 {
+        let row_h = ctx.fonts(|f| f.row_height(&scaled_font_id(style, preview, scale)));
+        y + (base_row_h - row_h) * 0.78 + row_h * 0.52
+    };
 
     let leading_run_ws: Vec<f32> = parts
         .leading
@@ -988,15 +2090,27 @@ fn draw_justified_line(
         .collect();
     let leading_w: f32 = leading_run_ws.iter().sum();
 
-    let word_galleys: Vec<Arc<egui::Galley>> = parts
+    let word_widths: Vec<f32> = parts
         .words
         .iter()
         .map(|word_runs| {
-            let mut job = egui::text::LayoutJob::default();
-            for run in word_runs {
-                job.append(&run.text, 0.0, text_format(run.style, preview, scale, pal));
-            }
-            ctx.fonts(|f| f.layout_job(job))
+            word_runs
+                .iter()
+                .map(|r| {
+                    expand_small_caps(&r.text, r.style, preview.size, preview.base_size)
+                        .into_iter()
+                        .map(|(part, st, pt)| {
+                            let fid = FontId::new(
+                                pt * scale,
+                                theme::urw_family(st.font.unwrap_or(preview.base_font), st),
+                            );
+                            ctx.fonts(|f| {
+                                f.layout_no_wrap(part, fid, pal.paper_ink).size().x
+                            })
+                        })
+                        .sum::<f32>()
+                })
+                .sum()
         })
         .collect();
 
@@ -1012,7 +2126,7 @@ fn draw_justified_line(
         .collect();
     let gap_natural_ws: Vec<f32> = gap_run_ws.iter().map(|ws| ws.iter().sum()).collect();
 
-    let words_w: f32 = word_galleys.iter().map(|g| g.size().x).sum();
+    let words_w: f32 = word_widths.iter().sum();
     let gaps_w: f32 = gap_natural_ws.iter().sum();
     let drawn_w = leading_w + words_w + gaps_w;
     let extra_screen = (target_w - drawn_w) / parts.gaps.len() as f32;
@@ -1023,14 +2137,29 @@ fn draw_justified_line(
             let ul_y = run_ul_y(run.style);
             clip.line_segment([Pos2::new(cx, ul_y), Pos2::new(cx + rw, ul_y)], ul_stroke);
         }
+        if run.style.strikeout && rw > 0.0 {
+            let sy = run_st_y(run.style);
+            clip.line_segment([Pos2::new(cx, sy), Pos2::new(cx + rw, sy)], ul_stroke);
+        }
         cx += rw;
     }
 
-    for (i, galley) in word_galleys.into_iter().enumerate() {
-        let gw = galley.size().x;
-        let dy = (base_row_h - galley.size().y) * 0.78;
-        clip.galley(Pos2::new(cx, y + dy), galley, pal.paper_ink);
-        cx += gw;
+    for (i, word_runs) in parts.words.iter().enumerate() {
+        let has_special = word_runs
+            .iter()
+            .any(|r| r.style.superscript || r.style.subscript || r.style.small_caps);
+        if has_special {
+            draw_simple_galley(ctx, clip, word_runs, cx, y, preview, scale, pal);
+        } else {
+            let mut job = egui::text::LayoutJob::default();
+            for run in word_runs {
+                job.append(&run.text, 0.0, text_format(run.style, preview, scale, pal));
+            }
+            let galley: Arc<egui::Galley> = ctx.fonts(|f| f.layout_job(job));
+            let dy = (base_row_h - galley.size().y) * 0.78;
+            clip.galley(Pos2::new(cx, y + dy), galley, pal.paper_ink);
+        }
+        cx += word_widths[i];
         if let Some(gap_runs) = parts.gaps.get(i) {
             let nat_gap = gap_natural_ws[i];
             let paint_gap = (nat_gap + extra_screen).max(nat_gap * 0.35);
@@ -1045,6 +2174,13 @@ fn draw_justified_line(
                     let ul_y = run_ul_y(run.style);
                     clip.line_segment(
                         [Pos2::new(gx, ul_y), Pos2::new(gx + share, ul_y)],
+                        ul_stroke,
+                    );
+                }
+                if run.style.strikeout && share > 0.0 {
+                    let sy = run_st_y(run.style);
+                    clip.line_segment(
+                        [Pos2::new(gx, sy), Pos2::new(gx + share, sy)],
                         ul_stroke,
                     );
                 }
@@ -1216,5 +2352,113 @@ mod tests {
         assert!(tr.cells[0].lines[0].justify);
         assert!(tr.cells[0].lines[0].justify_parts.is_some());
         assert!(!tr.cells[0].lines.last().unwrap().justify);
+    }
+
+    #[test]
+    fn small_caps_super_and_sub_measure_smaller() {
+        let normal = Style::default();
+        let sup = Style { superscript: true, ..Style::default() };
+        let sub = Style { subscript: true, ..Style::default() };
+        let sm = Style { small_caps: true, ..Style::default() };
+        assert!(effective_pt(sup, 12.0, 12) < 12.0);
+        assert!(effective_pt(sub, 12.0, 12) < 12.0);
+        let parts = expand_small_caps("Hi There", sm, 12.0, 12);
+        assert_eq!(parts[0].0, "H");
+        assert!((parts[0].2 - 12.0).abs() < 1e-4);
+        assert_eq!(parts[1].0, "I");
+        assert!((parts[1].2 - 12.0 * 0.78).abs() < 1e-4);
+        assert_eq!(normal.small_caps, false);
+    }
+
+    #[test]
+    fn tab_stops_align_decimal_right_and_leaders() {
+        let mut d = Doc::new("T.WPD");
+        d.tab_stops = vec![
+            TabStop { pos_in: 3.0, kind: TabKind::Decimal, leader: TabLeader::Dots },
+            TabStop { pos_in: 5.5, kind: TabKind::Right, leader: TabLeader::None },
+        ];
+        d.insert_text("Item\t12.50\tOK", Style::default());
+        let prev = build_for_test(&d);
+        let line = prev.pages[0].text_lines().next().unwrap();
+        let segs = line.tab_segments.as_ref().expect("tab segments");
+        assert_eq!(segs.len(), 3);
+        assert_eq!(segs[1].leader, TabLeader::Dots);
+        assert!(segs[1].leader_x1 > segs[1].leader_x0);
+        // Right-aligned "OK" ends at 5.5" = 396pt from left margin.
+        let ok_w: f32 = segs[2].runs.iter().map(|r| r.width).sum();
+        assert!((segs[2].x + ok_w - 396.0).abs() < 0.5, "got {}", segs[2].x + ok_w);
+    }
+
+    #[test]
+    fn headers_footers_and_roman_page_numbers_render_in_margins() {
+        let mut d = Doc::from_markup("HF.WPD", "One\n\\PTwo\n\\PThree\n");
+        d.header_a = model::HeaderFooter {
+            text: "Odd Hdr {page}/{pages}".into(),
+            align: Align::Left,
+            pages: model::HeaderFooterPages::Odd,
+        };
+        d.header_b = model::HeaderFooter {
+            text: "Even Hdr".into(),
+            align: Align::Right,
+            pages: model::HeaderFooterPages::Even,
+        };
+        d.suppress_header_first = true;
+        d.page_numbering = model::PageNumbering {
+            position: PageNumPos::TopRight,
+            style: model::PageNumStyle::LowerRoman,
+            start_num: 1,
+            suppress_first: true,
+            format: "#".into(),
+        };
+        let prev = build_for_test(&d);
+        assert_eq!(prev.pages.len(), 3);
+        assert!(prev.pages[0].margin_texts.is_empty(), "page 1 suppressed");
+        assert!(prev.pages[1].margin_texts.iter().any(|m| m.text == "Even Hdr"));
+        assert!(prev.pages[1].margin_texts.iter().any(|m| m.text == "ii"));
+        assert!(prev.pages[2].margin_texts.iter().any(|m| m.text == "Odd Hdr iii/3"));
+    }
+
+    #[test]
+    fn footnotes_paginate_and_draw_short_rule() {
+        let mut d = Doc::new("FN.WPD");
+        for i in 0..46 {
+            if i > 0 {
+                d.split_paragraph();
+            }
+            d.insert_text(&format!("Paragraph line {i}"), Style::default());
+            if i == 2 {
+                d.insert_footnote("First citation note.".into());
+            }
+            if i == 44 {
+                d.insert_footnote("Second note that forces overflow.".into());
+            }
+        }
+        d.footnote_opts.restart_each_page = true;
+        let prev = build_for_test(&d);
+        assert!(prev.pages.len() >= 2);
+        let p0_rule = prev.pages[0].footnote_rule.expect("page 1 footnote rule");
+        assert!((p0_rule.2 - p0_rule.1 - 144.0).abs() < 0.5, "short rule is 2 inches");
+        assert!(prev.pages[0].footnote_lines.iter().any(|l| l.prefix.as_deref() == Some("1. ")));
+        // Page 2 restarts numbering at 1.
+        assert!(prev.pages[1].footnote_lines.iter().any(|l| l.prefix.as_deref() == Some("1. ")));
+    }
+
+    #[test]
+    fn linked_style_updates_preview_size_and_align() {
+        let mut d = Doc::from_plain("ST.WPD", "Document Heading\n");
+        d.apply_style("Title");
+        let p1 = build_for_test(&d);
+        let l1 = p1.pages[0].text_lines().next().unwrap();
+        assert_eq!(l1.align, Align::Center);
+        assert!((l1.max_size - 18.0).abs() < 0.1);
+
+        let mut custom = d.find_style("Title").unwrap().clone();
+        custom.size = Some(24);
+        custom.align = Some(Align::Right);
+        d.upsert_style(Some("Title"), custom);
+        let p2 = build_for_test(&d);
+        let l2 = p2.pages[0].text_lines().next().unwrap();
+        assert_eq!(l2.align, Align::Right);
+        assert!((l2.max_size - 24.0).abs() < 0.1);
     }
 }

@@ -442,9 +442,13 @@ dependencies = [
 name = "docperfect"
 version = "0.1.0"
 dependencies = [
+ "arboard",
+ "crc32fast",
  "eframe",
+ "flate2",
  "image",
  "printpdf",
+ "quick-xml",
  "winit",
 ]
 
@@ -1029,6 +1033,8 @@ dependencies = [
  "num-traits",
  "png",
  "tiff",
+ "zune-core",
+ "zune-jpeg",
 ]
 
 [[package]]
