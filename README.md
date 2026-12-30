@@ -12,9 +12,15 @@ each computer, what is built, what is not, and where to make changes.
 
 ## Screenshots
 
-### Classic WordPerfect Blue Screen
+### Startup Splash Screen
 
-![DocPerfect classic WordPerfect Blue editing screen](app/shots/now.png)
+![DocPerfect startup splash screen with version and OS badge](app/shots/splash.png)
+
+### Classic WordPerfect Blue Screen & Menus
+
+| Classic WordPerfect Blue Screen | Deduplicated Menus (`Alt+letter`) |
+| --- | --- |
+| ![DocPerfect classic WordPerfect Blue editing screen](app/shots/now.png) | ![DocPerfect File dropdown menu](app/shots/menu.png) |
 
 ### Print Preview (Full Justification, Mixed Styles & Tables)
 
@@ -30,9 +36,11 @@ each computer, what is built, what is not, and where to make changes.
 | --- | --- |
 | ![DocPerfect Table Editor](app/shots/table.png) | ![DocPerfect Reveal Codes](app/shots/reveal_codes.png) |
 
-### Inline Spell Check (`Ctrl+F2` / Left Click)
+### Inline Spell Check (`Ctrl+F2` / Left Click) & About
 
-![DocPerfect inline spell check popup](app/shots/spellfix.png)
+| Inline Spell Check (`Ctrl+F2`) | About DocPerfect |
+| --- | --- |
+| ![DocPerfect inline spell check popup](app/shots/spellfix.png) | ![DocPerfect About dialog with rounded-square icon](app/shots/about.png) |
 
 ## What it does
 

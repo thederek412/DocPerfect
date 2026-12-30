@@ -12,9 +12,15 @@ what is built, what is not, and where to make changes.
 
 ## Screenshots
 
-### Classic WordPerfect Blue Screen
+### Startup Splash Screen
 
-![DocPerfect classic WordPerfect Blue editing screen](shots/now.png)
+![DocPerfect startup splash screen with version and OS badge](shots/splash.png)
+
+### Classic WordPerfect Blue Screen & Menus
+
+| Classic WordPerfect Blue Screen | Deduplicated Menus (`Alt+letter`) |
+| --- | --- |
+| ![DocPerfect classic WordPerfect Blue editing screen](shots/now.png) | ![DocPerfect File dropdown menu](shots/menu.png) |
 
 ### Print Preview (Full Justification, Mixed Styles & Tables)
 
