@@ -137,12 +137,34 @@ pub enum PageItem {
     TableRow(TableRowLayout),
 }
 
+#[derive(Clone, Debug)]
+pub struct ColumnRuleSpan {
+    pub columns: u8,
+    pub col_gap: f32,
+    pub y_top: f32,
+    pub y_bottom: f32,
+}
+
 #[derive(Clone, Default)]
 pub struct Page {
     pub items: Vec<PageItem>,
     pub footnote_rule: Option<(f32, f32, f32)>,
     pub footnote_lines: Vec<FootnoteLine>,
     pub margin_texts: Vec<MarginText>,
+    pub paper_w: f32,
+    pub paper_h: f32,
+    pub margin_top: f32,
+    pub margin_bottom: f32,
+    pub margin_left: f32,
+    pub margin_right: f32,
+    #[allow(dead_code)]
+    pub columns: u8,
+    #[allow(dead_code)]
+    pub column_gap: f32,
+    #[allow(dead_code)]
+    pub column_rule: bool,
+    pub column_rules: Vec<ColumnRuleSpan>,
+    pub center_vertical: bool,
 }
 
 impl Page {
@@ -181,8 +203,11 @@ pub struct Preview {
     pub margin_bottom: f32,
     pub margin_left: f32,
     pub margin_right: f32,
+    #[allow(dead_code)]
     pub columns: u8,
+    #[allow(dead_code)]
     pub column_gap: f32,
+    #[allow(dead_code)]
     pub column_rule: bool,
 }
 
@@ -568,6 +593,8 @@ fn fn_sup_style(base: Style) -> Style {
     }
 }
 
+const EN_LABEL_KEY_BIT: u32 = 0x8000_0000;
+
 fn runs_from_chars(
     chars: &[Ch],
     start: usize,
@@ -584,6 +611,11 @@ fn runs_from_chars(
     let mut i = start;
     while i < end {
         let ch = chars[i];
+        if ch.c == '\u{00AD}' {
+            // Soft hyphens are invisible unless chosen as a line break.
+            i += 1;
+            continue;
+        }
         if let Some(id) = model::footnote_id_of(ch.c) {
             let lbl = fn_labels
                 .get(&id)
@@ -594,11 +626,21 @@ fn runs_from_chars(
             i += 1;
             continue;
         }
+        if let Some(id) = model::endnote_id_of(ch.c) {
+            let lbl = fn_labels
+                .get(&(id | EN_LABEL_KEY_BIT))
+                .map(|s| s.as_str())
+                .unwrap_or("i");
+            push_run(&mut runs, lbl, fn_sup_style(ch.style));
+            prev_emitted = lbl.chars().last();
+            i += 1;
+            continue;
+        }
         let proportional = is_proportional_face(ch.style, base_font);
         if proportional {
             let same_style = |idx: usize| -> bool {
                 idx < end
-                    && model::footnote_id_of(chars[idx].c).is_none()
+                    && !model::is_note_char(chars[idx].c)
                     && chars[idx].style == ch.style
             };
             if ch.c == '-'
@@ -704,7 +746,7 @@ fn wrap_cell_measured(
                 fn_labels,
             );
             let n = sub.len();
-            for (k, (a, b)) in sub.into_iter().enumerate() {
+            for (k, (a, b, _)) in sub.into_iter().enumerate() {
                 out.push((seg_start + a, seg_start + b, k + 1 == n));
             }
             seg_start = i + 1;
@@ -720,7 +762,7 @@ fn wrap_cell_measured(
         fn_labels,
     );
     let n = sub.len();
-    for (k, (a, b)) in sub.into_iter().enumerate() {
+    for (k, (a, b, _)) in sub.into_iter().enumerate() {
         out.push((seg_start + a, seg_start + b, k + 1 == n));
     }
     if out.is_empty() {
@@ -770,102 +812,213 @@ fn word_ranges(chars: &[Ch]) -> Vec<(usize, usize)> {
     out
 }
 
+#[allow(clippy::too_many_arguments)]
+fn try_hyphen_split(
+    ctx: &egui::Context,
+    chars: &[Ch],
+    word_start: usize,
+    word_end: usize,
+    rem_w: f32,
+    allow_auto: bool,
+    consecutive_hyphens: usize,
+    size: f32,
+    base_font: usize,
+    base_size: u8,
+    fn_labels: &HashMap<u32, String>,
+) -> Option<(usize, usize, bool)> {
+    if word_end <= word_start + 3 || rem_w <= size {
+        return None;
+    }
+    // 1. Explicit soft hyphens (\u{00AD}) and hard hyphens ('-') inside the word.
+    let mut best_explicit: Option<(usize, usize, bool)> = None;
+    for k in (word_start + 1)..(word_end - 1) {
+        let ch = chars[k].c;
+        if ch == '\u{00AD}' {
+            let pre_w = measure_chars(ctx, chars, word_start, k, size, base_font, base_size, fn_labels);
+            let hy_w = measure_single_pt(ctx, "-", chars[k.saturating_sub(1)].style, size, base_font);
+            if pre_w + hy_w <= rem_w {
+                best_explicit = Some((k, k + 1, true));
+            }
+        } else if ch == '-' && k > word_start + 1 {
+            let pre_w = measure_chars(ctx, chars, word_start, k + 1, size, base_font, base_size, fn_labels);
+            if pre_w <= rem_w {
+                best_explicit = Some((k + 1, k + 1, false));
+            }
+        }
+    }
+    if best_explicit.is_some() {
+        return best_explicit;
+    }
+
+    // 2. Automatic English hyphenation (cap consecutive hyphenated lines at 3).
+    if !allow_auto || consecutive_hyphens >= 3 {
+        return None;
+    }
+    let mut alpha_start = word_start;
+    while alpha_start < word_end && matches!(chars[alpha_start].c, '"' | '\'' | '(' | '[' | '{' | '“' | '‘') {
+        alpha_start += 1;
+    }
+    let mut alpha_end = word_end;
+    while alpha_end > alpha_start && matches!(chars[alpha_end - 1].c, ',' | '.' | ';' | ':' | '!' | '?' | '"' | '\'' | ')' | ']' | '}' | '”' | '’') {
+        alpha_end -= 1;
+    }
+    if alpha_end <= alpha_start + 5 {
+        return None;
+    }
+    if chars[alpha_start..alpha_end].iter().any(|c| !c.c.is_alphabetic()) {
+        return None;
+    }
+    // Never auto-hyphenate monospace runs.
+    let fidx = chars[alpha_start].style.font.unwrap_or(base_font);
+    if theme::URW_FACES.get(fidx).is_some_and(|f| f.mono) {
+        return None;
+    }
+    let word_str: String = chars[alpha_start..alpha_end].iter().map(|c| c.c).collect();
+    let breaks = crate::hyphen::hyphenate_word(&word_str);
+    let mut best_auto: Option<(usize, usize, bool)> = None;
+    for b in breaks {
+        let split_idx = alpha_start + b;
+        let pre_w = measure_chars(ctx, chars, word_start, split_idx, size, base_font, base_size, fn_labels);
+        let hy_w = measure_single_pt(ctx, "-", chars[split_idx - 1].style, size, base_font);
+        if pre_w + hy_w <= rem_w {
+            best_auto = Some((split_idx, split_idx, true));
+        }
+    }
+    best_auto
+}
+
 /// Wrap a paragraph at the paper's measured width, in the document's own
-/// face and point size. The typing screen keeps its fixed character cells;
-/// the printed page is laid out the way a printed page looks.
+/// face and point size. Returns `(start, end, append_hyphen)` per line.
 #[allow(clippy::too_many_arguments)]
 fn wrap_measured_hanging(
     ctx: &egui::Context,
     chars: &[Ch],
     avail_first: f32,
     avail_cont: f32,
+    auto_hyphen: bool,
     size: f32,
     base_font: usize,
     base_size: u8,
     fn_labels: &HashMap<u32, String>,
-) -> Vec<(usize, usize)> {
+) -> Vec<(usize, usize, bool)> {
     if chars.is_empty() {
-        return vec![(0, 0)];
+        return vec![(0, 0, false)];
     }
     let words = word_ranges(chars);
     if words.is_empty() {
-        return vec![(0, 0)];
+        return vec![(0, 0, false)];
     }
 
-    let mut ranges: Vec<(usize, usize)> = Vec::new();
+    let mut ranges: Vec<(usize, usize, bool)> = Vec::new();
     let mut line_start = 0usize;
     let mut line_end = 0usize;
     let mut line_w = 0.0f32;
     let mut has_content = false;
+    let mut consec_hyphens = 0usize;
 
-    for (word_start, word_end) in words {
-        let avail = if ranges.is_empty() {
-            avail_first
-        } else {
-            avail_cont
-        };
-        let gap = if has_content {
-            measure_chars(ctx, chars, line_end, word_start, size, base_font, base_size, fn_labels)
-        } else {
-            // Leading spaces in the paragraph are part of the text.
-            measure_chars(ctx, chars, line_start, word_start, size, base_font, base_size, fn_labels)
-        };
-        let word_w = measure_chars(
-            ctx,
-            chars,
-            word_start,
-            word_end,
-            size,
-            base_font,
-            base_size,
-            fn_labels,
-        );
+    for (orig_ws, word_end) in words {
+        let mut word_start = orig_ws;
+        loop {
+            let avail = if ranges.is_empty() {
+                avail_first
+            } else {
+                avail_cont
+            };
+            let gap = if has_content {
+                measure_chars(ctx, chars, line_end, word_start, size, base_font, base_size, fn_labels)
+            } else {
+                measure_chars(ctx, chars, line_start, word_start, size, base_font, base_size, fn_labels)
+            };
+            let word_w = measure_chars(
+                ctx,
+                chars,
+                word_start,
+                word_end,
+                size,
+                base_font,
+                base_size,
+                fn_labels,
+            );
 
-        if has_content && line_w + gap + word_w > avail {
-            ranges.push((line_start, line_end));
-            line_start = word_start;
-            line_end = word_end;
-            line_w = word_w;
-            has_content = true;
-        } else {
-            line_w += gap + word_w;
-            line_end = word_end;
-            has_content = true;
-        }
-
-        // A single word wider than the column has to be split by characters.
-        let cur_avail = if ranges.is_empty() {
-            avail_first
-        } else {
-            avail_cont
-        };
-        if line_w > cur_avail {
-            let mut chunk_start = line_start;
-            let mut chunk_w = 0.0f32;
-            for k in line_start..line_end {
-                let ch_w = measure_chars(ctx, chars, k, k + 1, size, base_font, base_size, fn_labels);
-                let split_avail = if ranges.is_empty() {
-                    avail_first
-                } else {
-                    avail_cont
-                };
-                if chunk_w + ch_w > split_avail && k > chunk_start {
-                    ranges.push((chunk_start, k));
-                    chunk_start = k;
-                    chunk_w = 0.0;
+            if has_content && line_w + gap + word_w > avail {
+                let rem_w = (avail - line_w - gap).max(0.0);
+                if let Some((split_end, next_start, add_hy)) = try_hyphen_split(
+                    ctx,
+                    chars,
+                    word_start,
+                    word_end,
+                    rem_w,
+                    auto_hyphen,
+                    consec_hyphens,
+                    size,
+                    base_font,
+                    base_size,
+                    fn_labels,
+                ) {
+                    ranges.push((line_start, split_end, add_hy));
+                    consec_hyphens = if add_hy || chars.get(split_end.saturating_sub(1)).is_some_and(|c| c.c == '-') {
+                        consec_hyphens + 1
+                    } else {
+                        0
+                    };
+                    line_start = next_start;
+                    line_end = next_start;
+                    line_w = 0.0;
+                    has_content = false;
+                    word_start = next_start;
+                    if word_start < word_end {
+                        continue;
+                    }
+                    break;
                 }
-                chunk_w += ch_w;
+                ranges.push((line_start, line_end, false));
+                consec_hyphens = 0;
+                line_start = word_start;
+                line_end = word_end;
+                line_w = word_w;
+                has_content = true;
+            } else {
+                line_w += gap + word_w;
+                line_end = word_end;
+                has_content = true;
             }
-            line_start = chunk_start;
-            line_w = chunk_w;
+
+            // A single word wider than the column has to be split by characters.
+            let cur_avail = if ranges.is_empty() {
+                avail_first
+            } else {
+                avail_cont
+            };
+            if line_w > cur_avail {
+                let mut chunk_start = line_start;
+                let mut chunk_w = 0.0f32;
+                for k in line_start..line_end {
+                    let ch_w = measure_chars(ctx, chars, k, k + 1, size, base_font, base_size, fn_labels);
+                    let split_avail = if ranges.is_empty() {
+                        avail_first
+                    } else {
+                        avail_cont
+                    };
+                    if chunk_w + ch_w > split_avail && k > chunk_start {
+                        ranges.push((chunk_start, k, false));
+                        consec_hyphens = 0;
+                        chunk_start = k;
+                        chunk_w = 0.0;
+                    }
+                    chunk_w += ch_w;
+                }
+                line_start = chunk_start;
+                line_w = chunk_w;
+            }
+            break;
         }
     }
 
     if line_end > line_start {
-        ranges.push((line_start, line_end));
+        ranges.push((line_start, line_end, false));
     }
     if ranges.is_empty() {
-        ranges.push((0, 0));
+        ranges.push((0, 0, false));
     }
     ranges
 }
@@ -878,11 +1031,12 @@ fn wrap_measured_with_tabs(
     cont_indent: f32,
     usable: f32,
     stops: &[TabStop],
+    auto_hyphen: bool,
     size: f32,
     base_font: usize,
     base_size: u8,
     fn_labels: &HashMap<u32, String>,
-) -> Vec<(usize, usize)> {
+) -> Vec<(usize, usize, bool)> {
     if !chars.iter().any(|c| c.c == '\t') {
         let avail_first = (usable - base_indent).max(size * 4.0);
         let avail_cont = (usable - cont_indent).max(size * 4.0);
@@ -891,6 +1045,7 @@ fn wrap_measured_with_tabs(
             chars,
             avail_first,
             avail_cont,
+            auto_hyphen,
             size,
             base_font,
             base_size,
@@ -898,12 +1053,13 @@ fn wrap_measured_with_tabs(
         );
     }
     if chars.is_empty() {
-        return vec![(0, 0)];
+        return vec![(0, 0, false)];
     }
 
-    let mut ranges: Vec<(usize, usize)> = Vec::new();
+    let mut ranges: Vec<(usize, usize, bool)> = Vec::new();
     let mut start = 0usize;
     let len = chars.len();
+    let mut consec_hyphens = 0usize;
     while start < len {
         let line_ind = if ranges.is_empty() {
             base_indent
@@ -922,7 +1078,8 @@ fn wrap_measured_with_tabs(
                 let stop_x = (stop.pos_in * 72.0).max(cur_w + 4.0);
                 if stop_x > avail && idx > start {
                     // Tab itself doesn't fit; break before the tab.
-                    ranges.push((start, idx));
+                    ranges.push((start, idx, false));
+                    consec_hyphens = 0;
                     start = idx;
                     broke = true;
                     break;
@@ -938,7 +1095,8 @@ fn wrap_measured_with_tabs(
                     last_break = Some((idx, cur_w));
                 }
                 if cur_w + sp_w > avail && idx > start {
-                    ranges.push((start, idx));
+                    ranges.push((start, idx, false));
+                    consec_hyphens = 0;
                     start = idx + 1;
                     broke = true;
                     break;
@@ -961,15 +1119,41 @@ fn wrap_measured_with_tabs(
                     fn_labels,
                 );
                 if cur_w + word_w > avail && w_start > start {
+                    let rem_w = (avail - cur_w).max(0.0);
+                    if let Some((split_end, next_start, add_hy)) = try_hyphen_split(
+                        ctx,
+                        chars,
+                        w_start,
+                        idx,
+                        rem_w,
+                        auto_hyphen,
+                        consec_hyphens,
+                        size,
+                        base_font,
+                        base_size,
+                        fn_labels,
+                    ) {
+                        ranges.push((start, split_end, add_hy));
+                        consec_hyphens = if add_hy || chars.get(split_end.saturating_sub(1)).is_some_and(|c| c.c == '-') {
+                            consec_hyphens + 1
+                        } else {
+                            0
+                        };
+                        start = next_start;
+                        broke = true;
+                        break;
+                    }
                     if let Some((bk, _)) = last_break {
                         if bk > start {
-                            ranges.push((start, bk));
+                            ranges.push((start, bk, false));
+                            consec_hyphens = 0;
                             start = if chars[bk].c == ' ' { bk + 1 } else { bk };
                             broke = true;
                             break;
                         }
                     }
-                    ranges.push((start, w_start));
+                    ranges.push((start, w_start, false));
+                    consec_hyphens = 0;
                     start = w_start;
                     broke = true;
                     break;
@@ -988,7 +1172,8 @@ fn wrap_measured_with_tabs(
                         chunk_w += cw;
                     }
                     if split_at > start {
-                        ranges.push((start, split_at));
+                        ranges.push((start, split_at, false));
+                        consec_hyphens = 0;
                         start = split_at;
                         broke = true;
                         break;
@@ -997,12 +1182,12 @@ fn wrap_measured_with_tabs(
             }
         }
         if !broke {
-            ranges.push((start, len));
+            ranges.push((start, len, false));
             break;
         }
     }
     if ranges.is_empty() {
-        ranges.push((0, 0));
+        ranges.push((0, 0, false));
     }
     ranges
 }
@@ -1113,8 +1298,18 @@ fn wrap_measured(
     base_font: usize,
     base_size: u8,
     fn_labels: &HashMap<u32, String>,
-) -> Vec<(usize, usize)> {
-    wrap_measured_hanging(ctx, chars, avail, avail, size, base_font, base_size, fn_labels)
+) -> Vec<(usize, usize, bool)> {
+    wrap_measured_hanging(
+        ctx,
+        chars,
+        avail,
+        avail,
+        false,
+        size,
+        base_font,
+        base_size,
+        fn_labels,
+    )
 }
 
 fn push_measured_run(runs: &mut Vec<Run>, run: Run) {
@@ -1294,7 +1489,7 @@ fn layout_footnote_entries(
                 })
                 .collect();
             let ranges = wrap_measured(ctx, &chars, avail, fn_pt, base_font, base_size, &empty_labels);
-            for (a, b) in ranges {
+            for (a, b, _) in ranges {
                 let mut runs = runs_from_chars(&chars, a, b, &empty_labels, base_font);
                 measure_runs(ctx, &mut runs, fn_pt, base_font, base_size);
                 out.push(FootnoteLine {
@@ -1391,31 +1586,54 @@ const CELL_PAD_X: f32 = 5.0;
 const CELL_PAD_Y: f32 = 3.5;
 const TABLE_GAP: f32 = 4.0;
 
+#[allow(unused_assignments)]
 pub fn build(ctx: &egui::Context, doc: &Doc, title: &str) -> Preview {
     let base_font = doc.base_font;
     let base_size = doc.base_size;
     let size = base_size as f32;
-    let (paper_w, paper_h) = doc.page_dimensions();
-    let margin_top = doc.margins.top * 72.0;
-    let margin_bottom = doc.margins.bottom * 72.0;
-    let margin_left = doc.margins.left * 72.0;
-    let margin_right = doc.margins.right * 72.0;
-    let usable = (paper_w - margin_left - margin_right).max(size * 6.0);
-    let line_h = line_height_for(size, doc.spacing);
-    let bottom = (paper_h - margin_top - margin_bottom - FOOTER).max(line_h);
-    let col_count = doc.columns.clamp(1, 4) as usize;
-    let col_gap = if col_count > 1 { 18.0 } else { 0.0 };
-    let col_w = if col_count > 1 {
+    let mut cur_paper_size = doc.paper_size;
+    let mut cur_landscape = doc.landscape;
+    let mut cur_margins = doc.margins;
+    let mut cur_spacing = doc.spacing;
+    let mut cur_columns = doc.columns.clamp(1, 4);
+    let mut cur_column_rule = doc.column_rule;
+    let mut cur_section_center_page = false;
+
+    let dims_for = |ps: model::PaperSize, land: bool| -> (f32, f32) {
+        let (w, h) = ps.points();
+        if land { (h, w) } else { (w, h) }
+    };
+    let (mut cur_paper_w, mut cur_paper_h) = dims_for(cur_paper_size, cur_landscape);
+    let mut cur_margin_top = cur_margins.top * 72.0;
+    let mut cur_margin_bottom = cur_margins.bottom * 72.0;
+    let mut cur_margin_left = cur_margins.left * 72.0;
+    let mut cur_margin_right = cur_margins.right * 72.0;
+    let mut usable = (cur_paper_w - cur_margin_left - cur_margin_right).max(size * 6.0);
+    let mut line_h = line_height_for(size, cur_spacing);
+    let mut bottom = (cur_paper_h - cur_margin_top - cur_margin_bottom - FOOTER).max(line_h);
+    let mut col_count = cur_columns as usize;
+    let mut col_gap = if col_count > 1 { 18.0 } else { 0.0 };
+    let mut col_w = if col_count > 1 {
         ((usable - col_gap * (col_count as f32 - 1.0)) / col_count as f32).max(size * 6.0)
     } else {
         usable
     };
     let mut cur_col = 0usize;
     let mut col_x = 0.0f32;
+    let mut zone_top_y = 0.0f32;
+    let mut zone_max_y = 0.0f32;
+    let mut page_center_flag = false;
     let outline_labels = doc.outline_labels();
 
-    let global_fn_labels = doc.footnote_display_numbers();
+    let mut global_fn_labels = doc.footnote_display_numbers();
+    let endnote_labels = doc.endnote_display_numbers();
+    for (&id, lbl) in &endnote_labels {
+        global_fn_labels.insert(id | EN_LABEL_KEY_BIT, lbl.clone());
+    }
     let mut page_fn_labels: HashMap<u32, String> = HashMap::new();
+    for (&id, lbl) in &endnote_labels {
+        page_fn_labels.insert(id | EN_LABEL_KEY_BIT, lbl.clone());
+    }
     let mut page_fn_counter = doc.footnote_opts.start_num as usize;
     let mut page_footnotes: Vec<(u32, String, String)> = Vec::new();
     let mut current_fn_block_h = 0.0f32;
@@ -1424,72 +1642,197 @@ pub fn build(ctx: &egui::Context, doc: &Doc, title: &str) -> Preview {
     let mut page = Page::default();
     let mut y = 0.0f32;
 
-    let finish_page = |pages: &mut Vec<Page>,
-                       page: &mut Page,
-                       y: &mut f32,
-                       page_footnotes: &mut Vec<(u32, String, String)>,
-                       page_fn_labels: &mut HashMap<u32, String>,
-                       page_fn_counter: &mut usize,
-                       current_fn_block_h: &mut f32,
-                       cur_col: &mut usize,
-                       col_x: &mut f32| {
-        finalize_page_footnotes(
-            ctx,
-            page,
-            page_footnotes,
-            bottom,
-            margin_top,
-            usable,
-            doc,
-            size,
-            base_font,
-            base_size,
-        );
-        start_page(pages, page, y);
-        page_footnotes.clear();
-        page_fn_labels.clear();
-        *page_fn_counter = doc.footnote_opts.start_num as usize;
-        *current_fn_block_h = 0.0;
-        *cur_col = 0;
-        *col_x = 0.0;
-    };
+    macro_rules! close_col_zone {
+        () => {{
+            if col_count > 1 && cur_column_rule && zone_max_y > zone_top_y + 0.5 {
+                page.column_rules.push(ColumnRuleSpan {
+                    columns: col_count as u8,
+                    col_gap,
+                    y_top: zone_top_y,
+                    y_bottom: zone_max_y,
+                });
+            }
+        }};
+    }
+
+    macro_rules! finish_cur_page {
+        () => {{
+            close_col_zone!();
+            page.paper_w = cur_paper_w;
+            page.paper_h = cur_paper_h;
+            page.margin_top = cur_margin_top;
+            page.margin_bottom = cur_margin_bottom;
+            page.margin_left = cur_margin_left;
+            page.margin_right = cur_margin_right;
+            page.columns = cur_columns;
+            page.column_gap = col_gap;
+            page.column_rule = cur_column_rule;
+            page.center_vertical = page_center_flag;
+            if page.center_vertical && !page.items.is_empty() {
+                let mut content_bot = 0.0f32;
+                for item in &page.items {
+                    match item {
+                        PageItem::Text { y: iy, line } => {
+                            let lh = line_height_for(line.max_size, cur_spacing);
+                            content_bot = content_bot.max(*iy + lh);
+                        }
+                        PageItem::TableRow(tr) => {
+                            content_bot = content_bot.max(tr.y_top + tr.height);
+                        }
+                    }
+                }
+                let avail_h = (bottom - current_fn_block_h).max(0.0);
+                let shift = ((avail_h - content_bot) * 0.5).max(0.0);
+                if shift > 0.5 {
+                    for item in &mut page.items {
+                        match item {
+                            PageItem::Text { y: iy, .. } => *iy += shift,
+                            PageItem::TableRow(tr) => tr.y_top += shift,
+                        }
+                    }
+                    for span in &mut page.column_rules {
+                        span.y_top += shift;
+                        span.y_bottom += shift;
+                    }
+                }
+            }
+            finalize_page_footnotes(
+                ctx,
+                &mut page,
+                &page_footnotes,
+                bottom,
+                cur_margin_top,
+                usable,
+                doc,
+                size,
+                base_font,
+                base_size,
+            );
+            start_page(&mut pages, &mut page, &mut y);
+            page_footnotes.clear();
+            page_fn_labels.clear();
+            for (&id, lbl) in &endnote_labels {
+                page_fn_labels.insert(id | EN_LABEL_KEY_BIT, lbl.clone());
+            }
+            page_fn_counter = doc.footnote_opts.start_num as usize;
+            current_fn_block_h = 0.0;
+            cur_col = 0;
+            col_x = 0.0;
+            zone_top_y = 0.0;
+            zone_max_y = 0.0;
+            page_center_flag = cur_section_center_page;
+        }};
+    }
 
     macro_rules! advance_flow {
         () => {{
             if cur_col + 1 < col_count {
+                zone_max_y = zone_max_y.max(y);
                 cur_col += 1;
                 col_x = cur_col as f32 * (col_w + col_gap);
-                y = 0.0;
+                y = zone_top_y;
             } else {
-                finish_page(
-                    &mut pages,
-                    &mut page,
-                    &mut y,
-                    &mut page_footnotes,
-                    &mut page_fn_labels,
-                    &mut page_fn_counter,
-                    &mut current_fn_block_h,
-                    &mut cur_col,
-                    &mut col_x,
-                );
+                zone_max_y = zone_max_y.max(y);
+                finish_cur_page!();
             }
         }};
     }
 
     for (para_index, para) in doc.paras.iter().enumerate() {
+        let mut section_started_page = false;
+        if let Some(sec) = &para.section {
+            if sec.starts_new_page() {
+                if !page.is_empty() {
+                    zone_max_y = zone_max_y.max(y);
+                    finish_cur_page!();
+                    section_started_page = true;
+                }
+                if let Some(ps) = sec.paper_size {
+                    cur_paper_size = ps;
+                }
+                if let Some(land) = sec.landscape {
+                    cur_landscape = land;
+                }
+                if let Some(m) = sec.margins {
+                    cur_margins = m;
+                }
+                if let Some(sp) = sec.spacing {
+                    cur_spacing = sp;
+                }
+                if let Some(c) = sec.columns {
+                    cur_columns = c.clamp(1, 4);
+                }
+                if let Some(r) = sec.column_rule {
+                    cur_column_rule = r;
+                }
+                if let Some(cp) = sec.center_page {
+                    cur_section_center_page = cp;
+                    page_center_flag = cp;
+                }
+                let (nw, nh) = dims_for(cur_paper_size, cur_landscape);
+                cur_paper_w = nw;
+                cur_paper_h = nh;
+                cur_margin_top = cur_margins.top * 72.0;
+                cur_margin_bottom = cur_margins.bottom * 72.0;
+                cur_margin_left = cur_margins.left * 72.0;
+                cur_margin_right = cur_margins.right * 72.0;
+                usable = (cur_paper_w - cur_margin_left - cur_margin_right).max(size * 6.0);
+                line_h = line_height_for(size, cur_spacing);
+                bottom = (cur_paper_h - cur_margin_top - cur_margin_bottom - FOOTER).max(line_h);
+                col_count = cur_columns as usize;
+                col_gap = if col_count > 1 { 18.0 } else { 0.0 };
+                col_w = if col_count > 1 {
+                    ((usable - col_gap * (col_count as f32 - 1.0)) / col_count as f32).max(size * 6.0)
+                } else {
+                    usable
+                };
+                cur_col = 0;
+                col_x = 0.0;
+                zone_top_y = 0.0;
+                zone_max_y = 0.0;
+            } else {
+                let new_cols = sec.columns.map(|c| c.clamp(1, 4)).unwrap_or(cur_columns);
+                let new_rule = sec.column_rule.unwrap_or(cur_column_rule);
+                if new_cols != cur_columns || new_rule != cur_column_rule {
+                    zone_max_y = zone_max_y.max(y);
+                    close_col_zone!();
+                    y = zone_max_y;
+                    if y + 2.0 * line_h > bottom && !page.is_empty() {
+                        finish_cur_page!();
+                    } else {
+                        cur_col = 0;
+                        col_x = 0.0;
+                        zone_top_y = y;
+                        zone_max_y = y;
+                    }
+                    cur_columns = new_cols;
+                    cur_column_rule = new_rule;
+                    col_count = cur_columns as usize;
+                    col_gap = if col_count > 1 { 18.0 } else { 0.0 };
+                    col_w = if col_count > 1 {
+                        ((usable - col_gap * (col_count as f32 - 1.0)) / col_count as f32).max(size * 6.0)
+                    } else {
+                        usable
+                    };
+                }
+                if let Some(sp) = sec.spacing {
+                    cur_spacing = sp;
+                    line_h = line_height_for(size, cur_spacing);
+                    bottom = (cur_paper_h - cur_margin_top - cur_margin_bottom - FOOTER).max(line_h);
+                }
+                if let Some(cp) = sec.center_page {
+                    cur_section_center_page = cp;
+                    page_center_flag |= cp;
+                }
+            }
+        }
+        if para.center_page {
+            page_center_flag = true;
+        }
         let eff_page_break = doc.effective_page_break(para_index);
-        if eff_page_break && !page.is_empty() {
-            finish_page(
-                &mut pages,
-                &mut page,
-                &mut y,
-                &mut page_footnotes,
-                &mut page_fn_labels,
-                &mut page_fn_counter,
-                &mut current_fn_block_h,
-                &mut cur_col,
-                &mut col_x,
-            );
+        if eff_page_break && !page.is_empty() && !section_started_page {
+            zone_max_y = zone_max_y.max(y);
+            finish_cur_page!();
         }
         if para.column_break && col_count > 1 && !page.is_empty() {
             advance_flow!();
@@ -1659,6 +2002,7 @@ pub fn build(ctx: &egui::Context, doc: &Doc, title: &str) -> Preview {
                 first_on_page = false;
             }
             y += TABLE_GAP;
+            zone_max_y = zone_max_y.max(y);
             continue;
         }
 
@@ -1720,13 +2064,20 @@ pub fn build(ctx: &egui::Context, doc: &Doc, title: &str) -> Preview {
             para.hanging as f32 * INDENT_CELL_PT
         };
         let cont_indent_px = base_indent_px + hang_px;
+        let para_flow_w = (col_w - para.right_indent as f32 * INDENT_CELL_PT).max(size * 6.0);
+        let allow_auto_hyphen_para = doc.hyphenation
+            && para.style_name.as_deref() != Some("Code")
+            && !theme::URW_FACES
+                .get(base_font)
+                .is_some_and(|f| f.mono);
         let ranges = wrap_measured_with_tabs(
             ctx,
             &resolved_chars,
             base_indent_px,
             cont_indent_px,
-            col_w,
+            para_flow_w,
             &doc.tab_stops,
+            allow_auto_hyphen_para,
             size,
             base_font,
             base_size,
@@ -1735,11 +2086,11 @@ pub fn build(ctx: &egui::Context, doc: &Doc, title: &str) -> Preview {
         let line_count = ranges.len();
         let line_meta: Vec<(Vec<u32>, f32, f32)> = ranges
             .iter()
-            .map(|&(start, end)| {
+            .map(|&(start, end, _)| {
                 let ids = collect_fn_ids(&resolved_chars, start, end);
                 let tmp_runs = runs_from_chars(&resolved_chars, start, end, &global_fn_labels, base_font);
                 let ms = line_font_size(&tmp_runs, size, base_size);
-                (ids, ms, line_height_for(ms, doc.spacing))
+                (ids, ms, line_height_for(ms, cur_spacing))
             })
             .collect();
         let total_para_h: f32 = line_meta.iter().map(|m| m.2).sum();
@@ -1748,6 +2099,81 @@ pub fn build(ctx: &egui::Context, doc: &Doc, title: &str) -> Preview {
         } else {
             0.0
         };
+
+        // Block Protect / Keep Together / Keep with Next.
+        if !page.is_empty() && (para.keep_together || para.keep_with_next) {
+            let mut chain_h = total_para_h;
+            let mut chain_fn_ids: Vec<u32> = Vec::new();
+            for (l_ids, _, _) in &line_meta {
+                for &id in l_ids {
+                    if !chain_fn_ids.contains(&id) {
+                        chain_fn_ids.push(id);
+                    }
+                }
+            }
+            if para.keep_with_next {
+                let mut cur_idx = para_index;
+                let mut guard = 0usize;
+                while cur_idx + 1 < doc.paras.len() && doc.paras[cur_idx].keep_with_next && guard < 16 {
+                    guard += 1;
+                    let next_p = &doc.paras[cur_idx + 1];
+                    chain_h += space_after_pt.max(0.0);
+                    if let Some(table) = &next_p.table {
+                        chain_h += (table.rows.len() as f32 * (line_h + 2.0 * CELL_PAD_Y)).min(bottom);
+                        break;
+                    } else {
+                        let nb = doc.para_base_style(cur_idx + 1);
+                        let nchars: Vec<Ch> = next_p
+                            .chars
+                            .iter()
+                            .map(|c| Ch { c: c.c, style: model::merge_style(nb, c.style) })
+                            .collect();
+                        let ni = doc.effective_indent(cur_idx + 1) as f32 * INDENT_CELL_PT;
+                        let nfw = (col_w - next_p.right_indent as f32 * INDENT_CELL_PT).max(size * 6.0);
+                        let nr = wrap_measured_with_tabs(
+                            ctx,
+                            &nchars,
+                            ni,
+                            ni + next_p.hanging as f32 * INDENT_CELL_PT,
+                            nfw,
+                            &doc.tab_stops,
+                            false,
+                            size,
+                            base_font,
+                            base_size,
+                            &global_fn_labels,
+                        );
+                        chain_h += nr.len() as f32 * line_h;
+                        for (a, b, _) in &nr {
+                            for id in collect_fn_ids(&nchars, *a, *b) {
+                                if !chain_fn_ids.contains(&id) {
+                                    chain_fn_ids.push(id);
+                                }
+                            }
+                        }
+                    }
+                    cur_idx += 1;
+                }
+            }
+            let chain_fn_h = if chain_fn_ids.is_empty() {
+                current_fn_block_h
+            } else {
+                footnote_height_for(
+                    ctx,
+                    &page_footnotes,
+                    &chain_fn_ids,
+                    doc,
+                    usable,
+                    size,
+                    base_font,
+                    base_size,
+                )
+                .max(current_fn_block_h)
+            };
+            if chain_h <= bottom && y + chain_h + chain_fn_h > bottom {
+                advance_flow!();
+            }
+        }
 
         // Keep headings with following content (Bringhurst §2.4.8).
         let is_heading = is_heading_para(doc, para_index);
@@ -1794,7 +2220,7 @@ pub fn build(ctx: &egui::Context, doc: &Doc, title: &str) -> Preview {
         }
 
         let mut lines_on_this_page = 0usize;
-        for (line_no, &(dstart, dend)) in ranges.iter().enumerate() {
+        for (line_no, &(dstart, dend, append_hyphen)) in ranges.iter().enumerate() {
             let start = dstart.saturating_sub(prefix_len).min(orig_len);
             let end = dend.saturating_sub(prefix_len).min(orig_len);
             let (ref line_fn_ids, max_size, this_line_h) = line_meta[line_no];
@@ -1926,6 +2352,20 @@ pub fn build(ctx: &egui::Context, doc: &Doc, title: &str) -> Preview {
             } else {
                 runs = runs_from_chars(&resolved_chars, dstart, dend, active_labels, base_font);
             }
+            if append_hyphen {
+                let hy_style = dend
+                    .checked_sub(1)
+                    .and_then(|idx| resolved_chars.get(idx))
+                    .map(|c| c.style)
+                    .unwrap_or(para_base);
+                if let Some(segs) = &mut tab_segments {
+                    if let Some(last_seg) = segs.last_mut() {
+                        push_run(&mut last_seg.runs, "-", hy_style);
+                    }
+                } else {
+                    push_run(&mut runs, "-", hy_style);
+                }
+            }
             let mut width = 0.0f32;
             flush_line(
                 ctx,
@@ -1934,7 +2374,7 @@ pub fn build(ctx: &egui::Context, doc: &Doc, title: &str) -> Preview {
                 eff_align,
                 line_indent,
                 col_x,
-                col_w,
+                para_flow_w,
                 justify,
                 tab_segments,
                 para_index,
@@ -1948,38 +2388,168 @@ pub fn build(ctx: &egui::Context, doc: &Doc, title: &str) -> Preview {
                 base_font,
                 base_size,
             );
+            zone_max_y = zone_max_y.max(y);
             lines_on_this_page += 1;
         }
         if space_after_pt > 0.0 {
             y += space_after_pt;
+            zone_max_y = zone_max_y.max(y);
+        }
+    }
+
+    // Endnotes section (printed at the end of the document).
+    let en_order = doc.endnote_order();
+    if !en_order.is_empty() {
+        let en_nums = doc.endnote_display_numbers();
+        if doc.endnote_opts.new_page && !page.is_empty() {
+            zone_max_y = zone_max_y.max(y);
+            finish_cur_page!();
+        } else if !page.is_empty() {
+            zone_max_y = zone_max_y.max(y);
+            close_col_zone!();
+            y = zone_max_y + line_h * 1.2;
+            if y + 2.0 * line_h > bottom {
+                finish_cur_page!();
+            }
+        }
+        cur_columns = 1;
+        cur_column_rule = false;
+        col_count = 1;
+        col_gap = 0.0;
+        col_w = usable;
+        cur_col = 0;
+        col_x = 0.0;
+        zone_top_y = y;
+        zone_max_y = y;
+        cur_section_center_page = false;
+        page_center_flag = false;
+
+        if !doc.endnote_opts.heading.is_empty() {
+            let h_style = Style {
+                bold: true,
+                size: Some(((size * 1.15).round() as u8).max(base_size)),
+                ..Style::default()
+            };
+            let h_chars: Vec<Ch> = doc
+                .endnote_opts
+                .heading
+                .chars()
+                .map(|c| Ch { c, style: h_style })
+                .collect();
+            let mut h_runs = runs_from_chars(&h_chars, 0, h_chars.len(), &global_fn_labels, base_font);
+            let h_sz = line_font_size(&h_runs, size, base_size);
+            let h_lh = line_height_for(h_sz, cur_spacing);
+            if y + h_lh + line_h > bottom && !page.is_empty() {
+                finish_cur_page!();
+            }
+            let mut hw = 0.0;
+            flush_line(
+                ctx,
+                &mut h_runs,
+                &mut hw,
+                Align::Left,
+                0.0,
+                0.0,
+                usable,
+                false,
+                None,
+                usize::MAX,
+                0,
+                0,
+                &mut page,
+                &mut y,
+                h_lh,
+                h_sz,
+                size,
+                base_font,
+                base_size,
+            );
+            y += line_h * 0.4;
+        }
+        let en_pt = (size - 1.0).clamp(9.0, 12.0);
+        let en_lh = en_pt * 1.25;
+        let en_style = Style {
+            size: Some(en_pt.round() as u8),
+            ..Style::default()
+        };
+        let empty_labels = HashMap::new();
+        for (id, _) in en_order {
+            let Some(en_item) = doc.endnote_by_id(id) else {
+                continue;
+            };
+            let lbl = en_nums.get(&id).map(|s| s.as_str()).unwrap_or("i");
+            let prefix = format!("{lbl}. ");
+            let prefix_w = measure(ctx, &prefix, en_style, size, base_font, base_size);
+            let avail = (usable - prefix_w).max(en_pt * 4.0);
+            let mut first = true;
+            for raw_line in en_item.text.split('\n') {
+                let mut line_chars: Vec<Ch> = if first {
+                    prefix.chars().map(|c| Ch { c, style: en_style }).collect()
+                } else {
+                    Vec::new()
+                };
+                line_chars.extend(raw_line.chars().map(|c| Ch { c, style: en_style }));
+                let first_avail = if first { usable } else { avail };
+                let ranges = wrap_measured_hanging(
+                    ctx,
+                    &line_chars,
+                    first_avail,
+                    avail,
+                    false,
+                    size,
+                    base_font,
+                    base_size,
+                    &empty_labels,
+                );
+                for (li, (a, b, _)) in ranges.into_iter().enumerate() {
+                    if y + en_lh > bottom && !page.is_empty() {
+                        finish_cur_page!();
+                    }
+                    let mut runs = runs_from_chars(&line_chars, a, b, &empty_labels, base_font);
+                    let ind = if first && li == 0 { 0.0 } else { prefix_w };
+                    let mut w = 0.0;
+                    flush_line(
+                        ctx,
+                        &mut runs,
+                        &mut w,
+                        Align::Left,
+                        ind,
+                        0.0,
+                        usable,
+                        false,
+                        None,
+                        usize::MAX,
+                        0,
+                        0,
+                        &mut page,
+                        &mut y,
+                        en_lh,
+                        en_pt,
+                        size,
+                        base_font,
+                        base_size,
+                    );
+                }
+                first = false;
+            }
+            y += 2.5;
         }
     }
 
     if !page.is_empty() || pages.is_empty() {
-        finalize_page_footnotes(
-            ctx,
-            &mut page,
-            &page_footnotes,
-            bottom,
-            margin_top,
-            usable,
-            doc,
-            size,
-            base_font,
-            base_size,
-        );
-        pages.push(page);
+        zone_max_y = zone_max_y.max(y);
+        finish_cur_page!();
     }
 
     // Populate headers, footers, and configurable page numbers now that total_pages is known.
     let prop_margins = is_proportional_face(Style::default(), base_font);
     let shape_margin = |s: String| if prop_margins { typeset_plain_text(&s) } else { s };
     let total_pages = pages.len();
-    let hdr_y = (margin_top * 0.45).clamp(16.0, 42.0);
-    let ftr_y = paper_h - (margin_bottom * 0.48).clamp(18.0, 38.0);
-    let default_num_y = paper_h - (margin_bottom * 0.42).clamp(16.0, 30.0) - 5.0;
     for (p_idx, pg) in pages.iter_mut().enumerate() {
         let p1 = p_idx + 1;
+        let hdr_y = (pg.margin_top * 0.45).clamp(16.0, 42.0);
+        let ftr_y = pg.paper_h - (pg.margin_bottom * 0.48).clamp(18.0, 38.0);
+        let default_num_y = pg.paper_h - (pg.margin_bottom * 0.42).clamp(16.0, 30.0) - 5.0;
         if !(p_idx == 0 && doc.suppress_header_first) {
             let mut emitted_hdr = false;
             if !doc.header_a.is_empty() && doc.header_a.pages.matches(p1) {
@@ -2060,6 +2630,28 @@ pub fn build(ctx: &egui::Context, doc: &Doc, title: &str) -> Preview {
         }
     }
 
+    let first_pg = pages.first();
+    let (paper_w, paper_h, margin_top, margin_bottom, margin_left, margin_right) =
+        if let Some(fp) = first_pg {
+            (
+                fp.paper_w,
+                fp.paper_h,
+                fp.margin_top,
+                fp.margin_bottom,
+                fp.margin_left,
+                fp.margin_right,
+            )
+        } else {
+            (
+                cur_paper_w,
+                cur_paper_h,
+                cur_margin_top,
+                cur_margin_bottom,
+                cur_margin_left,
+                cur_margin_right,
+            )
+        };
+
     Preview {
         pages,
         size,
@@ -2074,7 +2666,7 @@ pub fn build(ctx: &egui::Context, doc: &Doc, title: &str) -> Preview {
         margin_left,
         margin_right,
         columns: doc.columns.clamp(1, 4),
-        column_gap: col_gap,
+        column_gap: if doc.columns > 1 { 18.0 } else { 0.0 },
         column_rule: doc.column_rule,
     }
 }
@@ -2114,6 +2706,30 @@ impl Preview {
         line_height_for(self.size, self.spacing)
     }
 
+    /// Paper and margin dimensions `(w, h, top, bottom, left, right)` for one page.
+    pub fn page_geometry(&self, page_index: usize) -> (f32, f32, f32, f32, f32, f32) {
+        if let Some(pg) = self.pages.get(page_index) {
+            if pg.paper_w > 0.0 && pg.paper_h > 0.0 {
+                return (
+                    pg.paper_w,
+                    pg.paper_h,
+                    pg.margin_top,
+                    pg.margin_bottom,
+                    pg.margin_left,
+                    pg.margin_right,
+                );
+            }
+        }
+        (
+            self.paper_w,
+            self.paper_h,
+            self.margin_top,
+            self.margin_bottom,
+            self.margin_left,
+            self.margin_right,
+        )
+    }
+
     /// The printed page that holds a cursor position. The page wraps in the
     /// printer's face, so this is not the same thing as the screen row.
     pub fn page_for_pos(&self, pos: Pos) -> usize {
@@ -2122,7 +2738,7 @@ impl Preview {
             for item in &page.items {
                 match item {
                     PageItem::Text { line, .. } => {
-                        if line.para != pos.p {
+                        if line.para == usize::MAX || line.para != pos.p {
                             continue;
                         }
                         last = page_index;
@@ -2159,8 +2775,10 @@ pub fn draw(
     zoom: u8,
     scroll: f32,
 ) -> f32 {
-    let scale = view_scale(preview, area, zoom);
-    let size = Vec2::new(preview.paper_w * scale, preview.paper_h * scale);
+    let p_idx = page_index.min(preview.pages.len().saturating_sub(1));
+    let (pw, ph, m_top, _m_bot, m_left, m_right) = preview.page_geometry(p_idx);
+    let scale = view_scale_for(pw, ph, area, zoom);
+    let size = Vec2::new(pw * scale, ph * scale);
     let view_h = (area.height() - 12.0).max(10.0);
     let max_scroll = (size.y - view_h).max(0.0);
     let scroll = scroll.clamp(0.0, max_scroll);
@@ -2190,26 +2808,26 @@ pub fn draw(
 
     let paper_clip_rect = paper.intersect(area);
     let clip = painter.with_clip_rect(paper_clip_rect);
-    let page = preview.pages.get(page_index.min(preview.pages.len().saturating_sub(1)));
+    let page = preview.pages.get(p_idx);
     if let Some(page) = page {
         let line_h = preview.line_height();
         for item in &page.items {
             match item {
                 PageItem::Text { y: item_y, line } => {
-                    let y = paper.top() + (preview.margin_top + *item_y) * scale;
+                    let y = paper.top() + (m_top + *item_y) * scale;
                     if let Some(segs) = &line.tab_segments {
                         for seg in segs {
                             if seg.leader != TabLeader::None && seg.leader_x1 > seg.leader_x0 {
-                                let lx0 = paper.left() + (preview.margin_left + line.x + seg.leader_x0) * scale;
-                                let lx1 = paper.left() + (preview.margin_left + line.x + seg.leader_x1) * scale;
+                                let lx0 = paper.left() + (m_left + line.x + seg.leader_x0) * scale;
+                                let lx1 = paper.left() + (m_left + line.x + seg.leader_x1) * scale;
                                 let base_font_id = scaled_font_id(Style::default(), preview, scale);
                                 let row_h = ctx.fonts(|f| f.row_height(&base_font_id));
                                 match seg.leader {
                                     TabLeader::Dots => {
                                         // Grid-aligned open dot leaders (Bringhurst §2.1.10).
                                         let grid_pt = 7.5_f32;
-                                        let abs_x0 = preview.margin_left + line.x + seg.leader_x0;
-                                        let abs_x1 = preview.margin_left + line.x + seg.leader_x1;
+                                        let abs_x0 = m_left + line.x + seg.leader_x0;
+                                        let abs_x1 = m_left + line.x + seg.leader_x1;
                                         let mut gx = (abs_x0 / grid_pt).ceil() * grid_pt;
                                         if gx < abs_x0 {
                                             gx = abs_x0;
@@ -2255,7 +2873,7 @@ pub fn draw(
                                 }
                             }
                             if !seg.runs.is_empty() {
-                                let sx = paper.left() + (preview.margin_left + line.x + seg.x) * scale;
+                                let sx = paper.left() + (m_left + line.x + seg.x) * scale;
                                 draw_simple_galley(ctx, &clip, &seg.runs, sx, y, preview, scale, pal);
                             }
                         }
@@ -2265,7 +2883,7 @@ pub fn draw(
                             Align::Center => ((line.flow_w - line.indent - line.width) * 0.5).max(0.0),
                             Align::Right => (line.flow_w - line.indent - line.width).max(0.0),
                         };
-                        let x = paper.left() + (preview.margin_left + line.x + line.indent + align_offset) * scale;
+                        let x = paper.left() + (m_left + line.x + line.indent + align_offset) * scale;
                         if line.justify {
                             if let Some(parts) = line.justify_parts.as_ref().filter(|p| !p.gaps.is_empty()) {
                                 let target_w = ((line.flow_w - line.indent).max(0.0)) * scale;
@@ -2279,10 +2897,10 @@ pub fn draw(
                     }
                 }
                 PageItem::TableRow(tr) => {
-                    let row_top = paper.top() + (preview.margin_top + tr.y_top) * scale;
+                    let row_top = paper.top() + (m_top + tr.y_top) * scale;
                     let row_bot = row_top + tr.height * scale;
                     for cell in &tr.cells {
-                        let cell_left = paper.left() + (preview.margin_left + tr.x_offset + cell.x) * scale;
+                        let cell_left = paper.left() + (m_left + tr.x_offset + cell.x) * scale;
                         let cell_right = cell_left + cell.w * scale;
                         let cell_rect = Rect::from_min_max(
                             Pos2::new(cell_left, row_top),
@@ -2325,11 +2943,11 @@ pub fn draw(
                     }
                     if tr.borders {
                         let stroke = Stroke::new((0.6 * scale).max(0.6), pal.paper_ink);
-                        let x_start = paper.left() + (preview.margin_left + tr.x_offset) * scale;
+                        let x_start = paper.left() + (m_left + tr.x_offset) * scale;
                         let x_end = tr
                             .cells
                             .last()
-                            .map(|c| paper.left() + (preview.margin_left + tr.x_offset + c.x + c.w) * scale)
+                            .map(|c| paper.left() + (m_left + tr.x_offset + c.x + c.w) * scale)
                             .unwrap_or(x_start);
                         if tr.top_border {
                             clip.line_segment(
@@ -2351,7 +2969,7 @@ pub fn draw(
                             );
                         }
                         for cell in &tr.cells {
-                            let vx = paper.left() + (preview.margin_left + tr.x_offset + cell.x) * scale;
+                            let vx = paper.left() + (m_left + tr.x_offset + cell.x) * scale;
                             clip.line_segment(
                                 [Pos2::new(vx, row_top), Pos2::new(vx, row_bot)],
                                 stroke,
@@ -2365,16 +2983,14 @@ pub fn draw(
                 }
             }
         }
-        if preview.columns > 1 && preview.column_rule {
-            let n = preview.columns as usize;
-            let gap = preview.column_gap;
-            let col_w = ((preview.paper_w - preview.margin_left - preview.margin_right)
-                - gap * (n as f32 - 1.0))
-                / n as f32;
-            let y0 = paper.top() + preview.margin_top * scale;
-            let y1 = paper.bottom() - (preview.margin_bottom + FOOTER) * scale;
+        for span in &page.column_rules {
+            let n = span.columns.max(2) as usize;
+            let gap = span.col_gap;
+            let col_w = ((pw - m_left - m_right) - gap * (n as f32 - 1.0)) / n as f32;
+            let y0 = paper.top() + (m_top + span.y_top) * scale;
+            let y1 = paper.top() + (m_top + span.y_bottom) * scale;
             for k in 1..n {
-                let rx = preview.margin_left + k as f32 * (col_w + gap) - gap * 0.5;
+                let rx = m_left + k as f32 * (col_w + gap) - gap * 0.5;
                 let px = paper.left() + rx * scale;
                 clip.line_segment(
                     [Pos2::new(px, y0), Pos2::new(px, y1)],
@@ -2385,8 +3001,8 @@ pub fn draw(
         // Footnote separator rule and footnote lines (delicate 0.4pt hairline).
         if let Some((rule_y, x0, x1)) = page.footnote_rule {
             let ry = paper.top() + rule_y * scale;
-            let rx0 = paper.left() + (preview.margin_left + x0) * scale;
-            let rx1 = paper.left() + (preview.margin_left + x1) * scale;
+            let rx0 = paper.left() + (m_left + x0) * scale;
+            let rx1 = paper.left() + (m_left + x1) * scale;
             clip.line_segment(
                 [Pos2::new(rx0, ry), Pos2::new(rx1, ry)],
                 Stroke::new((0.4 * scale).max(0.45), pal.paper_ink),
@@ -2394,7 +3010,7 @@ pub fn draw(
         }
         for fl in &page.footnote_lines {
             let fy = paper.top() + fl.y_from_top * scale;
-            let base_x = paper.left() + preview.margin_left * scale;
+            let base_x = paper.left() + m_left * scale;
             if let Some(prefix) = &fl.prefix {
                 clip.text(
                     Pos2::new(base_x, fy),
@@ -2437,11 +3053,11 @@ pub fn draw(
             let my = paper.top() + mt.y_from_top * scale;
             let (mx, align2) = match mt.align {
                 Align::Left | Align::Full => {
-                    (paper.left() + preview.margin_left * scale, Align2::LEFT_TOP)
+                    (paper.left() + m_left * scale, Align2::LEFT_TOP)
                 }
                 Align::Center => (paper.center().x, Align2::CENTER_TOP),
                 Align::Right => (
-                    paper.right() - preview.margin_right * scale,
+                    paper.right() - m_right * scale,
                     Align2::RIGHT_TOP,
                 ),
             };
@@ -2450,9 +3066,9 @@ pub fn draw(
                 let fam = theme::urw_family(preview.base_font, style);
                 let w = measure_part_screen_width(ctx, picked, &fam, &mt.text, mt.size, 0.0, scale);
                 let mx = match mt.align {
-                    Align::Left | Align::Full => paper.left() + preview.margin_left * scale,
+                    Align::Left | Align::Full => paper.left() + m_left * scale,
                     Align::Center => paper.center().x - w * 0.5,
-                    Align::Right => paper.right() - preview.margin_right * scale - w,
+                    Align::Right => paper.right() - m_right * scale - w,
                 };
                 draw_part_text(
                     ctx,
@@ -2464,6 +3080,7 @@ pub fn draw(
                     0.0,
                     Stroke::NONE,
                     Stroke::NONE,
+                    false,
                     color,
                     mx,
                     my,
@@ -2499,11 +3116,11 @@ pub fn draw(
 }
 
 
-fn view_scale(preview: &Preview, area: Rect, zoom: u8) -> f32 {
-    let fit_page = ((area.width() - 80.0) / preview.paper_w)
-        .min((area.height() - 40.0) / preview.paper_h)
+fn view_scale_for(paper_w: f32, paper_h: f32, area: Rect, zoom: u8) -> f32 {
+    let fit_page = ((area.width() - 80.0) / paper_w)
+        .min((area.height() - 40.0) / paper_h)
         .clamp(0.2, 1.25);
-    let fit_width = ((area.width() - 80.0) / preview.paper_w).clamp(0.2, 2.5);
+    let fit_width = ((area.width() - 80.0) / paper_w).clamp(0.2, 2.5);
     // "100%" is the page at its real physical size: a PDF point is 1/72
     // inch, while an egui point is 1/96 inch.
     let actual: f32 = 4.0 / 3.0;
@@ -2516,8 +3133,16 @@ fn view_scale(preview: &Preview, area: Rect, zoom: u8) -> f32 {
 
 /// How far the page can scroll at this zoom, so the caller can clamp input.
 pub fn scroll_max(preview: &Preview, area: Rect, zoom: u8) -> f32 {
-    let scale = view_scale(preview, area, zoom);
+    let scale = view_scale_for(preview.paper_w, preview.paper_h, area, zoom);
     (preview.paper_h * scale - (area.height() - 12.0).max(10.0)).max(0.0)
+}
+
+fn ink_color(style: Style, pal: &Palette) -> Color32 {
+    if style.redline {
+        model::PrintColor::Red.paper_color(pal.paper_ink)
+    } else {
+        style.color.paper_color(pal.paper_ink)
+    }
 }
 
 fn text_format(style: Style, preview: &Preview, scale: f32, pal: &Palette) -> egui::TextFormat {
@@ -2566,7 +3191,14 @@ fn text_has_composed_fraction(picked_idx: usize, text: &str) -> bool {
 
 fn runs_need_parts(runs: &[Run], preview: &Preview) -> bool {
     runs.iter().any(|r| {
-        if r.style.superscript || r.style.subscript || r.style.small_caps {
+        if r.style.superscript
+            || r.style.subscript
+            || r.style.small_caps
+            || r.style.double_underline
+            || r.style.redline
+            || r.style.color != model::PrintColor::Default
+            || r.text.contains('\u{00A0}')
+        {
             return true;
         }
         let picked_idx = theme::urw_pick(r.style.font.unwrap_or(preview.base_font), r.style);
@@ -2656,6 +3288,7 @@ fn draw_part_text(
     tracking: f32,
     underline: Stroke,
     strikethrough: Stroke,
+    double_underline: bool,
     color: Color32,
     x: f32,
     y: f32,
@@ -2669,14 +3302,19 @@ fn draw_part_text(
     for (idx, piece) in pieces.into_iter().enumerate() {
         match piece {
             TextPiece::Plain(buf) => {
+                let draw_buf = if buf.contains('\u{00A0}') {
+                    buf.replace('\u{00A0}', " ")
+                } else {
+                    buf
+                };
                 let mut job = egui::text::LayoutJob::default();
                 job.append(
-                    &buf,
+                    &draw_buf,
                     0.0,
                     egui::TextFormat {
                         font_id: fid.clone(),
                         color,
-                        underline,
+                        underline: if double_underline { Stroke::NONE } else { underline },
                         strikethrough,
                         extra_letter_spacing: tracking * scale,
                         ..Default::default()
@@ -2685,6 +3323,13 @@ fn draw_part_text(
                 let galley = ctx.fonts(|f| f.layout_job(job));
                 let gw = galley.size().x;
                 clip.galley(Pos2::new(cx, y), galley, color);
+                if double_underline && gw > 0.0 {
+                    let s = Stroke::new((pt * scale * 0.048).max(0.55), color);
+                    let uy1 = y + row_h * 0.90;
+                    let uy2 = uy1 + (1.8 * scale).max(1.4);
+                    clip.line_segment([Pos2::new(cx, uy1), Pos2::new(cx + gw, uy1)], s);
+                    clip.line_segment([Pos2::new(cx, uy2), Pos2::new(cx + gw, uy2)], s);
+                }
                 cx += gw;
             }
             TextPiece::Fraction(cf) => {
@@ -2703,13 +3348,24 @@ fn draw_part_text(
                     digit_fid.clone(),
                     color,
                 );
-                clip.text(
-                    Pos2::new(cx + cf.slash_dx * scale, slash_y),
-                    Align2::LEFT_TOP,
-                    cf.slash,
-                    slash_fid,
-                    color,
-                );
+                if let Some(sl) = cf.slash_line {
+                    let base_y = y + row_h * 0.81;
+                    clip.line_segment(
+                        [
+                            Pos2::new(cx + sl.x0 * scale, base_y - sl.y0 * scale),
+                            Pos2::new(cx + sl.x1 * scale, base_y - sl.y1 * scale),
+                        ],
+                        Stroke::new((sl.stroke_pt * scale).max(0.85), color),
+                    );
+                } else {
+                    clip.text(
+                        Pos2::new(cx + cf.slash_dx * scale, slash_y),
+                        Align2::LEFT_TOP,
+                        cf.slash,
+                        slash_fid,
+                        color,
+                    );
+                }
                 if let Some(step) = cf.mono_den_step {
                     for (k, dch) in cf.den.chars().enumerate() {
                         clip.text(
@@ -2729,7 +3385,13 @@ fn draw_part_text(
                         color,
                     );
                 }
-                if underline != Stroke::NONE {
+                if double_underline {
+                    let s = Stroke::new((pt * scale * 0.048).max(0.55), color);
+                    let uy1 = y + row_h * 0.90;
+                    let uy2 = uy1 + (1.8 * scale).max(1.4);
+                    clip.line_segment([Pos2::new(cx, uy1), Pos2::new(cx + fw, uy1)], s);
+                    clip.line_segment([Pos2::new(cx, uy2), Pos2::new(cx + fw, uy2)], s);
+                } else if underline != Stroke::NONE {
                     let uy = y + row_h * 0.92;
                     clip.line_segment([Pos2::new(cx, uy), Pos2::new(cx + fw, uy)], underline);
                 }
@@ -2792,13 +3454,14 @@ fn draw_simple_galley(
         for p in parts {
             cx += p.pre_gap * scale;
             let s_pt = p.pt * scale;
+            let col = ink_color(p.style, pal);
             let underline = if p.style.underline {
-                Stroke::new((preview.size * scale * 0.055).max(0.6), pal.paper_ink)
+                Stroke::new((preview.size * scale * 0.055).max(0.6), col)
             } else {
                 Stroke::NONE
             };
             let strikethrough = if p.style.strikeout {
-                Stroke::new((preview.size * scale * 0.055).max(0.6), pal.paper_ink)
+                Stroke::new((preview.size * scale * 0.055).max(0.6), col)
             } else {
                 Stroke::NONE
             };
@@ -2820,7 +3483,8 @@ fn draw_simple_galley(
                 p.tracking,
                 underline,
                 strikethrough,
-                pal.paper_ink,
+                p.style.double_underline,
+                col,
                 cx,
                 y + dy,
                 scale,
@@ -2909,13 +3573,19 @@ fn draw_justified_line(
 
     let mut cx = x;
     for (run, &rw) in parts.leading.iter().zip(&leading_run_ws) {
-        if run.style.underline && rw > 0.0 {
+        let s = Stroke::new((preview.size * scale * 0.055).max(0.6), ink_color(run.style, pal));
+        if run.style.double_underline && rw > 0.0 {
             let ul_y = run_ul_y(run.style);
-            clip.line_segment([Pos2::new(cx, ul_y), Pos2::new(cx + rw, ul_y)], ul_stroke);
+            let off = (1.8 * scale).max(1.4);
+            clip.line_segment([Pos2::new(cx, ul_y - off), Pos2::new(cx + rw, ul_y - off)], s);
+            clip.line_segment([Pos2::new(cx, ul_y), Pos2::new(cx + rw, ul_y)], s);
+        } else if run.style.underline && rw > 0.0 {
+            let ul_y = run_ul_y(run.style);
+            clip.line_segment([Pos2::new(cx, ul_y), Pos2::new(cx + rw, ul_y)], s);
         }
         if run.style.strikeout && rw > 0.0 {
             let sy = run_st_y(run.style);
-            clip.line_segment([Pos2::new(cx, sy), Pos2::new(cx + rw, sy)], ul_stroke);
+            clip.line_segment([Pos2::new(cx, sy), Pos2::new(cx + rw, sy)], s);
         }
         cx += rw;
     }
@@ -2943,18 +3613,24 @@ fn draw_justified_line(
                 } else {
                     paint_gap / gap_runs.len().max(1) as f32
                 };
-                if run.style.underline && share > 0.0 {
+                let s = Stroke::new((preview.size * scale * 0.055).max(0.6), ink_color(run.style, pal));
+                if run.style.double_underline && share > 0.0 {
+                    let ul_y = run_ul_y(run.style);
+                    let off = (1.8 * scale).max(1.4);
+                    clip.line_segment([Pos2::new(gx, ul_y - off), Pos2::new(gx + share, ul_y - off)], s);
+                    clip.line_segment([Pos2::new(gx, ul_y), Pos2::new(gx + share, ul_y)], s);
+                } else if run.style.underline && share > 0.0 {
                     let ul_y = run_ul_y(run.style);
                     clip.line_segment(
                         [Pos2::new(gx, ul_y), Pos2::new(gx + share, ul_y)],
-                        ul_stroke,
+                        s,
                     );
                 }
                 if run.style.strikeout && share > 0.0 {
                     let sy = run_st_y(run.style);
                     clip.line_segment(
                         [Pos2::new(gx, sy), Pos2::new(gx + share, sy)],
-                        ul_stroke,
+                        s,
                     );
                 }
                 gx += share;
@@ -2962,6 +3638,7 @@ fn draw_justified_line(
             cx += paint_gap;
         }
     }
+    let _ = ul_stroke;
 }
 
 #[cfg(test)]
@@ -3494,5 +4171,115 @@ mod tests {
             "dingbat run lost its font"
         );
         assert!(line.runs[0].width > 0.0, "dingbat run measured as zero width");
+    }
+
+    #[test]
+    fn hyphenation_soft_hyphen_and_nbsp_in_preview() {
+        let mut d = Doc::new("HY.ODT");
+        d.columns = 3;
+        d.hyphenation = true;
+        let long_text = "Extraordinary documentation architecture configuration justification typography hyphenation paragraph compatibility implementation.";
+        d.insert_text(long_text, Style::default());
+        let prev = build_for_test(&d);
+        let joined: Vec<String> = prev.pages[0]
+            .text_lines()
+            .map(|l| l.runs.iter().map(|r| r.text.as_str()).collect::<String>())
+            .collect();
+        assert!(
+            joined.iter().any(|l| l.ends_with('-')),
+            "expected at least one hyphenated line in narrow 3-col layout: {joined:?}"
+        );
+
+        // Soft hyphen breaks when needed and disappears otherwise.
+        let mut ds = Doc::new("SHY.ODT");
+        ds.insert_text("super\u{00AD}califragilistic", Style::default());
+        let ps = build_for_test(&ds);
+        let text: String = ps.pages[0]
+            .text_lines()
+            .flat_map(|l| l.runs.iter().map(|r| r.text.as_str()))
+            .collect();
+        assert!(!text.contains('\u{00AD}'), "soft hyphen should be invisible: {text:?}");
+
+        // NBSP stays inside a word in split_justified_runs (never creates a stretchable gap).
+        let nb_runs = vec![Run {
+            text: "Figure\u{00A0}1 shows it".to_string(),
+            style: Style::default(),
+            width: 100.0,
+        }];
+        let parts = split_justified_runs(&nb_runs, |s, _| s.len() as f32 * 5.0);
+        assert_eq!(parts.words.len(), 3, "NBSP must keep Figure\\u{{00A0}}1 as one word");
+        assert!(parts.words[0][0].text.contains('\u{00A0}'));
+    }
+
+    #[test]
+    fn section_break_changes_page_dimensions_and_columns_mid_document() {
+        let mut d = Doc::from_plain("SEC.ODT", "Page one portrait.\nPage two landscape.\nMid column one.\n");
+        d.paras[1].section = Some(model::SectionBreak {
+            landscape: Some(true),
+            ..Default::default()
+        });
+        d.paras[2].section = Some(model::SectionBreak {
+            columns: Some(2),
+            column_rule: Some(true),
+            ..Default::default()
+        });
+        let prev = build_for_test(&d);
+        assert_eq!(prev.pages.len(), 2);
+        assert!(prev.pages[0].paper_w < prev.pages[0].paper_h, "page 1 should be portrait");
+        assert!(prev.pages[1].paper_w > prev.pages[1].paper_h, "page 2 should be landscape");
+        assert!(!prev.pages[1].column_rules.is_empty(), "page 2 should record column rule span");
+    }
+
+    #[test]
+    fn center_page_double_indent_and_block_protect() {
+        let mut d = Doc::from_plain("FLOW.ODT", "Centered Title\n");
+        d.paras[0].center_page = true;
+        let prev = build_for_test(&d);
+        let first_y = match &prev.pages[0].items[0] {
+            PageItem::Text { y, .. } => *y,
+            _ => panic!("expected text line"),
+        };
+        assert!(first_y > 200.0, "centered page line should shift downward, got y={first_y}");
+
+        let mut di = Doc::from_plain("DI.ODT", &"Word ".repeat(40));
+        di.paras[0].indent = 5;
+        di.paras[0].right_indent = 5;
+        let dip = build_for_test(&di);
+        let first_line = dip.pages[0].text_lines().next().unwrap();
+        assert!((first_line.indent - 36.0).abs() < 0.1);
+        assert!(first_line.flow_w < dip.paper_w - dip.margin_left - dip.margin_right - 30.0);
+
+        let mut bp = Doc::new("BP.ODT");
+        for i in 0..42 {
+            if i > 0 {
+                bp.paras.push(model::Para::default());
+            }
+            bp.paras[i].chars = format!("Filler line {i}")
+                .chars()
+                .map(|c| Ch { c, style: Style::default() })
+                .collect();
+        }
+        let p_start = bp.paras.len();
+        for i in 0..6 {
+            bp.paras.push(model::Para {
+                chars: format!("Protected line {i}")
+                    .chars()
+                    .map(|c| Ch { c, style: Style::default() })
+                    .collect(),
+                keep_together: true,
+                keep_with_next: i < 5,
+                ..model::Para::default()
+            });
+        }
+        let bpp = build_for_test(&bp);
+        assert!(bpp.pages.len() >= 2);
+        let prot_page = bpp.page_for_pos(Pos::new(p_start, 0));
+        for i in 0..6 {
+            assert_eq!(
+                bpp.page_for_pos(Pos::new(p_start + i, 0)),
+                prot_page,
+                "protected group split across pages at item {i}"
+            );
+        }
     }
 }

@@ -6,14 +6,208 @@ use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default)]
+pub enum PrintColor {
+    #[default]
+    Default,
+    Red,
+    Blue,
+    Green,
+    Navy,
+    Burgundy,
+    Forest,
+    Brown,
+    Purple,
+    Teal,
+    Orange,
+    Gray,
+}
+
+impl PrintColor {
+    pub const ALL: [PrintColor; 12] = [
+        PrintColor::Default,
+        PrintColor::Red,
+        PrintColor::Blue,
+        PrintColor::Green,
+        PrintColor::Navy,
+        PrintColor::Burgundy,
+        PrintColor::Forest,
+        PrintColor::Brown,
+        PrintColor::Purple,
+        PrintColor::Teal,
+        PrintColor::Orange,
+        PrintColor::Gray,
+    ];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            PrintColor::Default => "Default",
+            PrintColor::Red => "Red",
+            PrintColor::Blue => "Blue",
+            PrintColor::Green => "Green",
+            PrintColor::Navy => "Navy",
+            PrintColor::Burgundy => "Burgundy",
+            PrintColor::Forest => "Forest",
+            PrintColor::Brown => "Brown",
+            PrintColor::Purple => "Purple",
+            PrintColor::Teal => "Teal",
+            PrintColor::Orange => "Orange",
+            PrintColor::Gray => "Gray",
+        }
+    }
+
+    pub fn code(self) -> &'static str {
+        match self {
+            PrintColor::Default => "default",
+            PrintColor::Red => "red",
+            PrintColor::Blue => "blue",
+            PrintColor::Green => "green",
+            PrintColor::Navy => "navy",
+            PrintColor::Burgundy => "burgundy",
+            PrintColor::Forest => "forest",
+            PrintColor::Brown => "brown",
+            PrintColor::Purple => "purple",
+            PrintColor::Teal => "teal",
+            PrintColor::Orange => "orange",
+            PrintColor::Gray => "gray",
+        }
+    }
+
+    pub fn from_code(s: &str) -> Option<Self> {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "" | "default" | "none" | "-" => Some(PrintColor::Default),
+            "red" => Some(PrintColor::Red),
+            "blue" => Some(PrintColor::Blue),
+            "green" => Some(PrintColor::Green),
+            "navy" => Some(PrintColor::Navy),
+            "burgundy" => Some(PrintColor::Burgundy),
+            "forest" => Some(PrintColor::Forest),
+            "brown" => Some(PrintColor::Brown),
+            "purple" => Some(PrintColor::Purple),
+            "teal" => Some(PrintColor::Teal),
+            "orange" => Some(PrintColor::Orange),
+            "gray" | "grey" => Some(PrintColor::Gray),
+            _ => None,
+        }
+    }
+
+    pub fn hex(self) -> &'static str {
+        match self {
+            PrintColor::Default => "#1f1f26",
+            PrintColor::Red => "#b81d24",
+            PrintColor::Blue => "#1b4f9c",
+            PrintColor::Green => "#1e7a3a",
+            PrintColor::Navy => "#182d5e",
+            PrintColor::Burgundy => "#7a1c38",
+            PrintColor::Forest => "#1d5232",
+            PrintColor::Brown => "#6e411e",
+            PrintColor::Purple => "#5e2b8c",
+            PrintColor::Teal => "#126b73",
+            PrintColor::Orange => "#c45a11",
+            PrintColor::Gray => "#5a5e66",
+        }
+    }
+
+    pub fn rgb_u8(self) -> (u8, u8, u8) {
+        match self {
+            PrintColor::Default => (0x1f, 0x1f, 0x26),
+            PrintColor::Red => (0xb8, 0x1d, 0x24),
+            PrintColor::Blue => (0x1b, 0x4f, 0x9c),
+            PrintColor::Green => (0x1e, 0x7a, 0x3a),
+            PrintColor::Navy => (0x18, 0x2d, 0x5e),
+            PrintColor::Burgundy => (0x7a, 0x1c, 0x38),
+            PrintColor::Forest => (0x1d, 0x52, 0x32),
+            PrintColor::Brown => (0x6e, 0x41, 0x1e),
+            PrintColor::Purple => (0x5e, 0x2b, 0x8c),
+            PrintColor::Teal => (0x12, 0x6b, 0x73),
+            PrintColor::Orange => (0xc4, 0x5a, 0x11),
+            PrintColor::Gray => (0x5a, 0x5e, 0x66),
+        }
+    }
+
+    pub fn from_hex(s: &str) -> Option<Self> {
+        let h = s.trim().trim_start_matches('#');
+        if h.len() != 6 {
+            return None;
+        }
+        let r = u8::from_str_radix(&h[0..2], 16).ok()?;
+        let g = u8::from_str_radix(&h[2..4], 16).ok()?;
+        let b = u8::from_str_radix(&h[4..6], 16).ok()?;
+        // Skip near-black ink colors so standard black text stays Default.
+        if r < 40 && g < 40 && b < 45 {
+            return Some(PrintColor::Default);
+        }
+        let mut best = PrintColor::Default;
+        let mut best_dist = i32::MAX;
+        for c in Self::ALL.into_iter().skip(1) {
+            let (cr, cg, cb) = c.rgb_u8();
+            let dr = r as i32 - cr as i32;
+            let dg = g as i32 - cg as i32;
+            let db = b as i32 - cb as i32;
+            let d = dr * dr + dg * dg + db * db;
+            if d < best_dist {
+                best_dist = d;
+                best = c;
+            }
+        }
+        Some(best)
+    }
+
+    pub fn pdf_rgb(self) -> (f32, f32, f32) {
+        if self == PrintColor::Default {
+            return (0.12, 0.12, 0.15);
+        }
+        let (r, g, b) = self.rgb_u8();
+        (r as f32 / 255.0, g as f32 / 255.0, b as f32 / 255.0)
+    }
+
+    pub fn paper_color(self, fallback: eframe::egui::Color32) -> eframe::egui::Color32 {
+        if self == PrintColor::Default {
+            fallback
+        } else {
+            let (r, g, b) = self.rgb_u8();
+            eframe::egui::Color32::from_rgb(r, g, b)
+        }
+    }
+
+    pub fn editor_color(self, pal: &crate::theme::Palette) -> eframe::egui::Color32 {
+        if self == PrintColor::Default {
+            return pal.fg;
+        }
+        // Check whether the editor background is light (Paper theme) or dark.
+        let bg_lum = pal.bg.r() as u32 * 299 + pal.bg.g() as u32 * 587 + pal.bg.b() as u32 * 114;
+        if bg_lum > 140_000 {
+            return self.paper_color(pal.fg);
+        }
+        let (r, g, b) = match self {
+            PrintColor::Default => unreachable!(),
+            PrintColor::Red => (255, 118, 122),
+            PrintColor::Blue => (125, 185, 255),
+            PrintColor::Green => (118, 230, 148),
+            PrintColor::Navy => (150, 175, 255),
+            PrintColor::Burgundy => (240, 130, 165),
+            PrintColor::Forest => (108, 208, 150),
+            PrintColor::Brown => (224, 176, 128),
+            PrintColor::Purple => (206, 158, 255),
+            PrintColor::Teal => (110, 224, 230),
+            PrintColor::Orange => (255, 178, 102),
+            PrintColor::Gray => (182, 188, 198),
+        };
+        eframe::egui::Color32::from_rgb(r, g, b)
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default)]
 pub struct Style {
     pub bold: bool,
     pub underline: bool,
+    pub double_underline: bool,
     pub italic: bool,
     pub superscript: bool,
     pub subscript: bool,
     pub strikeout: bool,
     pub small_caps: bool,
+    pub redline: bool,
+    pub color: PrintColor,
     /// Explicit font override index into `theme::URW_FACES`. If `None`,
     /// inherits the document's `base_font`.
     pub font: Option<usize>,
@@ -29,22 +223,31 @@ pub fn merge_style(base: Style, ch: Style) -> Style {
     Style {
         bold: base.bold || ch.bold,
         underline: base.underline || ch.underline,
+        double_underline: base.double_underline || ch.double_underline,
         italic: base.italic || ch.italic,
         superscript: base.superscript || ch.superscript,
         subscript: base.subscript || ch.subscript,
         strikeout: base.strikeout || ch.strikeout,
         small_caps: base.small_caps || ch.small_caps,
+        redline: base.redline || ch.redline,
+        color: if ch.color != PrintColor::Default {
+            ch.color
+        } else {
+            base.color
+        },
         font: ch.font.or(base.font),
         size: ch.size.or(base.size),
     }
 }
 
 // ---------------------------------------------------------------------------
-// Footnote inline anchors (Unicode Private Use Area)
+// Footnote & endnote inline anchors (Unicode Private Use Area)
 // ---------------------------------------------------------------------------
 
 pub const FOOTNOTE_PUA_BASE: u32 = 0xE000;
 pub const FOOTNOTE_PUA_MAX: u32 = 0xEFFF;
+pub const ENDNOTE_PUA_BASE: u32 = 0xF000;
+pub const ENDNOTE_PUA_MAX: u32 = 0xF3FF;
 
 pub fn footnote_char(id: u32) -> char {
     let clamped = id.clamp(1, FOOTNOTE_PUA_MAX - FOOTNOTE_PUA_BASE);
@@ -58,6 +261,24 @@ pub fn footnote_id_of(c: char) -> Option<u32> {
     } else {
         None
     }
+}
+
+pub fn endnote_char(id: u32) -> char {
+    let clamped = id.clamp(1, ENDNOTE_PUA_MAX - ENDNOTE_PUA_BASE);
+    char::from_u32(ENDNOTE_PUA_BASE + clamped).unwrap_or('\u{F001}')
+}
+
+pub fn endnote_id_of(c: char) -> Option<u32> {
+    let cp = c as u32;
+    if cp > ENDNOTE_PUA_BASE && cp <= ENDNOTE_PUA_MAX {
+        Some(cp - ENDNOTE_PUA_BASE)
+    } else {
+        None
+    }
+}
+
+pub fn is_note_char(c: char) -> bool {
+    footnote_id_of(c).is_some() || endnote_id_of(c).is_some()
 }
 
 // ---------------------------------------------------------------------------
@@ -646,6 +867,86 @@ pub struct Footnote {
     pub text: String,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct EndnoteOptions {
+    pub start_num: u32,
+    pub style: PageNumStyle,
+    pub heading: String,
+    pub new_page: bool,
+}
+
+impl Default for EndnoteOptions {
+    fn default() -> Self {
+        Self {
+            start_num: 1,
+            style: PageNumStyle::LowerRoman,
+            heading: "Endnotes".to_string(),
+            new_page: true,
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Mid-document section layout breaks
+// ---------------------------------------------------------------------------
+
+#[derive(Clone, Debug, PartialEq, Default)]
+pub struct SectionBreak {
+    pub paper_size: Option<PaperSize>,
+    pub landscape: Option<bool>,
+    pub margins: Option<Margins>,
+    pub spacing: Option<u8>,
+    pub columns: Option<u8>,
+    pub column_rule: Option<bool>,
+    pub center_page: Option<bool>,
+}
+
+impl SectionBreak {
+    pub fn is_empty(&self) -> bool {
+        self.paper_size.is_none()
+            && self.landscape.is_none()
+            && self.margins.is_none()
+            && self.spacing.is_none()
+            && self.columns.is_none()
+            && self.column_rule.is_none()
+            && self.center_page.is_none()
+    }
+
+    pub fn starts_new_page(&self) -> bool {
+        self.paper_size.is_some() || self.landscape.is_some() || self.margins.is_some()
+    }
+
+    pub fn summary(&self) -> String {
+        let mut parts: Vec<String> = Vec::new();
+        if let Some(ps) = self.paper_size {
+            parts.push(ps.code().to_string());
+        }
+        if let Some(land) = self.landscape {
+            parts.push(if land { "Landscape" } else { "Portrait" }.to_string());
+        }
+        if let Some(m) = self.margins {
+            parts.push(format!("{:.2}/{:.2}/{:.2}/{:.2}\"", m.top, m.bottom, m.left, m.right));
+        }
+        if let Some(sp) = self.spacing {
+            parts.push(format!("{}%", sp));
+        }
+        if let Some(c) = self.columns {
+            parts.push(format!("{}col", c));
+        }
+        if let Some(r) = self.column_rule {
+            parts.push(if r { "Rule" } else { "NoRule" }.to_string());
+        }
+        if let Some(cp) = self.center_page {
+            parts.push(if cp { "CenterPg" } else { "TopPg" }.to_string());
+        }
+        if parts.is_empty() {
+            "Inherit".to_string()
+        } else {
+            parts.join(" ")
+        }
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Named paragraph styles
 // ---------------------------------------------------------------------------
@@ -657,9 +958,12 @@ pub struct DocStyle {
     pub size: Option<u8>,
     pub bold: bool,
     pub underline: bool,
+    pub double_underline: bool,
     pub italic: bool,
     pub small_caps: bool,
     pub strikeout: bool,
+    pub redline: bool,
+    pub color: PrintColor,
     pub align: Option<Align>,
     pub indent: Option<u16>,
     pub space_after: Option<u8>,
@@ -675,9 +979,12 @@ impl DocStyle {
                 size: Some(18),
                 bold: true,
                 underline: false,
+                double_underline: false,
                 italic: false,
                 small_caps: false,
                 strikeout: false,
+                redline: false,
+                color: PrintColor::Default,
                 align: Some(Align::Center),
                 indent: None,
                 space_after: Some(4),
@@ -689,9 +996,12 @@ impl DocStyle {
                 size: Some(16),
                 bold: true,
                 underline: false,
+                double_underline: false,
                 italic: false,
                 small_caps: false,
                 strikeout: false,
+                redline: false,
+                color: PrintColor::Default,
                 align: Some(Align::Left),
                 indent: None,
                 space_after: Some(2),
@@ -703,9 +1013,12 @@ impl DocStyle {
                 size: Some(14),
                 bold: true,
                 underline: false,
+                double_underline: false,
                 italic: false,
                 small_caps: false,
                 strikeout: false,
+                redline: false,
+                color: PrintColor::Default,
                 align: Some(Align::Left),
                 indent: None,
                 space_after: Some(2),
@@ -717,9 +1030,12 @@ impl DocStyle {
                 size: Some(12),
                 bold: true,
                 underline: false,
+                double_underline: false,
                 italic: true,
                 small_caps: false,
                 strikeout: false,
+                redline: false,
+                color: PrintColor::Default,
                 align: Some(Align::Left),
                 indent: None,
                 space_after: Some(1),
@@ -731,9 +1047,12 @@ impl DocStyle {
                 size: None,
                 bold: false,
                 underline: false,
+                double_underline: false,
                 italic: false,
                 small_caps: false,
                 strikeout: false,
+                redline: false,
+                color: PrintColor::Default,
                 align: Some(Align::Left),
                 indent: None,
                 space_after: Some(2),
@@ -745,9 +1064,12 @@ impl DocStyle {
                 size: None,
                 bold: false,
                 underline: false,
+                double_underline: false,
                 italic: true,
                 small_caps: false,
                 strikeout: false,
+                redline: false,
+                color: PrintColor::Default,
                 align: Some(Align::Left),
                 indent: Some(5),
                 space_after: Some(2),
@@ -759,9 +1081,12 @@ impl DocStyle {
                 size: Some(10),
                 bold: false,
                 underline: false,
+                double_underline: false,
                 italic: false,
                 small_caps: false,
                 strikeout: false,
+                redline: false,
+                color: PrintColor::Default,
                 align: Some(Align::Left),
                 indent: Some(4),
                 space_after: Some(2),
@@ -774,11 +1099,14 @@ impl DocStyle {
         Style {
             bold: self.bold,
             underline: self.underline,
+            double_underline: self.double_underline,
             italic: self.italic,
             superscript: false,
             subscript: false,
             strikeout: self.strikeout,
             small_caps: self.small_caps,
+            redline: self.redline,
+            color: self.color,
             font: self.font,
             size: self.size,
         }
@@ -801,11 +1129,20 @@ impl DocStyle {
         if self.underline {
             parts.push("Underline".into());
         }
+        if self.double_underline {
+            parts.push("DblUnd".into());
+        }
         if self.small_caps {
             parts.push("SmCap".into());
         }
         if self.strikeout {
             parts.push("Strike".into());
+        }
+        if self.redline {
+            parts.push("Redline".into());
+        }
+        if self.color != PrintColor::Default {
+            parts.push(self.color.name().into());
         }
         if let Some(a) = self.align {
             match a {
@@ -966,6 +1303,8 @@ pub struct Para {
     pub page_break: bool,
     /// Extra indentation in character cells.
     pub indent: u16,
+    /// Extra right-side indentation in 0.1in character cells.
+    pub right_indent: u16,
     /// Extra hanging indentation for wrapped continuation lines, in 0.1in
     /// character cells (matching the .odt margin/text-indent conversion).
     pub hanging: u16,
@@ -980,6 +1319,14 @@ pub struct Para {
     pub column_break: bool,
     /// Generated Table of Contents role (0 = normal, 1 = title, 2..=4 = entry level 1..=3).
     pub toc: u8,
+    /// Keep all lines of this paragraph together on one page.
+    pub keep_together: bool,
+    /// Keep this paragraph together with the next paragraph on one page.
+    pub keep_with_next: bool,
+    /// Center the printed page containing this paragraph vertically.
+    pub center_page: bool,
+    /// Optional mid-document section layout override starting at this paragraph.
+    pub section: Option<SectionBreak>,
 }
 
 impl Default for Para {
@@ -989,6 +1336,7 @@ impl Default for Para {
             align: Align::Left,
             page_break: false,
             indent: 0,
+            right_indent: 0,
             hanging: 0,
             space_after: 0,
             style_name: None,
@@ -996,6 +1344,10 @@ impl Default for Para {
             outline: 0,
             column_break: false,
             toc: 0,
+            keep_together: false,
+            keep_with_next: false,
+            center_page: false,
+            section: None,
         }
     }
 }
@@ -1012,14 +1364,14 @@ impl Para {
                     if ci > 0 {
                         out.push('\t');
                     }
-                    out.extend(cell.chars.iter().filter(|c| footnote_id_of(c.c).is_none()).map(|c| c.c));
+                    out.extend(cell.chars.iter().filter(|c| !is_note_char(c.c)).map(|c| c.c));
                 }
             }
             out
         } else {
             self.chars
                 .iter()
-                .filter(|c| footnote_id_of(c.c).is_none())
+                .filter(|c| !is_note_char(c.c))
                 .map(|c| c.c)
                 .collect()
         }
@@ -1318,9 +1670,12 @@ struct Snap {
     cursor: Pos,
     footnotes: Vec<Footnote>,
     next_footnote_id: u32,
+    endnotes: Vec<Footnote>,
+    next_endnote_id: u32,
     tab_stops: Vec<TabStop>,
     columns: u8,
     column_rule: bool,
+    hyphenation: bool,
     styles: Vec<DocStyle>,
     header_a: HeaderFooter,
     header_b: HeaderFooter,
@@ -1330,6 +1685,7 @@ struct Snap {
     suppress_footer_first: bool,
     page_numbering: PageNumbering,
     footnote_opts: FootnoteOptions,
+    endnote_opts: EndnoteOptions,
 }
 
 pub struct Doc {
@@ -1361,9 +1717,14 @@ pub struct Doc {
     pub columns: u8,
     /// Draw vertical rules between newspaper columns.
     pub column_rule: bool,
+    /// Enable automatic English hyphenation in Print Preview and PDF export.
+    pub hyphenation: bool,
     pub footnotes: Vec<Footnote>,
     pub next_footnote_id: u32,
     pub footnote_opts: FootnoteOptions,
+    pub endnotes: Vec<Footnote>,
+    pub next_endnote_id: u32,
+    pub endnote_opts: EndnoteOptions,
     pub styles: Vec<DocStyle>,
     pub load_warnings: Vec<String>,
     undo: Vec<Snap>,
@@ -1398,9 +1759,13 @@ impl Doc {
             tab_stops: default_tab_stops(),
             columns: 1,
             column_rule: false,
+            hyphenation: false,
             footnotes: Vec::new(),
             next_footnote_id: 1,
             footnote_opts: FootnoteOptions::default(),
+            endnotes: Vec::new(),
+            next_endnote_id: 1,
+            endnote_opts: EndnoteOptions::default(),
             styles: DocStyle::defaults(),
             load_warnings: Vec::new(),
             undo: Vec::new(),
@@ -1600,6 +1965,56 @@ impl Doc {
                     }
                 }
                 text = tail;
+            } else if let Some(spec) = raw_line.strip_prefix("\\#HYPHEN ") {
+                d.hyphenation = spec.trim() != "0";
+                text = tail;
+            } else if let Some(spec) = raw_line.strip_prefix("\\#ENOPT ") {
+                let (meta, heading) = match spec.split_once(" heading=") {
+                    Some((m, h)) => (m, Some(h)),
+                    None => (spec, None),
+                };
+                for tok in meta.split_whitespace() {
+                    if let Some(v) = tok.strip_prefix("start=") {
+                        if let Ok(n) = v.parse::<u32>() {
+                            d.endnote_opts.start_num = n.clamp(1, 9999);
+                        }
+                    } else if let Some(v) = tok.strip_prefix("style=") {
+                        if let Some(st) = PageNumStyle::from_code(v) {
+                            d.endnote_opts.style = st;
+                        }
+                    } else if let Some(v) = tok.strip_prefix("new_page=") {
+                        d.endnote_opts.new_page = v == "1";
+                    }
+                }
+                if let Some(h) = heading {
+                    d.endnote_opts.heading = unescape_header_text(h);
+                }
+                text = tail;
+            } else if let Some(spec) = raw_line.strip_prefix("\\#EN ") {
+                let (meta, body_text) = match spec.split_once(" text=") {
+                    Some((m, t)) => (m, unescape_header_text(t)),
+                    None => (spec, String::new()),
+                };
+                let mut id = 0u32;
+                for tok in meta.split_whitespace() {
+                    if let Some(v) = tok.strip_prefix("id=") {
+                        id = v.parse::<u32>().unwrap_or(0);
+                    }
+                }
+                if id > 0 && id < (ENDNOTE_PUA_MAX - ENDNOTE_PUA_BASE) {
+                    if let Some(existing) = d.endnotes.iter_mut().find(|f| f.id == id) {
+                        existing.text = body_text;
+                    } else {
+                        d.endnotes.push(Footnote {
+                            id,
+                            text: body_text,
+                        });
+                    }
+                    if id >= d.next_endnote_id {
+                        d.next_endnote_id = id + 1;
+                    }
+                }
+                text = tail;
             } else if let Some(spec) = raw_line.strip_prefix("\\#TABS ") {
                 let s = spec.trim();
                 if s.eq_ignore_ascii_case("none") {
@@ -1690,9 +2105,12 @@ impl Doc {
                         size: None,
                         bold: false,
                         underline: false,
+                        double_underline: false,
                         italic: false,
                         small_caps: false,
                         strikeout: false,
+                        redline: false,
+                        color: PrintColor::Default,
                         align: None,
                         indent: None,
                         space_after: None,
@@ -1711,12 +2129,20 @@ impl Doc {
                             st.bold = v == "1";
                         } else if let Some(v) = tok.strip_prefix("und=") {
                             st.underline = v == "1";
+                        } else if let Some(v) = tok.strip_prefix("dund=") {
+                            st.double_underline = v == "1";
                         } else if let Some(v) = tok.strip_prefix("ital=") {
                             st.italic = v == "1";
                         } else if let Some(v) = tok.strip_prefix("smcap=") {
                             st.small_caps = v == "1";
                         } else if let Some(v) = tok.strip_prefix("strike=") {
                             st.strikeout = v == "1";
+                        } else if let Some(v) = tok.strip_prefix("redln=") {
+                            st.redline = v == "1";
+                        } else if let Some(v) = tok.strip_prefix("color=") {
+                            if let Some(c) = PrintColor::from_code(v) {
+                                st.color = c;
+                            }
                         } else if let Some(v) = tok.strip_prefix("align=") {
                             if v != "-" {
                                 st.align = align_from_code(v);
@@ -1746,8 +2172,46 @@ impl Doc {
         let body = text.strip_suffix('\n').unwrap_or(text);
         let lines: Vec<&str> = body.split('\n').collect();
         let mut idx = 0usize;
+        let mut pending_section: Option<SectionBreak> = None;
         while idx < lines.len() {
             let line = lines[idx].trim_end_matches('\r');
+            if let Some(spec) = line.strip_prefix("\\#SECTION ") {
+                let mut sec = SectionBreak::default();
+                for tok in spec.split_whitespace() {
+                    if let Some(v) = tok.strip_prefix("paper=") {
+                        sec.paper_size = PaperSize::from_code(v);
+                    } else if let Some(v) = tok.strip_prefix("orient=") {
+                        sec.landscape = Some(v.eq_ignore_ascii_case("landscape"));
+                    } else if let Some(v) = tok.strip_prefix("margins=") {
+                        let nums: Vec<f32> = v
+                            .split(',')
+                            .filter_map(|n| n.parse::<f32>().ok())
+                            .map(|m| m.clamp(0.25, 3.0))
+                            .collect();
+                        if nums.len() == 4 {
+                            sec.margins = Some(Margins {
+                                top: nums[0],
+                                bottom: nums[1],
+                                left: nums[2],
+                                right: nums[3],
+                            });
+                        }
+                    } else if let Some(v) = tok.strip_prefix("spacing=") {
+                        sec.spacing = v.parse::<u8>().ok().map(|s| s.clamp(100, 200));
+                    } else if let Some(v) = tok.strip_prefix("cols=") {
+                        sec.columns = v.parse::<u8>().ok().map(|c| c.clamp(1, 4));
+                    } else if let Some(v) = tok.strip_prefix("rule=") {
+                        sec.column_rule = Some(v == "1");
+                    } else if let Some(v) = tok.strip_prefix("center_page=") {
+                        sec.center_page = Some(v == "1");
+                    }
+                }
+                if !sec.is_empty() {
+                    pending_section = Some(sec);
+                }
+                idx += 1;
+                continue;
+            }
             if let Some(spec) = line.strip_prefix("\\#TABLE ") {
                 let mut cols = 2usize;
                 let mut col_widths: Vec<u16> = Vec::new();
@@ -1792,8 +2256,11 @@ impl Doc {
                             if cl == "\\#ROW" || cl == "\\#ENDTABLE" {
                                 break;
                             }
-                            let (chars, align, _, _, _, _, _, _, _, _) = parse_styled_line(cl, true);
-                            row_cells.push(TableCell { chars, align });
+                            let parsed = parse_styled_line(cl, true);
+                            row_cells.push(TableCell {
+                                chars: parsed.chars,
+                                align: parsed.align,
+                            });
                             idx += 1;
                         }
                         while row_cells.len() < cols {
@@ -1820,35 +2287,30 @@ impl Doc {
                         borders,
                         header_rule,
                     }),
+                    section: pending_section.take(),
                     ..Default::default()
                 });
                 continue;
             }
 
-            let (
-                chars,
-                align,
-                page_break,
-                indent,
-                hanging,
-                space_after,
-                style_name,
-                outline,
-                column_break,
-                toc,
-            ) = parse_styled_line(line, false);
+            let parsed = parse_styled_line(line, false);
             d.paras.push(Para {
-                chars,
-                align,
-                page_break,
-                indent,
-                hanging,
-                space_after,
-                style_name,
+                chars: parsed.chars,
+                align: parsed.align,
+                page_break: parsed.page_break,
+                indent: parsed.indent,
+                right_indent: parsed.right_indent,
+                hanging: parsed.hanging,
+                space_after: parsed.space_after,
+                style_name: parsed.style_name,
                 table: None,
-                outline,
-                column_break,
-                toc,
+                outline: parsed.outline,
+                column_break: parsed.column_break,
+                toc: parsed.toc,
+                keep_together: parsed.keep_together,
+                keep_with_next: parsed.keep_with_next,
+                center_page: parsed.center_page,
+                section: pending_section.take(),
             });
             idx += 1;
         }
@@ -1939,6 +2401,9 @@ impl Doc {
                 if self.column_rule { 1 } else { 0 }
             ));
         }
+        if self.hyphenation {
+            out.push_str("\\#HYPHEN 1\n");
+        }
         let any_styled_para = self.paras.iter().any(|p| p.style_name.is_some());
         if self.styles != DocStyle::defaults() || any_styled_para {
             for st in &self.styles {
@@ -1959,8 +2424,15 @@ impl Doc {
                     .space_after
                     .map(|v| v.to_string())
                     .unwrap_or_else(|| "-".to_string());
+                let dund_part = if st.double_underline { " dund=1" } else { "" };
+                let redln_part = if st.redline { " redln=1" } else { "" };
+                let color_part = if st.color != PrintColor::Default {
+                    format!(" color={}", st.color.code())
+                } else {
+                    String::new()
+                };
                 out.push_str(&format!(
-                    "\\#STYLE font={} size={} bold={} und={} ital={} smcap={} strike={} align={} indent={} space={} pagebreak={} name={}\n",
+                    "\\#STYLE font={} size={} bold={} und={} ital={} smcap={} strike={}{}{}{} align={} indent={} space={} pagebreak={} name={}\n",
                     font_s,
                     size_s,
                     if st.bold { 1 } else { 0 },
@@ -1968,6 +2440,9 @@ impl Doc {
                     if st.italic { 1 } else { 0 },
                     if st.small_caps { 1 } else { 0 },
                     if st.strikeout { 1 } else { 0 },
+                    dund_part,
+                    redln_part,
+                    color_part,
                     align_s,
                     ind_s,
                     sp_s,
@@ -1995,7 +2470,56 @@ impl Doc {
                 ));
             }
         }
+        if self.endnote_opts != EndnoteOptions::default() {
+            let eo = &self.endnote_opts;
+            out.push_str(&format!(
+                "\\#ENOPT start={} style={} new_page={} heading={}\n",
+                eo.start_num,
+                eo.style.code(),
+                if eo.new_page { 1 } else { 0 },
+                escape_header_text(&eo.heading),
+            ));
+        }
+        for (id, _) in self.endnote_order() {
+            if let Some(en_item) = self.endnote_by_id(id) {
+                out.push_str(&format!(
+                    "\\#EN id={} text={}\n",
+                    en_item.id,
+                    escape_header_text(&en_item.text),
+                ));
+            }
+        }
         for p in &self.paras {
+            if let Some(sec) = &p.section {
+                if !sec.is_empty() {
+                    let mut toks = Vec::new();
+                    if let Some(ps) = sec.paper_size {
+                        toks.push(format!("paper={}", ps.code()));
+                    }
+                    if let Some(land) = sec.landscape {
+                        toks.push(format!("orient={}", if land { "landscape" } else { "portrait" }));
+                    }
+                    if let Some(m) = sec.margins {
+                        toks.push(format!(
+                            "margins={:.2},{:.2},{:.2},{:.2}",
+                            m.top, m.bottom, m.left, m.right
+                        ));
+                    }
+                    if let Some(sp) = sec.spacing {
+                        toks.push(format!("spacing={}", sp));
+                    }
+                    if let Some(c) = sec.columns {
+                        toks.push(format!("cols={}", c));
+                    }
+                    if let Some(r) = sec.column_rule {
+                        toks.push(format!("rule={}", if r { 1 } else { 0 }));
+                    }
+                    if let Some(cp) = sec.center_page {
+                        toks.push(format!("center_page={}", if cp { 1 } else { 0 }));
+                    }
+                    out.push_str(&format!("\\#SECTION {}\n", toks.join(" ")));
+                }
+            }
             if let Some(table) = &p.table {
                 let widths = table
                     .col_widths
@@ -2021,11 +2545,15 @@ impl Doc {
                             0,
                             0,
                             0,
+                            0,
                             None,
                             true,
                             0,
                             false,
                             0,
+                            false,
+                            false,
+                            false,
                         ));
                         out.push('\n');
                     }
@@ -2037,6 +2565,7 @@ impl Doc {
                     p.align,
                     p.page_break,
                     p.indent,
+                    p.right_indent,
                     p.hanging,
                     p.space_after,
                     p.style_name.as_deref(),
@@ -2044,6 +2573,9 @@ impl Doc {
                     p.outline,
                     p.column_break,
                     p.toc,
+                    p.keep_together,
+                    p.keep_with_next,
+                    p.center_page,
                 ));
                 out.push('\n');
             }
@@ -2054,6 +2586,8 @@ impl Doc {
     pub fn plain_text(&self) -> String {
         let fn_nums = self.footnote_display_numbers();
         let fn_order = self.footnote_order();
+        let en_nums = self.endnote_display_numbers();
+        let en_order = self.endnote_order();
         let mut out = String::new();
         for (i, p) in self.paras.iter().enumerate() {
             if i > 0 {
@@ -2075,6 +2609,16 @@ impl Doc {
                                     out.push_str(lbl);
                                     out.push(']');
                                 }
+                            } else if let Some(id) = endnote_id_of(ch.c) {
+                                if let Some(lbl) = en_nums.get(&id) {
+                                    out.push('[');
+                                    out.push_str(lbl);
+                                    out.push(']');
+                                }
+                            } else if ch.c == '\u{00AD}' {
+                                // Skip invisible soft hyphens in plain text export.
+                            } else if ch.c == '\u{00A0}' {
+                                out.push(' ');
                             } else {
                                 out.push(ch.c);
                             }
@@ -2089,6 +2633,16 @@ impl Doc {
                             out.push_str(lbl);
                             out.push(']');
                         }
+                    } else if let Some(id) = endnote_id_of(ch.c) {
+                        if let Some(lbl) = en_nums.get(&id) {
+                            out.push('[');
+                            out.push_str(lbl);
+                            out.push(']');
+                        }
+                    } else if ch.c == '\u{00AD}' {
+                        // Skip invisible soft hyphens in plain text export.
+                    } else if ch.c == '\u{00A0}' {
+                        out.push(' ');
                     } else {
                         out.push(ch.c);
                     }
@@ -2107,6 +2661,28 @@ impl Doc {
                         .map(|s| s.as_str())
                         .unwrap_or("?");
                     out.push_str(&format!("{}. {}", lbl, fn_item.text));
+                }
+            }
+        }
+        if !en_order.is_empty() {
+            out.push_str(&format!(
+                "\n\n{}\n",
+                if self.endnote_opts.heading.is_empty() {
+                    "Endnotes"
+                } else {
+                    self.endnote_opts.heading.as_str()
+                }
+            ));
+            for (idx, (id, _)) in en_order.iter().enumerate() {
+                if idx > 0 {
+                    out.push('\n');
+                }
+                if let Some(en_item) = self.endnote_by_id(*id) {
+                    let lbl = en_nums
+                        .get(id)
+                        .map(|s| s.as_str())
+                        .unwrap_or("?");
+                    out.push_str(&format!("{}. {}", lbl, en_item.text));
                 }
             }
         }
@@ -2203,9 +2779,12 @@ impl Doc {
             cursor: self.cursor,
             footnotes: self.footnotes.clone(),
             next_footnote_id: self.next_footnote_id,
+            endnotes: self.endnotes.clone(),
+            next_endnote_id: self.next_endnote_id,
             tab_stops: self.tab_stops.clone(),
             columns: self.columns,
             column_rule: self.column_rule,
+            hyphenation: self.hyphenation,
             styles: self.styles.clone(),
             header_a: self.header_a.clone(),
             header_b: self.header_b.clone(),
@@ -2215,6 +2794,7 @@ impl Doc {
             suppress_footer_first: self.suppress_footer_first,
             page_numbering: self.page_numbering.clone(),
             footnote_opts: self.footnote_opts.clone(),
+            endnote_opts: self.endnote_opts.clone(),
         }
     }
 
@@ -2223,6 +2803,8 @@ impl Doc {
         self.cursor = s.cursor;
         self.footnotes = s.footnotes;
         self.next_footnote_id = s.next_footnote_id;
+        self.endnotes = s.endnotes;
+        self.next_endnote_id = s.next_endnote_id;
         self.tab_stops = s.tab_stops;
         self.styles = s.styles;
         self.header_a = s.header_a;
@@ -2234,7 +2816,9 @@ impl Doc {
         self.page_numbering = s.page_numbering;
         self.columns = s.columns;
         self.column_rule = s.column_rule;
+        self.hyphenation = s.hyphenation;
         self.footnote_opts = s.footnote_opts;
+        self.endnote_opts = s.endnote_opts;
     }
 
     fn snapshot(&mut self) {
@@ -2367,6 +2951,7 @@ impl Doc {
         if a == Pos::default() && b == self.end_pos() {
             self.paras = vec![Para::default()];
             self.cursor = Pos::default();
+            self.prune_unreferenced_endnotes();
             self.dirty = true;
             return true;
         }
@@ -2451,6 +3036,7 @@ impl Doc {
         }
         self.cursor = a;
         self.dirty = true;
+        self.prune_unreferenced_endnotes();
         self.ensure_valid();
         true
     }
@@ -2875,6 +3461,7 @@ impl Doc {
             None
         };
         let outline = self.paras[p].outline;
+        let right_indent = self.paras[p].right_indent;
         self.paras.insert(
             p + 1,
             Para {
@@ -2882,6 +3469,7 @@ impl Doc {
                 align,
                 page_break: false,
                 indent,
+                right_indent,
                 hanging: 0,
                 space_after: 0,
                 style_name: next_style_name,
@@ -2889,6 +3477,10 @@ impl Doc {
                 outline,
                 column_break: false,
                 toc: 0,
+                keep_together: false,
+                keep_with_next: false,
+                center_page: false,
+                section: None,
             },
         );
         self.cursor = Pos::new(p + 1, 0);
@@ -2944,6 +3536,7 @@ impl Doc {
                 self.dirty = true;
             }
         }
+        self.prune_unreferenced_endnotes();
         self.ensure_valid();
         self.last_edit = Instant::now();
         self.last_edit_pos = self.cursor;
@@ -2972,6 +3565,7 @@ impl Doc {
                 self.dirty = true;
             }
         }
+        self.prune_unreferenced_endnotes();
         self.ensure_valid();
         self.last_edit = Instant::now();
         self.last_edit_pos = self.cursor;
@@ -3188,13 +3782,142 @@ impl Doc {
         self.dirty = true;
     }
 
+    pub fn double_indent_paragraph(&mut self) {
+        if self.is_in_table() {
+            return;
+        }
+        self.begin_action();
+        let p = self.cursor.p;
+        if self.paras[p].indent + self.paras[p].right_indent <= 30 {
+            self.paras[p].indent += 5;
+            self.paras[p].right_indent += 5;
+        } else {
+            let room = 40u16.saturating_sub(self.paras[p].indent + self.paras[p].right_indent);
+            let half = room / 2;
+            self.paras[p].indent += half;
+            self.paras[p].right_indent += half;
+        }
+        self.dirty = true;
+    }
+
     pub fn decrease_indent(&mut self) {
         if self.is_in_table() {
             return;
         }
         let p = self.cursor.p;
-        self.paras[p].indent = self.paras[p].indent.saturating_sub(5);
+        if self.paras[p].right_indent > 0 {
+            let step = 5.min(self.paras[p].right_indent);
+            self.paras[p].right_indent -= step;
+            self.paras[p].indent = self.paras[p].indent.saturating_sub(step);
+        } else {
+            self.paras[p].indent = self.paras[p].indent.saturating_sub(5);
+        }
         self.dirty = true;
+    }
+
+    pub fn toggle_block_protect(&mut self) -> bool {
+        self.begin_action();
+        if let Some((a, b)) = self.selection() {
+            let p0 = a.p.min(self.paras.len().saturating_sub(1));
+            let p1 = b.p.min(self.paras.len().saturating_sub(1));
+            if p0 == p1 {
+                let next = !self.paras[p0].keep_together;
+                self.paras[p0].keep_together = next;
+                self.dirty = true;
+                return next;
+            }
+            let all_protected = (p0..=p1).all(|i| self.paras[i].keep_together);
+            let next = !all_protected;
+            for i in p0..=p1 {
+                self.paras[i].keep_together = next;
+                if i < p1 {
+                    self.paras[i].keep_with_next = next;
+                }
+            }
+            self.dirty = true;
+            next
+        } else {
+            let p = self.cursor.p;
+            let next = !self.paras[p].keep_together;
+            self.paras[p].keep_together = next;
+            self.dirty = true;
+            next
+        }
+    }
+
+    /// Replace an ASCII fraction immediately before the cursor (e.g. `1/3`)
+    /// with its Unicode vulgar fraction (`⅓`). Returns true if replaced.
+    pub fn try_auto_fraction_at_cursor(&mut self) -> bool {
+        const MAP: &[(&str, char)] = &[
+            ("1/10", '⅒'),
+            ("1/2", '½'),
+            ("1/4", '¼'),
+            ("3/4", '¾'),
+            ("1/3", '⅓'),
+            ("2/3", '⅔'),
+            ("1/5", '⅕'),
+            ("2/5", '⅖'),
+            ("3/5", '⅗'),
+            ("4/5", '⅘'),
+            ("1/6", '⅙'),
+            ("5/6", '⅚'),
+            ("1/7", '⅐'),
+            ("1/8", '⅛'),
+            ("3/8", '⅜'),
+            ("5/8", '⅝'),
+            ("7/8", '⅞'),
+            ("1/9", '⅑'),
+            ("0/3", '↉'),
+        ];
+        if self.block.is_some() || self.cursor.p >= self.paras.len() {
+            return false;
+        }
+        let para = &self.paras[self.cursor.p];
+        if para.table.is_none() && para.style_name.as_deref() == Some("Code") {
+            return false;
+        }
+        let chars = self.chars_at(self.cursor);
+        let c = self.cursor.c.min(chars.len());
+        if c < 3 {
+            return false;
+        }
+        let font_idx = chars[c - 1].style.font.unwrap_or(self.base_font);
+        if crate::theme::URW_FACES
+            .get(font_idx)
+            .is_some_and(|f| f.mono)
+        {
+            return false;
+        }
+        for &(ascii, unicode) in MAP {
+            let len = ascii.len();
+            if c < len {
+                continue;
+            }
+            let start = c - len;
+            let matches = chars[start..c]
+                .iter()
+                .zip(ascii.chars())
+                .all(|(ch, a)| ch.c == a);
+            if !matches {
+                continue;
+            }
+            if start > 0 {
+                let prev = chars[start - 1].c;
+                if prev.is_alphanumeric() || prev == '/' || prev == '.' {
+                    return false;
+                }
+            }
+            let style = chars[start].style;
+            self.begin_action();
+            let cur = self.cursor;
+            let target = self.chars_at_mut(cur);
+            target.drain(start..c);
+            target.insert(start, Ch { c: unicode, style });
+            self.cursor.c = start + 1;
+            self.dirty = true;
+            return true;
+        }
+        false
     }
 
     // ----- named styles -----------------------------------------------
@@ -3695,6 +4418,139 @@ impl Doc {
         None
     }
 
+    // ----- endnotes ---------------------------------------------------
+
+    pub fn insert_endnote(&mut self, text: String) -> u32 {
+        if self.block.is_some() {
+            self.delete_block();
+        }
+        let id = self.next_endnote_id.clamp(1, ENDNOTE_PUA_MAX - ENDNOTE_PUA_BASE);
+        self.next_endnote_id = id.saturating_add(1).min(ENDNOTE_PUA_MAX - ENDNOTE_PUA_BASE);
+        self.endnotes.push(Footnote { id, text });
+        let style = self.style_at_cursor();
+        self.insert_char(endnote_char(id), style);
+        self.dirty = true;
+        id
+    }
+
+    pub fn endnote_by_id(&self, id: u32) -> Option<&Footnote> {
+        self.endnotes.iter().find(|f| f.id == id)
+    }
+
+    pub fn endnote_by_id_mut(&mut self, id: u32) -> Option<&mut Footnote> {
+        self.endnotes.iter_mut().find(|f| f.id == id)
+    }
+
+    pub fn update_endnote(&mut self, id: u32, text: String) -> bool {
+        if let Some(f) = self.endnote_by_id_mut(id) {
+            f.text = text;
+            self.dirty = true;
+            true
+        } else {
+            false
+        }
+    }
+
+    pub fn delete_endnote(&mut self, id: u32) -> bool {
+        let mut found = false;
+        let anchor = endnote_char(id);
+        for para in &mut self.paras {
+            if let Some(table) = &mut para.table {
+                for row in &mut table.rows {
+                    for cell in row.iter_mut() {
+                        let before = cell.chars.len();
+                        cell.chars.retain(|c| c.c != anchor);
+                        if cell.chars.len() != before {
+                            found = true;
+                        }
+                    }
+                }
+            } else {
+                let before = para.chars.len();
+                para.chars.retain(|c| c.c != anchor);
+                if para.chars.len() != before {
+                    found = true;
+                }
+            }
+        }
+        let before = self.endnotes.len();
+        self.endnotes.retain(|f| f.id != id);
+        if found || self.endnotes.len() != before {
+            self.dirty = true;
+            self.ensure_valid();
+            true
+        } else {
+            false
+        }
+    }
+
+    pub fn prune_unreferenced_endnotes(&mut self) {
+        if self.endnotes.is_empty() {
+            return;
+        }
+        let referenced: std::collections::HashSet<u32> = self
+            .endnote_order()
+            .into_iter()
+            .map(|(id, _)| id)
+            .collect();
+        self.endnotes.retain(|f| referenced.contains(&f.id));
+    }
+
+    pub fn endnote_order(&self) -> Vec<(u32, Pos)> {
+        let mut out = Vec::new();
+        for (pi, para) in self.paras.iter().enumerate() {
+            if let Some(table) = &para.table {
+                for (ri, row) in table.rows.iter().enumerate() {
+                    for (ci, cell) in row.iter().enumerate() {
+                        for (ki, ch) in cell.chars.iter().enumerate() {
+                            if let Some(id) = endnote_id_of(ch.c) {
+                                out.push((id, Pos::cell(pi, ri, ci, ki)));
+                            }
+                        }
+                    }
+                }
+            } else {
+                for (ki, ch) in para.chars.iter().enumerate() {
+                    if let Some(id) = endnote_id_of(ch.c) {
+                        out.push((id, Pos::new(pi, ki)));
+                    }
+                }
+            }
+        }
+        out
+    }
+
+    pub fn endnote_display_numbers(&self) -> HashMap<u32, String> {
+        let mut map = HashMap::new();
+        for (idx, (id, _)) in self.endnote_order().into_iter().enumerate() {
+            map.insert(
+                id,
+                format_page_num(
+                    self.endnote_opts.start_num as usize + idx,
+                    self.endnote_opts.style,
+                ),
+            );
+        }
+        map
+    }
+
+    pub fn endnote_at_cursor(&self) -> Option<u32> {
+        let chars = self.chars_at(self.cursor);
+        if let Some(ch) = chars.get(self.cursor.c) {
+            if let Some(id) = endnote_id_of(ch.c) {
+                return Some(id);
+            }
+        }
+        if self.cursor.c > 0 {
+            if let Some(ch) = chars.get(self.cursor.c - 1) {
+                if let Some(id) = endnote_id_of(ch.c) {
+                    return Some(id);
+                }
+            }
+        }
+        None
+    }
+
     pub fn style_at_cursor(&self) -> Style {
         let chars = self.chars_at(self.cursor);
         if self.cursor.c > 0 {
@@ -3774,10 +4630,34 @@ impl Doc {
         if cur.p >= self.paras.len() {
             return false;
         }
-        if cur.c == 0 && self.paras[cur.p].table.is_none() && self.paras[cur.p].style_name.is_some() {
-            self.paras[cur.p].style_name = None;
-            self.dirty = true;
-            return true;
+        if cur.c == 0 && self.paras[cur.p].table.is_none() {
+            let p = &mut self.paras[cur.p];
+            if p.section.is_some() {
+                p.section = None;
+                self.dirty = true;
+                return true;
+            }
+            if p.center_page {
+                p.center_page = false;
+                self.dirty = true;
+                return true;
+            }
+            if p.keep_together || p.keep_with_next {
+                p.keep_together = false;
+                p.keep_with_next = false;
+                self.dirty = true;
+                return true;
+            }
+            if p.right_indent > 0 {
+                p.right_indent = 0;
+                self.dirty = true;
+                return true;
+            }
+            if p.style_name.is_some() {
+                p.style_name = None;
+                self.dirty = true;
+                return true;
+            }
         }
         if cur.c > 0 {
             let chars = self.chars_at_mut(cur);
@@ -3814,10 +4694,34 @@ impl Doc {
         if cur.p >= self.paras.len() {
             return false;
         }
-        if cur.c == 0 && self.paras[cur.p].table.is_none() && self.paras[cur.p].style_name.is_some() {
-            self.paras[cur.p].style_name = None;
-            self.dirty = true;
-            return true;
+        if cur.c == 0 && self.paras[cur.p].table.is_none() {
+            let p = &mut self.paras[cur.p];
+            if p.section.is_some() {
+                p.section = None;
+                self.dirty = true;
+                return true;
+            }
+            if p.center_page {
+                p.center_page = false;
+                self.dirty = true;
+                return true;
+            }
+            if p.keep_together || p.keep_with_next {
+                p.keep_together = false;
+                p.keep_with_next = false;
+                self.dirty = true;
+                return true;
+            }
+            if p.right_indent > 0 {
+                p.right_indent = 0;
+                self.dirty = true;
+                return true;
+            }
+            if p.style_name.is_some() {
+                p.style_name = None;
+                self.dirty = true;
+                return true;
+            }
         }
         if cur.c == 0 && cur.p == 0 && self.paras[0].table.is_none() {
             if self.base_font != crate::theme::DEFAULT_FONT {
@@ -4233,6 +5137,16 @@ fn revert_style_boundary(chars: &mut [Ch], start: usize, from_style: Style, to_s
         }
         return true;
     }
+    if from_style.double_underline != to_style.double_underline {
+        for ch in &mut chars[start..] {
+            if ch.style.double_underline == from_style.double_underline {
+                ch.style.double_underline = to_style.double_underline;
+            } else {
+                break;
+            }
+        }
+        return true;
+    }
     if from_style.italic != to_style.italic {
         for ch in &mut chars[start..] {
             if ch.style.italic == from_style.italic {
@@ -4283,22 +5197,60 @@ fn revert_style_boundary(chars: &mut [Ch], start: usize, from_style: Style, to_s
         }
         return true;
     }
+    if from_style.redline != to_style.redline {
+        for ch in &mut chars[start..] {
+            if ch.style.redline == from_style.redline {
+                ch.style.redline = to_style.redline;
+            } else {
+                break;
+            }
+        }
+        return true;
+    }
+    if from_style.color != to_style.color {
+        for ch in &mut chars[start..] {
+            if ch.style.color == from_style.color {
+                ch.style.color = to_style.color;
+            } else {
+                break;
+            }
+        }
+        return true;
+    }
     false
 }
 
-fn parse_styled_line(
-    line: &str,
-    decode_newline: bool,
-) -> (Vec<Ch>, Align, bool, u16, u16, u8, Option<String>, u8, bool, u8) {
+struct ParsedLine {
+    chars: Vec<Ch>,
+    align: Align,
+    page_break: bool,
+    indent: u16,
+    right_indent: u16,
+    hanging: u16,
+    space_after: u8,
+    style_name: Option<String>,
+    outline: u8,
+    column_break: bool,
+    toc: u8,
+    keep_together: bool,
+    keep_with_next: bool,
+    center_page: bool,
+}
+
+fn parse_styled_line(line: &str, decode_newline: bool) -> ParsedLine {
     let mut align = Align::Left;
     let mut page_break = false;
     let mut indent = 0u16;
+    let mut right_indent = 0u16;
     let mut hanging = 0u16;
     let mut space_after = 0u8;
     let mut style_name: Option<String> = None;
     let mut outline = 0u8;
     let mut column_break = false;
     let mut toc = 0u8;
+    let mut keep_together = false;
+    let mut keep_with_next = false;
+    let mut center_page = false;
     let mut style = Style::default();
     let mut chars: Vec<Ch> = Vec::new();
     let mut it = line.chars().peekable();
@@ -4312,6 +5264,10 @@ fn parse_styled_line(
             Some('b') => style.bold = false,
             Some('U') => style.underline = true,
             Some('u') => style.underline = false,
+            Some('W') => style.double_underline = true,
+            Some('w') => style.double_underline = false,
+            Some('A') => style.redline = true,
+            Some('a') => style.redline = false,
             Some('I') => style.italic = true,
             Some('i') => style.italic = false,
             Some('E') => style.superscript = true,
@@ -4322,6 +5278,21 @@ fn parse_styled_line(
             Some('k') => style.strikeout = false,
             Some('M') => style.small_caps = true,
             Some('m') => style.small_caps = false,
+            Some('-') => chars.push(Ch { c: '\u{00AD}', style }),
+            Some('~') => chars.push(Ch { c: '\u{00A0}', style }),
+            Some('c') => {
+                if it.peek() == Some(&'{') {
+                    it.next();
+                    let mut val = String::new();
+                    while let Some(ch) = it.next() {
+                        if ch == '}' {
+                            break;
+                        }
+                        val.push(ch);
+                    }
+                    style.color = PrintColor::from_code(&val).unwrap_or(PrintColor::Default);
+                }
+            }
             Some('T') => chars.push(Ch { c: '\t', style }),
             Some('X') => {
                 if it.peek() == Some(&'{') {
@@ -4337,6 +5308,26 @@ fn parse_styled_line(
                         if id > 0 && id < (FOOTNOTE_PUA_MAX - FOOTNOTE_PUA_BASE) {
                             chars.push(Ch {
                                 c: footnote_char(id),
+                                style,
+                            });
+                        }
+                    }
+                }
+            }
+            Some('x') => {
+                if it.peek() == Some(&'{') {
+                    it.next();
+                    let mut val = String::new();
+                    while let Some(ch) = it.next() {
+                        if ch == '}' {
+                            break;
+                        }
+                        val.push(ch);
+                    }
+                    if let Ok(id) = val.parse::<u32>() {
+                        if id > 0 && id < (ENDNOTE_PUA_MAX - ENDNOTE_PUA_BASE) {
+                            chars.push(Ch {
+                                c: endnote_char(id),
                                 style,
                             });
                         }
@@ -4364,6 +5355,35 @@ fn parse_styled_line(
             Some('J') => align = Align::Full,
             Some('P') => page_break = true,
             Some('Q') => column_break = true,
+            Some('p') => {
+                if it.peek() == Some(&'{') {
+                    it.next();
+                    while let Some(ch) = it.next() {
+                        if ch == '}' {
+                            break;
+                        }
+                        match ch {
+                            'k' => keep_together = true,
+                            'n' => keep_with_next = true,
+                            'c' => center_page = true,
+                            _ => {}
+                        }
+                    }
+                }
+            }
+            Some('<') => {
+                if it.peek() == Some(&'{') {
+                    it.next();
+                    let mut num = String::new();
+                    while let Some(ch) = it.next() {
+                        if ch == '}' {
+                            break;
+                        }
+                        num.push(ch);
+                    }
+                    right_indent = num.parse::<u16>().unwrap_or(0);
+                }
+            }
             Some('O') => {
                 if it.peek() == Some(&'{') {
                     it.next();
@@ -4481,18 +5501,22 @@ fn parse_styled_line(
             None => chars.push(Ch { c: '\\', style }),
         }
     }
-    (
+    ParsedLine {
         chars,
         align,
         page_break,
         indent,
+        right_indent,
         hanging,
         space_after,
         style_name,
         outline,
         column_break,
         toc,
-    )
+        keep_together,
+        keep_with_next,
+        center_page,
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -4501,6 +5525,7 @@ fn format_styled_line(
     align: Align,
     page_break: bool,
     indent: u16,
+    right_indent: u16,
     hanging: u16,
     space_after: u8,
     style_name: Option<&str>,
@@ -4508,6 +5533,9 @@ fn format_styled_line(
     outline: u8,
     column_break: bool,
     toc: u8,
+    keep_together: bool,
+    keep_with_next: bool,
+    center_page: bool,
 ) -> String {
     let mut line = String::new();
     if page_break {
@@ -4515,6 +5543,19 @@ fn format_styled_line(
     }
     if column_break {
         line.push_str("\\Q");
+    }
+    if keep_together || keep_with_next || center_page {
+        line.push_str("\\p{");
+        if keep_together {
+            line.push('k');
+        }
+        if keep_with_next {
+            line.push('n');
+        }
+        if center_page {
+            line.push('c');
+        }
+        line.push('}');
     }
     if outline > 0 {
         line.push_str(&format!("\\O{{{}}}", outline.min(3)));
@@ -4533,6 +5574,7 @@ fn format_styled_line(
     }
     if indent > 0 {
         let needs_braces = hanging == 0
+            && right_indent == 0
             && space_after == 0
             && chars
                 .first()
@@ -4542,6 +5584,9 @@ fn format_styled_line(
         } else {
             line.push_str(&format!("\\>{}", indent));
         }
+    }
+    if right_indent > 0 {
+        line.push_str(&format!("\\<{{{}}}", right_indent));
     }
     if hanging > 0 {
         line.push_str(&format!("\\H{{{}}}", hanging));
@@ -4566,11 +5611,24 @@ fn format_styled_line(
                     line.push_str("\\S{}");
                 }
             }
+            if ch.style.color != cur.color {
+                if ch.style.color == PrintColor::Default {
+                    line.push_str("\\c{}");
+                } else {
+                    line.push_str(&format!("\\c{{{}}}", ch.style.color.code()));
+                }
+            }
             if ch.style.bold != cur.bold {
                 line.push_str(if ch.style.bold { "\\B" } else { "\\b" });
             }
             if ch.style.underline != cur.underline {
                 line.push_str(if ch.style.underline { "\\U" } else { "\\u" });
+            }
+            if ch.style.double_underline != cur.double_underline {
+                line.push_str(if ch.style.double_underline { "\\W" } else { "\\w" });
+            }
+            if ch.style.redline != cur.redline {
+                line.push_str(if ch.style.redline { "\\A" } else { "\\a" });
             }
             if ch.style.italic != cur.italic {
                 line.push_str(if ch.style.italic { "\\I" } else { "\\i" });
@@ -4591,6 +5649,12 @@ fn format_styled_line(
         }
         if let Some(id) = footnote_id_of(ch.c) {
             line.push_str(&format!("\\X{{{}}}", id));
+        } else if let Some(id) = endnote_id_of(ch.c) {
+            line.push_str(&format!("\\x{{{}}}", id));
+        } else if ch.c == '\u{00AD}' {
+            line.push_str("\\-");
+        } else if ch.c == '\u{00A0}' {
+            line.push_str("\\~");
         } else if ch.c == '\t' {
             line.push_str("\\T");
         } else if ch.c == '\\' {
@@ -4609,6 +5673,12 @@ fn format_styled_line(
     if cur.underline {
         line.push_str("\\u");
     }
+    if cur.double_underline {
+        line.push_str("\\w");
+    }
+    if cur.redline {
+        line.push_str("\\a");
+    }
     if cur.italic {
         line.push_str("\\i");
     }
@@ -4623,6 +5693,9 @@ fn format_styled_line(
     }
     if cur.small_caps {
         line.push_str("\\m");
+    }
+    if cur.color != PrintColor::Default {
+        line.push_str("\\c{}");
     }
     line
 }
@@ -5218,5 +6291,131 @@ mod tests {
         assert_eq!(back.paras[0].toc, 1);
         assert_eq!(back.paras[1].toc, 2);
         assert!(back.paras[1].text().ends_with("\t1"));
+    }
+
+    #[test]
+    fn phase1_phase3_model_fields_round_trip_in_wpd() {
+        let mut d = Doc::new("FULL.WPD");
+        d.hyphenation = true;
+        d.endnote_opts = EndnoteOptions {
+            start_num: 3,
+            style: PageNumStyle::UpperRoman,
+            heading: "Notes".to_string(),
+            new_page: false,
+        };
+        let fancy = Style {
+            double_underline: true,
+            redline: true,
+            color: PrintColor::Navy,
+            ..Style::default()
+        };
+        d.insert_text("Fancy", fancy);
+        d.insert_text("\u{00A0}", Style::default());
+        d.insert_text("auto\u{00AD}hyphen", Style::default());
+        let eid = d.insert_endnote("First endnote text.".into());
+        assert_eq!(eid, 1);
+        d.paras[0].right_indent = 5;
+        d.paras[0].keep_together = true;
+        d.paras[0].keep_with_next = true;
+        d.paras[0].center_page = true;
+        d.paras[0].section = Some(SectionBreak {
+            paper_size: Some(PaperSize::Legal),
+            landscape: Some(true),
+            margins: Some(Margins {
+                top: 0.5,
+                bottom: 0.5,
+                left: 1.0,
+                right: 1.0,
+            }),
+            spacing: Some(150),
+            columns: Some(2),
+            column_rule: Some(true),
+            center_page: Some(true),
+        });
+        d.styles[0].double_underline = true;
+        d.styles[0].redline = true;
+        d.styles[0].color = PrintColor::Burgundy;
+
+        assert_eq!(d.word_count(), 2); // endnote anchor excluded
+        let plain = d.plain_text();
+        assert!(plain.contains("[III]"), "plain text missing endnote label: {plain}");
+        assert!(plain.contains("Notes\nIII. First endnote text."), "{plain}");
+        assert!(!plain.contains('\u{00AD}'), "soft hyphen leaked into plain_text");
+
+        let saved = d.to_markup();
+        let mut back = Doc::from_markup("FULL.WPD", &saved);
+        assert!(back.hyphenation);
+        assert_eq!(back.endnote_opts, d.endnote_opts);
+        assert_eq!(back.endnotes, d.endnotes);
+        assert_eq!(back.paras[0].chars[0].style.double_underline, true);
+        assert_eq!(back.paras[0].chars[0].style.redline, true);
+        assert_eq!(back.paras[0].chars[0].style.color, PrintColor::Navy);
+        assert!(back.paras[0].chars.iter().any(|c| c.c == '\u{00A0}'));
+        assert!(back.paras[0].chars.iter().any(|c| c.c == '\u{00AD}'));
+        assert_eq!(back.paras[0].right_indent, 5);
+        assert!(back.paras[0].keep_together);
+        assert!(back.paras[0].keep_with_next);
+        assert!(back.paras[0].center_page);
+        assert_eq!(back.paras[0].section, d.paras[0].section);
+        assert_eq!(back.styles[0].double_underline, true);
+        assert_eq!(back.styles[0].redline, true);
+        assert_eq!(back.styles[0].color, PrintColor::Burgundy);
+
+        // Pruning removes orphaned endnotes when anchor is deleted.
+        back.delete_range(Pos::new(0, 0), back.para_end_pos(0));
+        assert!(back.endnotes.is_empty());
+    }
+
+    #[test]
+    fn auto_fractions_boundaries_and_undo() {
+        let mut d = Doc::new("FRAC.WPD");
+        for (input, expect_char) in [
+            ("1/3", Some('⅓')),
+            ("1 1/2", Some('½')),
+            ("(3/4)", None), // cursor after ')', not after fraction
+            ("1/10", Some('⅒')),
+            ("11/2", None),
+            ("2026/1/2", None),
+            ("3.1/2", None),
+            ("a1/2", None),
+        ] {
+            d.paras = vec![Para::default()];
+            d.cursor = Pos::default();
+            d.insert_text(input, Style::default());
+            let replaced = d.try_auto_fraction_at_cursor();
+            assert_eq!(replaced, expect_char.is_some(), "input={input}");
+            if let Some(ch) = expect_char {
+                assert!(d.paras[0].text().ends_with(ch), "input={input} got {}", d.paras[0].text());
+                assert!(d.undo(), "undo should revert {input}");
+                assert_eq!(d.paras[0].text(), input);
+            }
+        }
+        // Code style and Courier font skip auto-fraction conversion.
+        d.paras = vec![Para {
+            style_name: Some("Code".into()),
+            ..Para::default()
+        }];
+        d.cursor = Pos::default();
+        d.insert_text("1/3", Style::default());
+        assert!(!d.try_auto_fraction_at_cursor());
+
+        d.paras = vec![Para::default()];
+        d.cursor = Pos::default();
+        let courier = crate::theme::urw_index("Courier").unwrap();
+        d.insert_text("1/3", Style { font: Some(courier), ..Style::default() });
+        assert!(!d.try_auto_fraction_at_cursor());
+
+        // Double-indent, outdent, and block protect.
+        d.paras = vec![Para::default(), Para::default()];
+        d.cursor = Pos::new(0, 0);
+        d.double_indent_paragraph();
+        assert_eq!(d.paras[0].indent, 5);
+        assert_eq!(d.paras[0].right_indent, 5);
+        d.decrease_indent();
+        assert_eq!(d.paras[0].indent, 0);
+        assert_eq!(d.paras[0].right_indent, 0);
+        d.block = Some((Pos::new(0, 0), Pos::new(1, 0)));
+        assert!(d.toggle_block_protect());
+        assert!(d.paras[0].keep_together && d.paras[0].keep_with_next && d.paras[1].keep_together);
     }
 }

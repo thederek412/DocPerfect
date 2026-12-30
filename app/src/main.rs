@@ -1,6 +1,7 @@
 mod app;
 mod chrome;
 mod dict;
+mod hyphen;
 mod macros;
 mod markdown;
 mod model;

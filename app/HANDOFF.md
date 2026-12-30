@@ -9,12 +9,22 @@ clean-room rebuild: it contains no code or data from the original.
 checking spelling, saving, page setup, print previewing, printing to a printer,
 and exporting to PDF. The window starts on the classic empty dark screen shown
 in `shots/now.png` with a default document font of **Times Roman 12pt**. The
-release build passes with zero warnings, all 107 unit tests pass, and the
+release build passes with zero warnings, all 122 unit tests pass, and the
 startup, table, table preview, table Reveal Codes, Create Table, Table Edit,
 spelling correction list, Reveal Codes, Font chooser, Print Preview, Print,
 About, Page Setup, outline/column/macro dialogs have been visually verified.
 
-**New in this round: Outline numbering, Table of Contents, Newspaper columns, and Keystroke macros.**
+**New in this round: Hyphenation, mid-document sections, paragraph flow controls, print attributes, endnotes, special characters, auto-fractions, printer options, and Courier slash weight.**
+
+- **Automatic and soft hyphenation** (`src/hyphen.rs`, `Layout > Paragraph > Auto Hyphenation`, `Tools > Insert > Soft Hyphen` / `Ctrl+-`): pure-Rust English hyphenator with exception table, prefix/suffix rules, VC-CV/V-CV syllabification protecting digraphs/onsets, 3-consecutive-line cap, skipped in monospace/`Code`, plus explicit soft hyphens (`\u{00AD}`) and non-breaking spaces (`\u{00A0}`, `Ctrl+Shift+Space`).
+- **Mid-document section breaks** (`Layout > Tabs & Pages > Section Layout...`): change paper size, orientation, margins, line spacing, columns (1-4), vertical column rule, and vertical page centering mid-document (`\#SECTION` in `.wpd`; per-section page layouts/master pages in `.odt`).
+- **Paragraph and page-flow controls**: `Layout > Paragraph > Format...` (`space_after`, left/right/hanging indent, keep together, keep with next, center current page), Double Indent (`Shift+F4`), Block Protect, and Center Current Page.
+- **Extra attributes & special characters**: Double Underline (`Ctrl+Shift+D`), Redline (`Ctrl+Shift+R`), 12-ink Print Color (`Font > Print Color...`), Endnotes (`Ctrl+Shift+E`, `Layout > Styles & Notes > Endnotes & Options...`), and the Unicode/WP special character picker (`Ctrl+Shift+U`, 7 categories, 12-column grid, `U+XXXX` lookup).
+- **Auto-fractions while typing**: converts `1/3` -> `⅓`, `1/2` -> `½`, etc. on delimiters (19 fractions, skips `Code`/Courier/alphanumeric contexts), with an opt-out toggle in `File > Setup...` (`auto_fractions=1/0`).
+- **Print dialog printer options**: queries CUPS `lpoptions -l` for Duplex and Paper source (`-o key=val` on `lp`/`lpr`), resetting cleanly per printer and showing "Not offered by printer" when unavailable.
+- **Courier fraction slash stroke weight**: composed fractions on all 4 Courier mono faces now draw a vector slash line matched to each face's `-` stroke weight so small preview zooms match native `½` weight while preserving literal `⅓` PDF `/ActualText`.
+
+**Previous round: Outline numbering, Table of Contents, Newspaper columns, and Keystroke macros.**
 
 - **Outline numbering** (`Layout > Outline 1/2/3/Clear`): paragraph-level
   auto-numbering (`1.`, `a.`, `i.`) with automatic renumbering, Enter
@@ -211,7 +221,7 @@ face.
 
 The remaining visual difference from the main reference is the lettering: the
 original uses a bitmap terminal font, while this rebuild draws with the
-Terminus font at a matching character-cell size. The window frame is painted by
+Adwaita Mono font at a matching character-cell size. The window frame is painted by
 the program rather than by the operating system, so it looks the same
 everywhere.
 
@@ -344,9 +354,10 @@ The code lives in `src/`:
 | `main.rs` | command line (`--screenshot`, `--export-pdf`, `--show-*`), window setup |
 | `app.rs` | menus, dialogs, Page Setup, Reveal Codes, keyboard handling, editor |
 | `model.rs` | document model, fonts/sizes/page setup, editing ops, `.wpd` format |
-| `preview.rs` | screen-matched line breaks, font measurement, 1.2× leading, page layout, zoomed preview drawing |
+| `preview.rs` | screen-matched line breaks, font measurement, 1.2× leading, hyphenation, section breaks, page layout, zoomed preview drawing |
+| `hyphen.rs` | pure-Rust English hyphenation (exceptions, prefixes/suffixes, syllabification) |
 | `pdf.rs` | pure-Rust PDF generator (`printpdf`) matching preview layout & fonts |
-| `printing.rs` | system printer list, page-range parsing, and the CUPS/Windows print commands |
+| `printing.rs` | system printer list, `lpoptions -l` capability probing, page-range parsing, and the CUPS/Windows print commands |
 | `macros.rs` | keystroke macro storage, parsing, and key-name mapping |
 | `theme.rs` | the 35 URW faces, colour palettes, and Adwaita Mono character-cell look |
 | `chrome.rs` | the painted title bar and window border |
@@ -356,7 +367,7 @@ Useful commands, run from `app/`:
 
 ```sh
 cargo build --release                                      # build
-cargo test --release                                       # run all 107 tests
+cargo test --release                                       # run all 122 tests
 cargo run --release                                        # start GUI
 cargo run -- --export-pdf=out.pdf                          # headless PDF export
 xvfb-run -a -s "-screen 0 1280x800x24" cargo run -- --screenshot=shots/now.png
@@ -440,11 +451,9 @@ The print command can be pointed at a different program for testing:
 The original installed on this computer was never opened, read, listed, run
 or decompiled. Everything here was rebuilt from the supplied reference
 picture and public documentation of how WordPerfect worked. The URW fonts and
-the Terminus font are included under their own licences; see `README.md` and
+the Adwaita Mono font are included under their own licences; see `README.md` and
 the licence files in `assets/fonts/`.
 
 ## Ideas for a next round
 
 - Remembering recent documents on the File menu.
-- Choosing a paper source or duplex option in the Print dialog for printers
-  that offer them.

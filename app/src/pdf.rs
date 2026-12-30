@@ -148,7 +148,18 @@ fn utf16be_with_bom(ch: char) -> Vec<u8> {
     out
 }
 
-#[allow(clippy::too_many_arguments)]
+fn pdf_ink_rgb(style: Style) -> (f32, f32, f32) {
+    if style.redline {
+        crate::model::PrintColor::Red.pdf_rgb()
+    } else {
+        style.color.pdf_rgb()
+    }
+}
+
+fn is_default_pdf_ink(style: Style) -> bool {
+    !style.redline && style.color == crate::model::PrintColor::Default
+}
+
 fn draw_pdf_composed_fraction(
     layer: &PdfLayerReference,
     font_ref: &IndirectFontRef,
@@ -178,15 +189,26 @@ fn draw_pdf_composed_fraction(
         font_ref,
         0.0,
     );
-    draw_pdf_text(
-        layer,
-        cf.slash,
-        cf.slash_pt,
-        x + cf.slash_dx,
-        y + cf.slash_rise,
-        font_ref,
-        0.0,
-    );
+    if let Some(sl) = cf.slash_line {
+        draw_pdf_line(
+            layer,
+            x + sl.x0,
+            y + sl.y0,
+            x + sl.x1,
+            y + sl.y1,
+            sl.stroke_pt,
+        );
+    } else {
+        draw_pdf_text(
+            layer,
+            cf.slash,
+            cf.slash_pt,
+            x + cf.slash_dx,
+            y + cf.slash_rise,
+            font_ref,
+            0.0,
+        );
+    }
     let den_y = y - cf.den_drop;
     if let Some(step) = cf.mono_den_step {
         for (k, dch) in cf.den.chars().enumerate() {
@@ -229,18 +251,22 @@ fn draw_pdf_text_resolved(
     }
     let mut pieces: Vec<PdfPiece> = Vec::new();
     for ch in text.chars() {
-        if let Some(cf) = theme::compose_fraction(picked_idx, ch, pt) {
-            pieces.push(PdfPiece::Fraction(ch, cf));
+        if ch == '\u{00AD}' {
             continue;
         }
-        let resolved = theme::resolve_char_font(picked_idx, ch);
+        let draw_ch = if ch == '\u{00A0}' { ' ' } else { ch };
+        if let Some(cf) = theme::compose_fraction(picked_idx, draw_ch, pt) {
+            pieces.push(PdfPiece::Fraction(draw_ch, cf));
+            continue;
+        }
+        let resolved = theme::resolve_char_font(picked_idx, draw_ch);
         if let Some(PdfPiece::Plain(prev_font, buf)) = pieces.last_mut() {
             if *prev_font == resolved {
-                buf.push(ch);
+                buf.push(draw_ch);
                 continue;
             }
         }
-        pieces.push(PdfPiece::Plain(resolved, ch.to_string()));
+        pieces.push(PdfPiece::Plain(resolved, draw_ch.to_string()));
     }
     let piece_count = pieces.len();
     let mut cur_x = x;
@@ -300,6 +326,12 @@ fn draw_simple_runs(
         for p in parts {
             x += p.pre_gap;
             let y = baseline_y + y_shift;
+            let colored = !is_default_pdf_ink(p.style);
+            if colored {
+                let (r, g, b) = pdf_ink_rgb(p.style);
+                layer.set_fill_color(Color::Rgb(Rgb::new(r, g, b, None)));
+                layer.set_outline_color(Color::Rgb(Rgb::new(r, g, b, None)));
+            }
             draw_pdf_text_resolved(doc, layer, fonts, picked_idx, &p.text, p.pt, x, y, p.tracking)?;
             let char_gaps = p.text.chars().count().saturating_sub(1) as f32 * p.tracking;
             let part_w = if single_part
@@ -315,13 +347,20 @@ fn draw_simple_runs(
                     .unwrap_or_else(|| p.text.chars().count() as f32 * p.pt * 0.5)
                     + char_gaps
             };
-            if p.style.underline {
+            if p.style.double_underline {
+                draw_pdf_line(layer, x, baseline_y - 1.5, x + part_w, baseline_y - 1.5, 0.55);
+                draw_pdf_line(layer, x, baseline_y - 3.3, x + part_w, baseline_y - 3.3, 0.55);
+            } else if p.style.underline {
                 let uy = baseline_y - 2.0;
                 draw_pdf_line(layer, x, uy, x + part_w, uy, 0.75);
             }
             if p.style.strikeout {
                 let sy = y + p.pt * 0.30;
                 draw_pdf_line(layer, x, sy, x + part_w, sy, 0.65);
+            }
+            if colored {
+                layer.set_fill_color(Color::Rgb(Rgb::new(0.12, 0.12, 0.15, None)));
+                layer.set_outline_color(Color::Rgb(Rgb::new(0.12, 0.12, 0.15, None)));
             }
             x += part_w;
         }
@@ -362,11 +401,22 @@ fn draw_justified_runs(
     let sy = baseline_y + preview.size * 0.30;
     let mut x = start_x;
     for run in &parts.leading {
-        if run.style.underline && run.width > 0.0 {
+        let colored = !is_default_pdf_ink(run.style);
+        if colored {
+            let (r, g, b) = pdf_ink_rgb(run.style);
+            layer.set_outline_color(Color::Rgb(Rgb::new(r, g, b, None)));
+        }
+        if run.style.double_underline && run.width > 0.0 {
+            draw_pdf_line(layer, x, baseline_y - 1.5, x + run.width, baseline_y - 1.5, 0.55);
+            draw_pdf_line(layer, x, baseline_y - 3.3, x + run.width, baseline_y - 3.3, 0.55);
+        } else if run.style.underline && run.width > 0.0 {
             draw_pdf_line(layer, x, uy, x + run.width, uy, 0.75);
         }
         if run.style.strikeout && run.width > 0.0 {
             draw_pdf_line(layer, x, sy, x + run.width, sy, 0.65);
+        }
+        if colored {
+            layer.set_outline_color(Color::Rgb(Rgb::new(0.12, 0.12, 0.15, None)));
         }
         x += run.width;
     }
@@ -385,11 +435,22 @@ fn draw_justified_runs(
                 } else {
                     stretched / gap_runs.len().max(1) as f32
                 };
-                if run.style.underline && share > 0.0 {
+                let colored = !is_default_pdf_ink(run.style);
+                if colored {
+                    let (r, g, b) = pdf_ink_rgb(run.style);
+                    layer.set_outline_color(Color::Rgb(Rgb::new(r, g, b, None)));
+                }
+                if run.style.double_underline && share > 0.0 {
+                    draw_pdf_line(layer, gx, baseline_y - 1.5, gx + share, baseline_y - 1.5, 0.55);
+                    draw_pdf_line(layer, gx, baseline_y - 3.3, gx + share, baseline_y - 3.3, 0.55);
+                } else if run.style.underline && share > 0.0 {
                     draw_pdf_line(layer, gx, uy, gx + share, uy, 0.75);
                 }
                 if run.style.strikeout && share > 0.0 {
                     draw_pdf_line(layer, gx, sy, gx + share, sy, 0.65);
+                }
+                if colored {
+                    layer.set_outline_color(Color::Rgb(Rgb::new(0.12, 0.12, 0.15, None)));
                 }
                 gx += share;
             }
@@ -427,10 +488,11 @@ pub fn export_pdf_selection(
         &preview.title
     };
 
+    let (first_w, first_h, _, _, _, _) = preview.page_geometry(indices[0]);
     let (doc, first_page, first_layer) = PdfDocument::new(
         title,
-        Pt(preview.paper_w).into(),
-        Pt(preview.paper_h).into(),
+        Pt(first_w).into(),
+        Pt(first_h).into(),
         "Layer 1",
     );
 
@@ -440,12 +502,13 @@ pub fn export_pdf_selection(
 
     for (out_idx, &p_idx) in indices.iter().enumerate() {
         let page = &preview.pages[p_idx];
+        let (pw, ph, m_top, _m_bot, m_left, m_right) = preview.page_geometry(p_idx);
         let (page_ref, layer_ref) = if out_idx == 0 {
             (first_page, first_layer)
         } else {
             doc.add_page(
-                Pt(preview.paper_w).into(),
-                Pt(preview.paper_h).into(),
+                Pt(pw).into(),
+                Pt(ph).into(),
                 format!("Page {}", p_idx + 1),
             )
         };
@@ -457,8 +520,8 @@ pub fn export_pdf_selection(
         for item in &page.items {
             match item {
                 PageItem::Text { y, line } => {
-                    let y_from_top = preview.margin_top + *y;
-                    let baseline_y = preview.paper_h - (y_from_top + line.max_size * 0.85);
+                    let y_from_top = m_top + *y;
+                    let baseline_y = ph - (y_from_top + line.max_size * 0.85);
                     if let Some(segs) = &line.tab_segments {
                         let leader_font = if theme::URW_FACES
                             [preview.base_font.min(theme::URW_FACES.len() - 1)]
@@ -471,8 +534,8 @@ pub fn export_pdf_selection(
                         let leader_ref = fonts.pick(&doc, Style::default(), leader_font)?;
                         for seg in segs {
                             if seg.leader != TabLeader::None && seg.leader_x1 > seg.leader_x0 {
-                                let lx0 = preview.margin_left + line.x + seg.leader_x0;
-                                let lx1 = preview.margin_left + line.x + seg.leader_x1;
+                                let lx0 = m_left + line.x + seg.leader_x0;
+                                let lx1 = m_left + line.x + seg.leader_x1;
                                 match seg.leader {
                                     TabLeader::Dots => {
                                         // Grid-aligned open dot leaders (Bringhurst §2.1.10).
@@ -523,7 +586,7 @@ pub fn export_pdf_selection(
                                     &mut fonts,
                                     preview,
                                     &seg.runs,
-                                    preview.margin_left + line.x + seg.x,
+                                    m_left + line.x + seg.x,
                                     baseline_y,
                                 )?;
                             }
@@ -535,7 +598,7 @@ pub fn export_pdf_selection(
                             Align::Right => (line.flow_w - line.indent - line.width).max(0.0),
                         };
 
-                        let x = preview.margin_left + line.x + line.indent + align_offset;
+                        let x = m_left + line.x + line.indent + align_offset;
                         if line.justify {
                             if let Some(parts) = line.justify_parts.as_ref().filter(|p| !p.gaps.is_empty()) {
                                 let target_w = (line.flow_w - line.indent).max(0.0);
@@ -574,7 +637,7 @@ pub fn export_pdf_selection(
                     }
                 }
                 PageItem::TableRow(tr) => {
-                    let row_top = preview.margin_top + tr.y_top;
+                    let row_top = m_top + tr.y_top;
                     let row_bot = row_top + tr.height;
                     for cell in &tr.cells {
                         let inner_w = (cell.w - 2.0 * tr.pad_x).max(0.0);
@@ -583,13 +646,13 @@ pub fn export_pdf_selection(
                                 continue;
                             }
                             let line_top = row_top + tr.pad_y + li as f32 * line_h;
-                            let baseline_y = preview.paper_h - (line_top + preview.size * 0.85);
+                            let baseline_y = ph - (line_top + preview.size * 0.85);
                             let align_off = match cell.align {
                                 Align::Left | Align::Full => 0.0,
                                 Align::Center => ((inner_w - cl.width) * 0.5).max(0.0),
                                 Align::Right => (inner_w - cl.width).max(0.0),
                             };
-                            let cx = preview.margin_left + tr.x_offset + cell.x + tr.pad_x + align_off;
+                            let cx = m_left + tr.x_offset + cell.x + tr.pad_x + align_off;
                             if cl.justify {
                                 if let Some(parts) = cl.justify_parts.as_ref().filter(|p| !p.gaps.is_empty()) {
                                     draw_justified_runs(
@@ -627,13 +690,13 @@ pub fn export_pdf_selection(
                         }
                     }
                     if tr.borders {
-                        let y_top_pdf = preview.paper_h - row_top;
-                        let y_bot_pdf = preview.paper_h - row_bot;
-                        let x_start = preview.margin_left + tr.x_offset;
+                        let y_top_pdf = ph - row_top;
+                        let y_bot_pdf = ph - row_bot;
+                        let x_start = m_left + tr.x_offset;
                         let x_end = tr
                             .cells
                             .last()
-                            .map(|c| preview.margin_left + tr.x_offset + c.x + c.w)
+                            .map(|c| m_left + tr.x_offset + c.x + c.w)
                             .unwrap_or(x_start);
                         if tr.top_border {
                             draw_pdf_line(&current_layer, x_start, y_top_pdf, x_end, y_top_pdf, 0.5);
@@ -652,7 +715,7 @@ pub fn export_pdf_selection(
                             );
                         }
                         for cell in &tr.cells {
-                            let vx = preview.margin_left + tr.x_offset + cell.x;
+                            let vx = m_left + tr.x_offset + cell.x;
                             draw_pdf_line(&current_layer, vx, y_top_pdf, vx, y_bot_pdf, 0.5);
                         }
                         draw_pdf_line(&current_layer, x_end, y_top_pdf, x_end, y_bot_pdf, 0.5);
@@ -661,18 +724,18 @@ pub fn export_pdf_selection(
             }
         }
 
-        if preview.columns > 1 && preview.column_rule {
-            let n = preview.columns as usize;
-            let gap = preview.column_gap;
-            let col_w = ((preview.paper_w - preview.margin_left - preview.margin_right)
-                - gap * (n as f32 - 1.0))
-                / n as f32;
-            let y_top_pdf = preview.paper_h - preview.margin_top;
-            let y_bot_pdf = preview.margin_bottom + 34.0;
+        if !page.column_rules.is_empty() {
             current_layer.set_outline_color(Color::Rgb(Rgb::new(0.55, 0.55, 0.58, None)));
-            for k in 1..n {
-                let rx = preview.margin_left + k as f32 * (col_w + gap) - gap * 0.5;
-                draw_pdf_line(&current_layer, rx, y_top_pdf, rx, y_bot_pdf, 0.5);
+            for span in &page.column_rules {
+                let n = span.columns.max(2) as usize;
+                let gap = span.col_gap;
+                let col_w = ((pw - m_left - m_right) - gap * (n as f32 - 1.0)) / n as f32;
+                let y_top_pdf = ph - (m_top + span.y_top);
+                let y_bot_pdf = ph - (m_top + span.y_bottom);
+                for k in 1..n {
+                    let rx = m_left + k as f32 * (col_w + gap) - gap * 0.5;
+                    draw_pdf_line(&current_layer, rx, y_top_pdf, rx, y_bot_pdf, 0.5);
+                }
             }
             current_layer.set_outline_color(Color::Rgb(Rgb::new(0.12, 0.12, 0.15, None)));
         }
@@ -687,12 +750,12 @@ pub fn export_pdf_selection(
 
         // Footnote separator rule and footnote lines (delicate 0.4pt hairline).
         if let Some((rule_y, x0, x1)) = page.footnote_rule {
-            let ry_pdf = preview.paper_h - rule_y;
+            let ry_pdf = ph - rule_y;
             draw_pdf_line(
                 &current_layer,
-                preview.margin_left + x0,
+                m_left + x0,
                 ry_pdf,
-                preview.margin_left + x1,
+                m_left + x1,
                 ry_pdf,
                 0.4,
             );
@@ -700,7 +763,7 @@ pub fn export_pdf_selection(
         if !page.footnote_lines.is_empty() {
             let fn_picked = theme::urw_pick(margin_font, Style::default());
             for fl in &page.footnote_lines {
-                let baseline_y = preview.paper_h - (fl.y_from_top + fl.pt * 0.85);
+                let baseline_y = ph - (fl.y_from_top + fl.pt * 0.85);
                 if let Some(prefix) = &fl.prefix {
                     draw_pdf_text_resolved(
                         &doc,
@@ -709,7 +772,7 @@ pub fn export_pdf_selection(
                         fn_picked,
                         prefix,
                         fl.pt,
-                        preview.margin_left,
+                        m_left,
                         baseline_y,
                         0.0,
                     )?;
@@ -723,7 +786,7 @@ pub fn export_pdf_selection(
                         &mut fonts,
                         &fn_prev,
                         &fl.runs,
-                        preview.margin_left + fl.x_offset,
+                        m_left + fl.x_offset,
                         baseline_y,
                     )?;
                 }
@@ -740,11 +803,11 @@ pub fn export_pdf_selection(
             let text_w = theme::ttf_text_width(picked, &mt.text, mt.size)
                 .unwrap_or_else(|| mt.text.chars().count() as f32 * mt.size * 0.5);
             let mx = match mt.align {
-                Align::Left | Align::Full => preview.margin_left,
-                Align::Center => ((preview.paper_w - text_w) * 0.5).max(preview.margin_left),
-                Align::Right => (preview.paper_w - preview.margin_right - text_w).max(preview.margin_left),
+                Align::Left | Align::Full => m_left,
+                Align::Center => ((pw - text_w) * 0.5).max(m_left),
+                Align::Right => (pw - m_right - text_w).max(m_left),
             };
-            let my = preview.paper_h - (mt.y_from_top + mt.size * 0.85);
+            let my = ph - (mt.y_from_top + mt.size * 0.85);
             if mt.dimmed {
                 current_layer.set_fill_color(Color::Rgb(Rgb::new(0.45, 0.45, 0.48, None)));
             }
@@ -1476,5 +1539,84 @@ Left cell\n\
             dump.contains("ZapfDingbats"),
             "PDF did not reference builtin ZapfDingbats font"
         );
+    }
+
+    #[test]
+    fn test_export_pdf_sections_colors_endnotes_and_courier_slash_line() {
+        let mut d = Doc::new("COMBO.ODT");
+        d.base_font = crate::theme::urw_index("Courier").unwrap();
+        d.insert_text(
+            "Dbl ",
+            Style {
+                double_underline: true,
+                color: crate::model::PrintColor::Navy,
+                ..Style::default()
+            },
+        );
+        d.insert_text(
+            "Redline ",
+            Style {
+                redline: true,
+                ..Style::default()
+            },
+        );
+        d.insert_text("⅓ cup", Style::default());
+        d.insert_endnote("Courier endnote.".into());
+        d.endnote_opts.new_page = false;
+        d.paras.push(crate::model::Para {
+            chars: "Landscape page"
+                .chars()
+                .map(|c| crate::model::Ch { c, style: Style::default() })
+                .collect(),
+            section: Some(crate::model::SectionBreak {
+                landscape: Some(true),
+                ..Default::default()
+            }),
+            ..Default::default()
+        });
+
+        let preview = crate::preview::build_for_test(&d);
+        let bytes = export_pdf(&preview).expect("pdf export combo");
+        let parsed = lopdf::Document::load_mem(&bytes).expect("valid PDF");
+        let pages = parsed.get_pages();
+        assert_eq!(pages.len(), 2, "expected portrait + landscape pages");
+        let p1_dict = parsed.get_object(pages[&1]).unwrap().as_dict().unwrap();
+        let p2_dict = parsed.get_object(pages[&2]).unwrap().as_dict().unwrap();
+        let mb1 = p1_dict.get(b"MediaBox").unwrap().as_array().unwrap();
+        let mb2 = p2_dict.get(b"MediaBox").unwrap().as_array().unwrap();
+        let w1 = mb1[2].as_float().or_else(|_| mb1[2].as_i64().map(|v| v as f32)).unwrap();
+        let h1 = mb1[3].as_float().or_else(|_| mb1[3].as_i64().map(|v| v as f32)).unwrap();
+        let w2 = mb2[2].as_float().or_else(|_| mb2[2].as_i64().map(|v| v as f32)).unwrap();
+        let h2 = mb2[3].as_float().or_else(|_| mb2[3].as_i64().map(|v| v as f32)).unwrap();
+        assert!(w1 < h1, "page 1 should be portrait ({w1}x{h1})");
+        assert!(w2 > h2, "page 2 should be landscape ({w2}x{h2})");
+
+        let extracted = extract_cid_text_page1(&parsed);
+        assert!(extracted.contains('⅓'), "literal ⅓ missing from ActualText extraction: {extracted:?}");
+        let raw_p1 = parsed.get_page_content(pages[&1]).expect("page 1 content");
+        let content_p1 = lopdf::content::Content::decode(&raw_p1).expect("decode page 1");
+        assert!(
+            content_p1
+                .operations
+                .iter()
+                .any(|op| op.operator == "rg" || op.operator == "RG"),
+            "expected PDF color operator in page 1 content stream"
+        );
+        let font_file2_count = parsed
+            .objects
+            .values()
+            .filter(|obj| {
+                obj.as_stream()
+                    .ok()
+                    .and_then(|st| st.dict.get(b"Length1").ok())
+                    .is_some()
+            })
+            .count();
+        assert_eq!(
+            font_file2_count, 2,
+            "expected only Courier Regular + Bold (for Endnotes heading), no fallback font"
+        );
+        let dump = format!("{:?}", parsed.objects);
+        assert!(!dump.contains("DejaVu"), "Courier fraction must not embed DejaVu fallback");
     }
 }

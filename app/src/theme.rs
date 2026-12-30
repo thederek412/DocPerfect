@@ -369,6 +369,9 @@ struct FractionMetrics {
     half_adv: f32,
     half_x_min: f32,
     half_x_max: f32,
+    half_y_min: f32,
+    half_y_max: f32,
+    bar_stroke: f32,
     sup_y_min: f32,
     sup_y_max: f32,
     slash_mid: f32,
@@ -376,6 +379,17 @@ struct FractionMetrics {
     sup_adv: f32,
     sup_x_min: f32,
     sup_x_max: f32,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct FractionSlashLine {
+    /// Bottom-left `(x0, y0)` to top-right `(x1, y1)` in points relative to `(x, baseline_y)`,
+    /// with positive `y` upward (PDF convention; egui uses `baseline_y - y * scale`).
+    pub x0: f32,
+    pub y0: f32,
+    pub x1: f32,
+    pub y1: f32,
+    pub stroke_pt: f32,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -398,6 +412,9 @@ pub struct ComposedFraction {
     /// Per-digit horizontal step in points for multi-digit denominators
     /// in monospace URW faces (e.g. `⅒` in Courier); `None` means draw `den` as one string.
     pub mono_den_step: Option<f32>,
+    /// Drawn stroke-weight-matched slash segment for monospace faces (`Courier`).
+    /// Proportional faces leave this `None` and draw their native `⁄` glyph.
+    pub slash_line: Option<FractionSlashLine>,
     pub width: f32,
 }
 
@@ -573,12 +590,22 @@ impl TtfMetrics {
         }
         let sup1_gid = self.glyph_id('¹');
         let sup3_gid = self.glyph_id('³');
-        let (half_x_min, _, half_x_max, _) = self.glyph_bbox(half_gid)?;
+        let (half_x_min, half_y_min, half_x_max, half_y_max) = self.glyph_bbox(half_gid)?;
         let (slash_x_min, _, slash_x_max, _) = self.glyph_bbox(slash_gid)?;
         let (sup1_x_min, sup1_y_min, _, sup1_y_max) = self.glyph_bbox(sup1_gid)?;
         let (_, _, sup3_x_max, _) = self.glyph_bbox(sup3_gid)?;
 
         let upem = self.units_per_em as f32;
+        let bar_stroke = {
+            let hyphen_gid = self.glyph_id('-');
+            if hyphen_gid != 0 {
+                self.glyph_bbox(hyphen_gid)
+                    .map(|(_, y0, _, y1)| ((y1 - y0).max(1) as f32) / upem)
+                    .unwrap_or(0.052)
+            } else {
+                0.052
+            }
+        };
         let half_raw = be_u16(
             self.data,
             self.hmtx_off + (half_gid as usize).min(self.num_h_metrics - 1) * 4,
@@ -604,6 +631,9 @@ impl TtfMetrics {
             half_adv,
             half_x_min: half_x_min as f32 / upem,
             half_x_max: half_x_max as f32 / upem,
+            half_y_min: half_y_min as f32 / upem,
+            half_y_max: half_y_max as f32 / upem,
+            bar_stroke,
             sup_y_min: sup1_y_min as f32 / upem,
             sup_y_max: sup1_y_max as f32 / upem,
             slash_mid,
@@ -693,7 +723,15 @@ impl TtfMetrics {
     }
 
     fn advance_1000(&self, ch: char) -> u32 {
-        let gid = self.glyph_id(ch) as usize;
+        if ch == '\u{00AD}' {
+            return 0;
+        }
+        let lookup_ch = if ch == '\u{00A0}' && self.glyph_id(ch) == 0 {
+            ' '
+        } else {
+            ch
+        };
+        let gid = self.glyph_id(lookup_ch) as usize;
         let metric_idx = gid.min(self.num_h_metrics - 1);
         let raw_adv = be_u16(self.data, self.hmtx_off + metric_idx * 4).unwrap_or(0) as u32;
         // Match printpdf's `/W` integer scaling so PDF and layout agree to the
@@ -767,6 +805,9 @@ pub enum ResolvedFont {
 
 pub fn resolve_char_font(face_idx: usize, ch: char) -> ResolvedFont {
     let face_idx = face_idx.min(URW_FACES.len() - 1);
+    if matches!(ch, '\u{00AD}' | '\u{00A0}') {
+        return ResolvedFont::Urw(face_idx);
+    }
     let face = &URW_FACES[face_idx];
     if !face.is_ttf {
         return ResolvedFont::Urw(face_idx);
@@ -873,6 +914,7 @@ pub fn compose_fraction(face_idx: usize, ch: char, pt: f32) -> Option<ComposedFr
         slash_rise_em,
         den_drop_em,
         mono_den_step,
+        slash_line,
         width_em,
     ) = if face.mono {
         let d_scale = 0.78_f32;
@@ -886,17 +928,35 @@ pub fn compose_fraction(face_idx: usize, ch: char, pt: f32) -> Option<ComposedFr
         } else {
             (None, fm.half_adv)
         };
+        let cx_em = (fm.half_x_min + fm.half_x_max) * 0.5;
+        let half_span = if face.italic { 0.20_f32 } else { 0.175_f32 } * pt;
+        let base_stroke = if fm.bar_stroke > 0.01 {
+            fm.bar_stroke
+        } else if face.bold {
+            0.088
+        } else {
+            0.052
+        };
+        let stroke_pt = (base_stroke * if face.bold { 0.80 } else { 0.96 } * pt).max(0.048 * pt);
+        let sline = FractionSlashLine {
+            x0: cx_em * pt - half_span,
+            y0: fm.half_y_min * pt,
+            x1: cx_em * pt + half_span,
+            y1: fm.half_y_max * pt,
+            stroke_pt,
+        };
         (
             "/",
             pt * d_scale,
             pt * s_scale,
             fm.half_x_min - fm.sup_x_min * d_scale,
-            (fm.half_x_min + fm.half_x_max) * 0.5 - fm.mono_slash_mid * s_scale,
+            cx_em - fm.mono_slash_mid * s_scale,
             fm.half_x_max - fm.sup_x_max * d_scale,
             fm.sup_y_max * (1.0 - d_scale),
             0.055_f32,
             fm.sup_y_min * d_scale,
             mono_step,
+            Some(sline),
             w_em,
         )
     } else {
@@ -916,6 +976,7 @@ pub fn compose_fraction(face_idx: usize, ch: char, pt: f32) -> Option<ComposedFr
             0.0,
             fm.sup_y_min,
             None,
+            None,
             w_em,
         )
     };
@@ -932,6 +993,7 @@ pub fn compose_fraction(face_idx: usize, ch: char, pt: f32) -> Option<ComposedFr
         slash_rise: slash_rise_em * pt,
         den_drop: den_drop_em * pt,
         mono_den_step,
+        slash_line,
         width: width_em * pt,
     })
 }
@@ -945,6 +1007,9 @@ pub fn ttf_text_width(face_idx: usize, text: &str, pt: f32) -> Option<f32> {
     let primary = ttf_metrics_cache().get(face_idx)?.as_ref()?;
     let mut total = 0.0_f32;
     for ch in text.chars() {
+        if ch == '\u{00AD}' {
+            continue;
+        }
         if let Some(cf) = compose_fraction(face_idx, ch, pt) {
             total += cf.width;
         } else {
@@ -1347,5 +1412,42 @@ mod tests {
                 );
             }
         });
+    }
+
+    #[test]
+    fn courier_fractions_use_stroke_slash_line_and_special_spaces_stay_primary() {
+        let times = urw_index("Times-Roman").unwrap();
+        let cf_times = compose_fraction(times, '⅓', 12.0).unwrap();
+        assert!(cf_times.slash_line.is_none(), "proportional face should keep native slash");
+
+        for name in ["Courier", "Courier-Bold", "Courier-Oblique", "Courier-BoldOblique"] {
+            let idx = urw_index(name).unwrap();
+            let cf = compose_fraction(idx, '⅓', 12.0).unwrap();
+            let sl = cf.slash_line.expect("Courier face should emit vector slash line");
+            assert!(sl.stroke_pt > 0.4 && sl.stroke_pt < 2.0, "{name} stroke_pt={}", sl.stroke_pt);
+            assert!(sl.y1 > sl.y0 && sl.x1 > sl.x0, "{name} slash should rise left-to-right");
+        }
+        let reg_sl = compose_fraction(urw_index("Courier").unwrap(), '⅓', 12.0)
+            .unwrap()
+            .slash_line
+            .unwrap();
+        let bold_sl = compose_fraction(urw_index("Courier-Bold").unwrap(), '⅓', 12.0)
+            .unwrap()
+            .slash_line
+            .unwrap();
+        assert!(
+            bold_sl.stroke_pt > reg_sl.stroke_pt,
+            "Courier Bold slash ({}) should be heavier than Regular ({})",
+            bold_sl.stroke_pt,
+            reg_sl.stroke_pt
+        );
+
+        assert_eq!(resolve_char_font(times, '\u{00A0}'), ResolvedFont::Urw(times));
+        assert_eq!(resolve_char_font(times, '\u{00AD}'), ResolvedFont::Urw(times));
+        let shy_w = ttf_text_width(times, "\u{00AD}", 12.0).unwrap();
+        assert!(shy_w.abs() < 1e-6, "soft hyphen must measure 0 width, got {shy_w}");
+        let nbsp_w = ttf_text_width(times, "\u{00A0}", 12.0).unwrap();
+        let sp_w = ttf_text_width(times, " ", 12.0).unwrap();
+        assert!((nbsp_w - sp_w).abs() < 1e-4, "NBSP width {nbsp_w} should match space {sp_w}");
     }
 }

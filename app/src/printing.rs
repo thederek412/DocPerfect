@@ -11,12 +11,122 @@
 
 use std::path::Path;
 
+/// One choice offered by a printer for duplex or paper source.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PrinterOptionChoice {
+    pub value: String,
+    pub label: String,
+}
+
+/// Optional duplex and paper-source capabilities reported by the print system.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct PrinterCapabilities {
+    pub duplex_key: Option<String>,
+    pub duplex_choices: Vec<PrinterOptionChoice>,
+    pub source_key: Option<String>,
+    pub source_choices: Vec<PrinterOptionChoice>,
+}
+
+/// Selected per-job printer options passed to `lp`/`lpr`.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct PrintJobOptions {
+    pub duplex: Option<(String, String)>,
+    pub source: Option<(String, String)>,
+}
+
 /// One destination offered by the operating system.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Printer {
     pub name: String,
     pub status: String,
     pub is_default: bool,
+    pub capabilities: PrinterCapabilities,
+}
+
+fn friendly_duplex_label(raw: &str) -> String {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "none" | "one-sided" | "onesided" | "simplex" | "off" | "false" => "One-sided".to_string(),
+        "duplexnotumble" | "two-sided-long-edge" | "longedge" | "long-edge" | "twosided" => {
+            "Two-sided (long edge)".to_string()
+        }
+        "duplextumble" | "two-sided-short-edge" | "shortedge" | "short-edge" => {
+            "Two-sided (short edge)".to_string()
+        }
+        other => other.replace(['_', '-'], " "),
+    }
+}
+
+fn friendly_source_label(raw: &str) -> String {
+    let lower = raw.trim().to_ascii_lowercase();
+    if lower == "auto" {
+        return "Auto Select".to_string();
+    }
+    if lower == "manual" || lower == "manualfeed" || lower == "manual-feed" {
+        return "Manual Feed".to_string();
+    }
+    if let Some(rest) = lower.strip_prefix("tray") {
+        let num = rest.trim_start_matches(['-', '_', ' ']);
+        if !num.is_empty() && num.chars().all(|c| c.is_ascii_digit()) {
+            return format!("Tray {num}");
+        }
+    }
+    raw.trim().replace(['_', '-'], " ")
+}
+
+/// Parse `lpoptions -l` output into duplex and paper-source choices.
+pub fn parse_lpoptions(text: &str) -> PrinterCapabilities {
+    const DUPLEX_KEYS: &[&str] = &[
+        "Duplex",
+        "sides",
+        "EFDuplex",
+        "KMDuplex",
+        "BRDuplex",
+        "JCLDuplex",
+        "CNDuplex",
+    ];
+    const SOURCE_KEYS: &[&str] = &["InputSlot", "MediaSource", "PaperSource", "EFInputSlot"];
+
+    let mut caps = PrinterCapabilities::default();
+    for line in text.lines() {
+        let line = line.trim();
+        let Some((lhs, rhs)) = line.split_once(':') else {
+            continue;
+        };
+        let key = lhs.split('/').next().unwrap_or("").trim();
+        let vals: Vec<String> = rhs
+            .split_whitespace()
+            .map(|v| v.trim_start_matches('*').to_string())
+            .filter(|v| !v.is_empty())
+            .collect();
+        if vals.is_empty() {
+            continue;
+        }
+        if caps.duplex_key.is_none()
+            && DUPLEX_KEYS.iter().any(|k| k.eq_ignore_ascii_case(key))
+            && vals.len() >= 2
+        {
+            caps.duplex_key = Some(key.to_string());
+            caps.duplex_choices = vals
+                .into_iter()
+                .map(|v| {
+                    let label = friendly_duplex_label(&v);
+                    PrinterOptionChoice { value: v, label }
+                })
+                .collect();
+        } else if caps.source_key.is_none()
+            && SOURCE_KEYS.iter().any(|k| k.eq_ignore_ascii_case(key))
+        {
+            caps.source_key = Some(key.to_string());
+            caps.source_choices = vals
+                .into_iter()
+                .map(|v| {
+                    let label = friendly_source_label(&v);
+                    PrinterOptionChoice { value: v, label }
+                })
+                .collect();
+        }
+    }
+    caps
 }
 
 /// Ask the system which printers exist.  An empty list is normal on a
@@ -40,11 +150,24 @@ pub fn list_printers() -> Vec<Printer> {
 ///
 /// `pages` has already been applied to the PDF, so the spooler only receives
 /// the pages the person asked for.  `copies` is clamped to 1..=99.
+#[allow(dead_code)]
 pub fn print_pdf(
     pdf: &Path,
     printer: &str,
     copies: u16,
     title: &str,
+) -> Result<String, String> {
+    print_pdf_with_options(pdf, printer, copies, title, &PrintJobOptions::default())
+}
+
+/// Send an already-formatted PDF to a named printer with optional duplex and
+/// paper-source `-o` options.
+pub fn print_pdf_with_options(
+    pdf: &Path,
+    printer: &str,
+    copies: u16,
+    title: &str,
+    opts: &PrintJobOptions,
 ) -> Result<String, String> {
     if printer.trim().is_empty() {
         return Err("Choose a printer first".to_string());
@@ -53,15 +176,16 @@ pub fn print_pdf(
 
     #[cfg(unix)]
     {
-        unix::print(pdf, printer, copies, title)
+        unix::print(pdf, printer, copies, title, opts)
     }
     #[cfg(windows)]
     {
+        let _ = opts;
         windows::print(pdf, printer, copies, title)
     }
     #[cfg(not(any(unix, windows)))]
     {
-        let _ = (pdf, copies, title);
+        let _ = (pdf, copies, title, opts);
         Err("Printing is not supported on this computer".to_string())
     }
 }
@@ -118,10 +242,26 @@ fn lp_program() -> std::ffi::OsString {
 }
 
 #[cfg(unix)]
+fn lpoptions_program() -> std::ffi::OsString {
+    std::env::var_os("DOCPERFECT_LPOPTIONS").unwrap_or_else(|| "lpoptions".into())
+}
+
+#[cfg(unix)]
 mod unix {
-    use super::{lp_program, Printer};
+    use super::{lp_program, lpoptions_program, parse_lpoptions, PrintJobOptions, Printer, PrinterCapabilities};
     use std::path::Path;
     use std::process::Command;
+
+    fn capabilities(printer: &str) -> PrinterCapabilities {
+        let prog = lpoptions_program();
+        let Ok(out) = Command::new(&prog).args(["-p", printer, "-l"]).output() else {
+            return PrinterCapabilities::default();
+        };
+        if !out.status.success() {
+            return PrinterCapabilities::default();
+        }
+        parse_lpoptions(&String::from_utf8_lossy(&out.stdout))
+    }
 
     fn output(program: &str, args: &[&str]) -> Option<String> {
         let out = Command::new(program).args(args).output().ok()?;
@@ -177,6 +317,7 @@ mod unix {
                     name: name.to_string(),
                     status,
                     is_default: default.as_deref() == Some(name),
+                    capabilities: capabilities(name),
                 });
             }
         }
@@ -192,6 +333,7 @@ mod unix {
                             name: name.to_string(),
                             status: "available".to_string(),
                             is_default: default.as_deref() == Some(name),
+                            capabilities: capabilities(name),
                         });
                     }
                 }
@@ -227,6 +369,7 @@ mod unix {
         printer: &str,
         copies: u16,
         title: &str,
+        opts: &PrintJobOptions,
     ) -> Result<String, String> {
         let lp = lp_program();
         let mut cmd = Command::new(&lp);
@@ -236,6 +379,12 @@ mod unix {
         }
         if !title.trim().is_empty() {
             cmd.arg("-t").arg(title.trim());
+        }
+        if let Some((k, v)) = &opts.duplex {
+            cmd.arg("-o").arg(format!("{k}={v}"));
+        }
+        if let Some((k, v)) = &opts.source {
+            cmd.arg("-o").arg(format!("{k}={v}"));
         }
         cmd.arg(pdf);
 
@@ -263,6 +412,12 @@ mod unix {
                 }
                 if !title.trim().is_empty() {
                     lpr.arg("-T").arg(title.trim());
+                }
+                if let Some((k, v)) = &opts.duplex {
+                    lpr.arg("-o").arg(format!("{k}={v}"));
+                }
+                if let Some((k, v)) = &opts.source {
+                    lpr.arg("-o").arg(format!("{k}={v}"));
                 }
                 lpr.arg(pdf);
                 match lpr.output() {
@@ -338,6 +493,7 @@ mod windows {
                 name: name.to_string(),
                 status: status.to_string(),
                 is_default,
+                capabilities: PrinterCapabilities::default(),
             });
         }
         printers.sort_by(|a, b| {
@@ -447,6 +603,40 @@ mod tests {
         assert!(args.contains("-t\nMy Document\n"), "{args}");
         assert!(args.trim_end().ends_with(&pdf.to_string_lossy().to_string()));
 
+        // With duplex and paper-source options.
+        let opts = PrintJobOptions {
+            duplex: Some(("Duplex".into(), "DuplexNoTumble".into())),
+            source: Some(("InputSlot".into(), "tray1".into())),
+        };
+        std::env::set_var("DOCPERFECT_LP", &script);
+        let result2 = print_pdf_with_options(&pdf, "Office Printer", 1, "My Document", &opts);
+        std::env::remove_var("DOCPERFECT_LP");
+        assert!(result2.is_ok(), "print with options failed: {result2:?}");
+        let args2 = fs::read_to_string(&log).unwrap();
+        assert!(args2.contains("-o\nDuplex=DuplexNoTumble\n"), "{args2}");
+        assert!(args2.contains("-o\nInputSlot=tray1\n"), "{args2}");
+
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn parse_lpoptions_handles_simplex_and_duplex() {
+        let hp = "PageSize/Media Size: *Letter A4 Legal\nInputSlot/Media Source: Manual *tray1\n";
+        let caps_hp = parse_lpoptions(hp);
+        assert!(caps_hp.duplex_key.is_none());
+        assert_eq!(caps_hp.source_key.as_deref(), Some("InputSlot"));
+        assert_eq!(caps_hp.source_choices.len(), 2);
+        assert_eq!(caps_hp.source_choices[0].label, "Manual Feed");
+        assert_eq!(caps_hp.source_choices[1].label, "Tray 1");
+
+        let duplex = "Duplex/Double-Sided Printing: *None DuplexNoTumble DuplexTumble\nMediaSource/Tray: Auto tray1 tray2\n";
+        let caps_dup = parse_lpoptions(duplex);
+        assert_eq!(caps_dup.duplex_key.as_deref(), Some("Duplex"));
+        assert_eq!(caps_dup.duplex_choices.len(), 3);
+        assert_eq!(caps_dup.duplex_choices[0].label, "One-sided");
+        assert_eq!(caps_dup.duplex_choices[1].label, "Two-sided (long edge)");
+        assert_eq!(caps_dup.duplex_choices[2].label, "Two-sided (short edge)");
+        assert_eq!(caps_dup.source_key.as_deref(), Some("MediaSource"));
+        assert_eq!(caps_dup.source_choices[0].label, "Auto Select");
     }
 }

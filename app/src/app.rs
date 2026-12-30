@@ -75,14 +75,25 @@ pub enum Cmd {
     Subscript,
     Strikeout,
     SmallCaps,
+    DoubleUnderline,
+    Redline,
+    PrintColor,
     Normal,
     BaseFont,
     TabSet,
     HeaderFooter,
     PageNumbering,
+    ParagraphFormat,
+    DoubleIndent,
+    BlockProtect,
+    SectionLayout,
+    CenterPage,
+    AutoHyphenation,
     Styles,
     InsertFootnote,
     EditFootnotes,
+    InsertEndnote,
+    EditEndnotes,
     Help,
     KeyGuide,
     WelcomeNote,
@@ -104,6 +115,9 @@ pub enum Cmd {
     MacroStop,
     MacroPlay,
     InsertDingbat,
+    InsertSpecialChar,
+    InsertNbsp,
+    InsertSoftHyphen,
 }
 
 struct MenuItem {
@@ -319,7 +333,10 @@ fn menus() -> Vec<MenuDef> {
                         item("1.5 Line Spacing", 0, "", Cmd::Spacing(150)),
                         item("Double Spacing", 0, "", Cmd::Spacing(200)),
                         Row::Sep,
-                        item("Hard Page Break", 10, "Alt+Enter", Cmd::PageBreak),
+                        item("Paragraph Format...", 0, "", Cmd::ParagraphFormat),
+                        item("Double Indent", 7, "Shift+F4", Cmd::DoubleIndent),
+                        item("Block Protect", 0, "", Cmd::BlockProtect),
+                        item("Hard Page Break", 0, "Alt+Enter", Cmd::PageBreak),
                     ],
                 ),
                 submenu(
@@ -347,6 +364,9 @@ fn menus() -> Vec<MenuDef> {
                         item("Tab Set...", 0, "", Cmd::TabSet),
                         item("Headers / Footers...", 0, "", Cmd::HeaderFooter),
                         item("Page Numbering...", 0, "", Cmd::PageNumbering),
+                        item("Section Layout...", 0, "", Cmd::SectionLayout),
+                        item("Center Current Page", 0, "", Cmd::CenterPage),
+                        item("Auto Hyphenation", 0, "", Cmd::AutoHyphenation),
                     ],
                 ),
                 submenu(
@@ -357,6 +377,8 @@ fn menus() -> Vec<MenuDef> {
                         Row::Sep,
                         item("Footnote...", 0, "Ctrl+Shift+F", Cmd::InsertFootnote),
                         item("Footnotes & Options...", 12, "", Cmd::EditFootnotes),
+                        item("Endnote...", 0, "Ctrl+Shift+E", Cmd::InsertEndnote),
+                        item("Endnotes & Options...", 1, "", Cmd::EditEndnotes),
                         Row::Sep,
                         item("Table of Contents...", 9, "", Cmd::TableOfContents),
                     ],
@@ -372,9 +394,18 @@ fn menus() -> Vec<MenuDef> {
                 item("Mark Misspellings As You Type", 0, "", Cmd::ToggleMarks),
                 item("Thesaurus...", 0, "Alt+F1", Cmd::Thesaurus),
                 Row::Sep,
-                item("Insert Date", 7, "Shift+F5", Cmd::Date),
-                item("Insert Time", 8, "", Cmd::Time),
-                item("Insert Dingbat...", 10, "", Cmd::InsertDingbat),
+                submenu(
+                    "Insert",
+                    0,
+                    vec![
+                        item("Date", 0, "Shift+F5", Cmd::Date),
+                        item("Time", 0, "", Cmd::Time),
+                        item("Special Character...", 0, "Ctrl+Shift+U", Cmd::InsertSpecialChar),
+                        item("Dingbat...", 4, "", Cmd::InsertDingbat),
+                        item("Non-Breaking Space", 0, "Ctrl+Shift+Space", Cmd::InsertNbsp),
+                        item("Soft Hyphen", 5, "Ctrl+-", Cmd::InsertSoftHyphen),
+                    ],
+                ),
                 item("Word Count", 5, "", Cmd::WordCount),
                 Row::Sep,
                 item("Record Macro...", 4, "Ctrl+F10", Cmd::MacroRecord),
@@ -390,11 +421,14 @@ fn menus() -> Vec<MenuDef> {
                 Row::Sep,
                 item("Bold", 0, "F6", Cmd::Bold),
                 item("Underline", 0, "F8", Cmd::Underline),
+                item("Double Underline", 0, "Ctrl+Shift+D", Cmd::DoubleUnderline),
                 item("Italic", 0, "Ctrl+I", Cmd::Italic),
                 item("Superscript", 0, "Ctrl+.", Cmd::Superscript),
                 item("Subscript", 7, "Ctrl+,", Cmd::Subscript),
                 item("Strikeout", 4, "Ctrl+K", Cmd::Strikeout),
                 item("Small Caps", 6, "Ctrl+Shift+K", Cmd::SmallCaps),
+                item("Redline", 0, "Ctrl+Shift+R", Cmd::Redline),
+                item("Print Color...", 7, "", Cmd::PrintColor),
                 item("Normal", 0, "Ctrl+0", Cmd::Normal),
                 Row::Sep,
                 item("Larger Text", 0, "", Cmd::Larger),
@@ -529,6 +563,8 @@ enum PrintFocus {
     List,
     Copies,
     Pages,
+    Duplex,
+    Source,
 }
 
 struct PrintState {
@@ -538,6 +574,8 @@ struct PrintState {
     scroll: usize,
     copies: String,
     pages: String,
+    duplex_idx: usize,
+    source_idx: usize,
     focus: PrintFocus,
     message: String,
     message_error: bool,
@@ -650,6 +688,34 @@ struct DingbatState {
     message: String,
 }
 
+struct SectionLayoutState {
+    sel: usize,
+    draft: model::SectionBreak,
+}
+
+enum EndnoteMode {
+    Edit {
+        id: Option<u32>,
+        display_num: String,
+        text: String,
+    },
+    List {
+        sel: usize,
+        editing_heading: bool,
+    },
+}
+
+struct EndnoteState {
+    mode: EndnoteMode,
+}
+
+struct SpecialCharState {
+    cat: usize,
+    sel: usize,
+    typed: String,
+    message: String,
+}
+
 enum Overlay {
     None,
     Splash,
@@ -673,11 +739,16 @@ enum Overlay {
     PageNumber(PageNumState),
     TabSet(TabSetState),
     Footnote(FootnoteState),
+    Endnote(EndnoteState),
+    ParaFormat(usize),
+    SectionLayout(SectionLayoutState),
+    PrintColor(usize),
     Styles(StylesState),
     Columns(usize),
     TableOfContents(TocState),
     Macros(MacroState),
     Dingbat(DingbatState),
+    SpecialChar(SpecialCharState),
     ConfirmExit(usize),
 }
 
@@ -706,11 +777,16 @@ enum UiMode {
     PageNumber,
     TabSet,
     Footnote,
+    Endnote,
+    ParaFormat,
+    SectionLayout,
+    PrintColor,
     Styles,
     Columns,
     TableOfContents,
     Macros,
     Dingbat,
+    SpecialChar,
     ConfirmExit,
 }
 
@@ -847,11 +923,12 @@ fn layout_doc(doc: &Doc, cols: usize) -> Vec<VLine> {
                 })
                 .unwrap_or(0);
             let eff_indent = doc.effective_indent(pi).saturating_add(extra);
+            let eff_cols = cols.saturating_sub(p.right_indent as usize).max(12);
             for (start, end) in crate::model::wrap_ranges_with_tabs(
                 &p.chars,
                 eff_indent,
                 p.hanging,
-                cols,
+                eff_cols,
                 &doc.tab_stops,
             ) {
                 out.push(VLine {
@@ -1186,6 +1263,8 @@ enum Act {
     PrintSelect(usize),
     PrintFocus(PrintFocus),
     PrintCopies(i32),
+    PrintDuplex(i32),
+    PrintSource(i32),
     PrintNow,
     PrintClose,
     PrintFromPreview(usize),
@@ -1240,6 +1319,20 @@ enum Act {
     ConfirmDiscard,
     DingbatPick(usize),
     DingbatInsert,
+    SpecialCharCat(usize),
+    SpecialCharPick(usize),
+    SpecialCharInsert,
+    ParaFormatAdjust(usize, i32),
+    SectionAdjust(usize, i32),
+    SectionApply,
+    SectionClear,
+    PrintColorPick(usize),
+    EnSelect(usize),
+    EnOptAdjust(usize, i32),
+    EnOpenEdit(Option<u32>),
+    EnSave,
+    EnDelete(u32),
+    EnGoTo(u32),
     MacroPick(usize),
     MacroPlay,
     MacroRecord,
@@ -1518,7 +1611,10 @@ pub struct App {
     font_size: f32,
     default_font: usize,
     show_legend: bool,
+    /// Show the startup splash screen.
     show_splash: bool,
+    /// Convert typed ASCII fractions (`1/3`) to Unicode (`⅓`) on delimiters.
+    auto_fractions: bool,
     show_codes: bool,
     splash_tex: Option<egui::TextureHandle>,
     icon_tex: Option<egui::TextureHandle>,
@@ -1594,6 +1690,7 @@ impl App {
         let default_font = theme::DEFAULT_FONT;
         let mut show_legend = false;
         let mut show_splash = true;
+        let mut auto_fractions = true;
         let mut mark_spelling = true;
         let mut doc_dir = None;
         let mut last_printer = String::new();
@@ -1610,6 +1707,7 @@ impl App {
                             "font" => font_size = v.trim().parse().unwrap_or(24.0),
                             "legend" => show_legend = v.trim() != "0",
                             "splash" => show_splash = v.trim() != "0",
+                            "auto_fractions" => auto_fractions = v.trim() != "0",
                             "spellmarks" => mark_spelling = v.trim() != "0",
                             "docdir" => doc_dir = Some(PathBuf::from(v.trim())),
                             "printer" => last_printer = v.trim().to_string(),
@@ -1682,6 +1780,7 @@ impl App {
             default_font,
             show_legend,
             show_splash,
+            auto_fractions,
             show_codes: false,
             splash_tex: None,
             icon_tex: None,
@@ -1930,11 +2029,16 @@ impl App {
             Overlay::PageNumber(_) => UiMode::PageNumber,
             Overlay::TabSet(_) => UiMode::TabSet,
             Overlay::Footnote(_) => UiMode::Footnote,
+            Overlay::Endnote(_) => UiMode::Endnote,
+            Overlay::ParaFormat(_) => UiMode::ParaFormat,
+            Overlay::SectionLayout(_) => UiMode::SectionLayout,
+            Overlay::PrintColor(_) => UiMode::PrintColor,
             Overlay::Styles(_) => UiMode::Styles,
             Overlay::Columns(_) => UiMode::Columns,
             Overlay::TableOfContents(_) => UiMode::TableOfContents,
             Overlay::Macros(_) => UiMode::Macros,
             Overlay::Dingbat(_) => UiMode::Dingbat,
+            Overlay::SpecialChar(_) => UiMode::SpecialChar,
             Overlay::ConfirmExit(_) => UiMode::ConfirmExit,
         }
     }
@@ -2080,11 +2184,12 @@ impl App {
 
     fn save_settings(&self) {
         let text = format!(
-            "theme={}\nfont={}\nlegend={}\nsplash={}\nspellmarks={}\ndocdir={}\nprinter={}\n",
+            "theme={}\nfont={}\nlegend={}\nsplash={}\nauto_fractions={}\nspellmarks={}\ndocdir={}\nprinter={}\n",
             self.pal().name,
             self.font_size,
             if self.show_legend { 1 } else { 0 },
             if self.show_splash { 1 } else { 0 },
+            if self.auto_fractions { 1 } else { 0 },
             if self.mark_spelling { 1 } else { 0 },
             self.doc_dir.display(),
             self.last_printer
@@ -2340,6 +2445,16 @@ impl App {
             Cmd::Subscript => self.toggle_style(4),
             Cmd::Strikeout => self.toggle_style(5),
             Cmd::SmallCaps => self.toggle_style(6),
+            Cmd::DoubleUnderline => self.toggle_style(7),
+            Cmd::Redline => self.toggle_style(8),
+            Cmd::PrintColor => {
+                let cur = self.typing.color;
+                let sel = model::PrintColor::ALL
+                    .iter()
+                    .position(|&c| c == cur)
+                    .unwrap_or(0);
+                self.overlay = Overlay::PrintColor(sel);
+            }
             Cmd::Normal => {
                 self.typing = Style::default();
                 if self.doc().has_block() {
@@ -2371,6 +2486,65 @@ impl App {
                     snap_taken: false,
                 });
             }
+            Cmd::ParagraphFormat => {
+                if self.doc().is_in_table() {
+                    self.flash("Move outside the table for paragraph formatting");
+                } else {
+                    self.overlay = Overlay::ParaFormat(0);
+                }
+            }
+            Cmd::DoubleIndent => {
+                if self.doc().is_in_table() {
+                    self.flash("Move outside the table to double-indent");
+                } else {
+                    self.doc_mut().double_indent_paragraph();
+                    self.after_edit();
+                    self.flash("Double indent");
+                }
+            }
+            Cmd::BlockProtect => {
+                let on = self.doc_mut().toggle_block_protect();
+                self.after_edit();
+                self.flash(if on {
+                    "Block protect on"
+                } else {
+                    "Block protect off"
+                });
+            }
+            Cmd::SectionLayout => {
+                let draft = self
+                    .doc()
+                    .paras
+                    .get(self.doc().cursor.p)
+                    .and_then(|p| p.section.clone())
+                    .unwrap_or_default();
+                self.overlay = Overlay::SectionLayout(SectionLayoutState { sel: 0, draft });
+            }
+            Cmd::CenterPage => {
+                self.doc_mut().begin_action();
+                let p = self.doc().cursor.p;
+                let next = !self.doc().paras[p].center_page;
+                self.doc_mut().paras[p].center_page = next;
+                self.doc_mut().dirty = true;
+                self.after_edit();
+                self.flash(if next {
+                    "Center page on"
+                } else {
+                    "Center page off"
+                });
+            }
+            Cmd::AutoHyphenation => {
+                self.doc_mut().begin_action();
+                let next = !self.doc().hyphenation;
+                self.doc_mut().hyphenation = next;
+                self.doc_mut().dirty = true;
+                self.after_edit();
+                self.flash(if next {
+                    "Auto hyphenation on"
+                } else {
+                    "Auto hyphenation off"
+                });
+            }
             Cmd::Styles => {
                 let cur_sel = self
                     .doc()
@@ -2387,6 +2561,15 @@ impl App {
             Cmd::EditFootnotes => {
                 self.overlay = Overlay::Footnote(FootnoteState {
                     mode: FootnoteMode::List { sel: 0 },
+                });
+            }
+            Cmd::InsertEndnote => self.open_endnote_edit(self.doc().endnote_at_cursor()),
+            Cmd::EditEndnotes => {
+                self.overlay = Overlay::Endnote(EndnoteState {
+                    mode: EndnoteMode::List {
+                        sel: 0,
+                        editing_heading: false,
+                    },
                 });
             }
             Cmd::Help => self.overlay = Overlay::Help(0),
@@ -2513,6 +2696,31 @@ impl App {
                     message: String::new(),
                 });
             }
+            Cmd::InsertSpecialChar => {
+                self.overlay = Overlay::SpecialChar(SpecialCharState {
+                    cat: 0,
+                    sel: 0,
+                    typed: "—".to_string(),
+                    message: String::new(),
+                });
+            }
+            Cmd::InsertNbsp => {
+                if self.auto_fractions && !self.typeover {
+                    self.doc_mut().try_auto_fraction_at_cursor();
+                }
+                let style = self.typing;
+                self.doc_mut().begin_typing();
+                self.doc_mut().insert_text("\u{00A0}", style);
+                self.after_edit();
+                self.flash("Inserted non-breaking space");
+            }
+            Cmd::InsertSoftHyphen => {
+                let style = self.typing;
+                self.doc_mut().begin_typing();
+                self.doc_mut().insert_text("\u{00AD}", style);
+                self.after_edit();
+                self.flash("Inserted soft hyphen");
+            }
         }
     }
 
@@ -2560,6 +2768,15 @@ impl App {
             match event {
                 MacroEvent::Text(t) => {
                     let style = self.typing;
+                    if self.auto_fractions && !self.typeover && t.chars().count() == 1 {
+                        let ch = t.chars().next().unwrap();
+                        if ch == ' '
+                            || ch == '\u{00A0}'
+                            || matches!(ch, ',' | '.' | ';' | ':' | '!' | '?' | ')' | ']' | '"' | '\'' | '-')
+                        {
+                            self.doc_mut().try_auto_fraction_at_cursor();
+                        }
+                    }
                     self.doc_mut().begin_typing();
                     if self.typeover {
                         self.doc_mut().overwrite_text(t, style);
@@ -2690,7 +2907,9 @@ impl App {
                         }
                     }
                     5 => new_style.strikeout = !first.strikeout,
-                    _ => new_style.small_caps = !first.small_caps,
+                    6 => new_style.small_caps = !first.small_caps,
+                    7 => new_style.double_underline = !first.double_underline,
+                    _ => new_style.redline = !first.redline,
                 }
                 doc.for_each_block_slice_mut(a, b, |slice| {
                     for ch in slice {
@@ -2711,7 +2930,9 @@ impl App {
                                 }
                             }
                             5 => ch.style.strikeout = new_style.strikeout,
-                            _ => ch.style.small_caps = new_style.small_caps,
+                            6 => ch.style.small_caps = new_style.small_caps,
+                            7 => ch.style.double_underline = new_style.double_underline,
+                            _ => ch.style.redline = new_style.redline,
                         }
                     }
                 });
@@ -2734,7 +2955,9 @@ impl App {
                     }
                 }
                 5 => self.typing.strikeout = !self.typing.strikeout,
-                _ => self.typing.small_caps = !self.typing.small_caps,
+                6 => self.typing.small_caps = !self.typing.small_caps,
+                7 => self.typing.double_underline = !self.typing.double_underline,
+                _ => self.typing.redline = !self.typing.redline,
             }
             let (name, on) = match which {
                 0 => ("Bold", self.typing.bold),
@@ -2743,9 +2966,44 @@ impl App {
                 3 => ("Superscript", self.typing.superscript),
                 4 => ("Subscript", self.typing.subscript),
                 5 => ("Strikeout", self.typing.strikeout),
-                _ => ("Small Caps", self.typing.small_caps),
+                6 => ("Small Caps", self.typing.small_caps),
+                7 => ("Double Underline", self.typing.double_underline),
+                _ => ("Redline", self.typing.redline),
             };
             self.flash(format!("{} {}", name, if on { "on" } else { "off" }));
+        }
+    }
+
+    fn open_endnote_edit(&mut self, id: Option<u32>) {
+        if let Some(eid) = id {
+            let nums = self.doc().endnote_display_numbers();
+            let display_num = nums
+                .get(&eid)
+                .cloned()
+                .unwrap_or_else(|| eid.to_string());
+            let text = self
+                .doc()
+                .endnote_by_id(eid)
+                .map(|f| f.text.clone())
+                .unwrap_or_default();
+            self.overlay = Overlay::Endnote(EndnoteState {
+                mode: EndnoteMode::Edit {
+                    id: Some(eid),
+                    display_num,
+                    text,
+                },
+            });
+        } else {
+            let next_n =
+                self.doc().endnote_opts.start_num as usize + self.doc().endnote_order().len();
+            let display_num = model::format_page_num(next_n, self.doc().endnote_opts.style);
+            self.overlay = Overlay::Endnote(EndnoteState {
+                mode: EndnoteMode::Edit {
+                    id: None,
+                    display_num,
+                    text: String::new(),
+                },
+            });
         }
     }
 
@@ -3031,6 +3289,8 @@ impl App {
                 scroll: 0,
                 copies: "1".to_string(),
                 pages: String::new(),
+                duplex_idx: 0,
+                source_idx: 0,
                 focus: PrintFocus::List,
                 message,
                 message_error: false,
@@ -3052,6 +3312,8 @@ impl App {
             scroll: 0,
             copies: "1".to_string(),
             pages: String::new(),
+            duplex_idx: 0,
+            source_idx: 0,
             focus: PrintFocus::List,
             message: "Looking for printers...".to_string(),
             message_error: false,
@@ -3119,15 +3381,42 @@ impl App {
     }
 
     fn print_now(&mut self, ctx: &egui::Context) {
-        let (printer, copies_text, pages_text, total, origin, loading) = match &self.overlay {
-            Overlay::Print(st) => (
-                st.printers.get(st.sel).map(|p| p.name.clone()),
-                st.copies.clone(),
-                st.pages.clone(),
-                st.total_pages,
-                st.origin_preview,
-                st.loading,
-            ),
+        let (printer, copies_text, pages_text, job_opts, total, origin, loading) = match &self.overlay {
+            Overlay::Print(st) => {
+                let p_opt = st.printers.get(st.sel);
+                let opts = if let Some(pr) = p_opt {
+                    let duplex = if st.duplex_idx > 0 {
+                        pr.capabilities
+                            .duplex_key
+                            .as_ref()
+                            .zip(pr.capabilities.duplex_choices.get(st.duplex_idx - 1))
+                            .map(|(k, c)| (k.clone(), c.value.clone()))
+                    } else {
+                        None
+                    };
+                    let source = if st.source_idx > 0 {
+                        pr.capabilities
+                            .source_key
+                            .as_ref()
+                            .zip(pr.capabilities.source_choices.get(st.source_idx - 1))
+                            .map(|(k, c)| (k.clone(), c.value.clone()))
+                    } else {
+                        None
+                    };
+                    crate::printing::PrintJobOptions { duplex, source }
+                } else {
+                    crate::printing::PrintJobOptions::default()
+                };
+                (
+                    p_opt.map(|p| p.name.clone()),
+                    st.copies.clone(),
+                    st.pages.clone(),
+                    opts,
+                    st.total_pages,
+                    st.origin_preview,
+                    st.loading,
+                )
+            }
             _ => return,
         };
         if loading {
@@ -3202,7 +3491,7 @@ impl App {
             .and_then(|s| s.to_str())
             .unwrap_or("Document")
             .to_string();
-        match crate::printing::print_pdf(&job_path, &printer, copies, &title) {
+        match crate::printing::print_pdf_with_options(&job_path, &printer, copies, &title, &job_opts) {
             Ok(_) => {
                 let sheets = indices
                     .as_ref()
@@ -3678,11 +3967,16 @@ impl App {
             UiMode::PageNumber => self.handle_page_number(&events),
             UiMode::TabSet => self.handle_tab_set(&events),
             UiMode::Footnote => self.handle_footnote(&events),
+            UiMode::Endnote => self.handle_endnote(&events),
+            UiMode::ParaFormat => self.handle_para_format(&events),
+            UiMode::SectionLayout => self.handle_section_layout(&events),
+            UiMode::PrintColor => self.handle_print_color(&events),
             UiMode::Styles => self.handle_styles(&events),
             UiMode::Columns => self.handle_columns(&events),
             UiMode::TableOfContents => self.handle_toc(&events, ctx),
             UiMode::Macros => self.handle_macros(&events, ctx),
             UiMode::Dingbat => self.handle_dingbat(&events),
+            UiMode::SpecialChar => self.handle_special_char(&events),
             UiMode::ConfirmExit => self.handle_confirm(&events, ctx),
         }
     }
@@ -3769,6 +4063,17 @@ impl App {
             Cmd::Subscript => self.typing.subscript,
             Cmd::Strikeout => self.typing.strikeout,
             Cmd::SmallCaps => self.typing.small_caps,
+            Cmd::DoubleUnderline => self.typing.double_underline,
+            Cmd::Redline => self.typing.redline,
+            Cmd::AutoHyphenation => doc.hyphenation,
+            Cmd::BlockProtect => doc
+                .paras
+                .get(doc.cursor.p)
+                .is_some_and(|p| p.keep_together),
+            Cmd::CenterPage => doc
+                .paras
+                .get(doc.cursor.p)
+                .is_some_and(|p| p.center_page),
             Cmd::Outline(level) => doc
                 .paras
                 .get(doc.cursor.p)
@@ -3977,6 +4282,15 @@ impl App {
                         continue;
                     }
                     let style = self.typing;
+                    if self.auto_fractions && !self.typeover && t.chars().count() == 1 {
+                        let ch = t.chars().next().unwrap();
+                        if ch == ' '
+                            || ch == '\u{00A0}'
+                            || matches!(ch, ',' | '.' | ';' | ':' | '!' | '?' | ')' | ']' | '"' | '\'' | '-')
+                        {
+                            self.doc_mut().try_auto_fraction_at_cursor();
+                        }
+                    }
                     self.doc_mut().begin_typing();
                     if self.typeover {
                         self.doc_mut().overwrite_text(t, style);
@@ -4120,6 +4434,8 @@ impl App {
                     self.toggle_block();
                 } else if ctrl {
                     self.exec(Cmd::SelectBlock, ctx);
+                } else if shift {
+                    self.exec(Cmd::DoubleIndent, ctx);
                 } else {
                     self.doc_mut().begin_action();
                     self.doc_mut().indent_paragraph();
@@ -4254,7 +4570,11 @@ impl App {
                     return;
                 }
                 Key::U => {
-                    self.exec(Cmd::Underline, ctx);
+                    if shift {
+                        self.exec(Cmd::InsertSpecialChar, ctx);
+                    } else {
+                        self.exec(Cmd::Underline, ctx);
+                    }
                     return;
                 }
                 Key::I => {
@@ -4279,6 +4599,26 @@ impl App {
                 }
                 Key::F if shift => {
                     self.exec(Cmd::InsertFootnote, ctx);
+                    return;
+                }
+                Key::E if shift => {
+                    self.exec(Cmd::InsertEndnote, ctx);
+                    return;
+                }
+                Key::D if shift => {
+                    self.exec(Cmd::DoubleUnderline, ctx);
+                    return;
+                }
+                Key::R if shift => {
+                    self.exec(Cmd::Redline, ctx);
+                    return;
+                }
+                Key::Space if shift => {
+                    self.exec(Cmd::InsertNbsp, ctx);
+                    return;
+                }
+                Key::Minus => {
+                    self.exec(Cmd::InsertSoftHyphen, ctx);
                     return;
                 }
                 Key::Num0 => {
@@ -4372,6 +4712,9 @@ impl App {
                 return;
             }
             Key::Enter => {
+                if !alt && self.auto_fractions && !self.typeover {
+                    self.doc_mut().try_auto_fraction_at_cursor();
+                }
                 let style = self.typing;
                 self.doc_mut().begin_typing();
                 if alt {
@@ -4414,6 +4757,9 @@ impl App {
                     self.after_edit();
                     self.flash("Indent decreased");
                     return;
+                }
+                if self.auto_fractions && !self.typeover {
+                    self.doc_mut().try_auto_fraction_at_cursor();
                 }
                 let style = self.typing;
                 self.doc_mut().begin_typing();
@@ -5177,6 +5523,430 @@ impl App {
         self.flash(format!("Inserted Zapf Dingbats U+{:04X}", ch as u32));
     }
 
+    fn insert_special_char(&mut self, ch: char) {
+        self.overlay = Overlay::None;
+        let style = self.typing;
+        self.doc_mut().begin_action();
+        self.doc_mut().insert_text(&ch.to_string(), style);
+        self.after_edit();
+        self.flash(format!("Inserted U+{:04X}", ch as u32));
+    }
+
+    fn apply_print_color(&mut self, color: model::PrintColor) {
+        if self.doc().has_block() {
+            let doc = self.doc_mut();
+            doc.begin_action();
+            if let Some((a, b)) = doc.selection() {
+                doc.for_each_block_slice_mut(a, b, |slice| {
+                    for ch in slice {
+                        ch.style.color = color;
+                    }
+                });
+            }
+            doc.dirty = true;
+        } else {
+            self.typing.color = color;
+        }
+        self.flash(format!("Print color: {}", color.name()));
+    }
+
+    fn adjust_para_format(&mut self, row: usize, delta: i32) {
+        let doc = self.doc_mut();
+        doc.begin_action();
+        let p_idx = doc.cursor.p;
+        if let Some(p) = doc.paras.get_mut(p_idx) {
+            match row {
+                0 => {
+                    let order = [Align::Left, Align::Center, Align::Right, Align::Full];
+                    let cur = order.iter().position(|&a| a == p.align).unwrap_or(0) as i32;
+                    p.align = order[(cur + delta).rem_euclid(4) as usize];
+                }
+                1 => p.indent = (p.indent as i32 + delta * 5).clamp(0, 40) as u16,
+                2 => p.right_indent = (p.right_indent as i32 + delta * 5).clamp(0, 40) as u16,
+                3 => p.hanging = (p.hanging as i32 + delta).clamp(0, 20) as u16,
+                4 => p.space_after = (p.space_after as i32 + delta).clamp(0, 16) as u8,
+                5 => p.keep_together = !p.keep_together,
+                6 => p.keep_with_next = !p.keep_with_next,
+                7 => p.center_page = !p.center_page,
+                _ => {}
+            }
+            doc.dirty = true;
+        }
+        self.after_edit();
+    }
+
+    fn handle_para_format(&mut self, events: &[egui::Event]) {
+        let mut close = false;
+        let mut adjust: Option<(usize, i32)> = None;
+        if let Overlay::ParaFormat(sel) = &mut self.overlay {
+            for ev in events {
+                match ev {
+                    egui::Event::Key { key: Key::Escape | Key::Enter, pressed: true, .. } => {
+                        close = true;
+                    }
+                    egui::Event::Key { key: Key::ArrowUp, pressed: true, .. } => {
+                        *sel = (*sel + 7) % 8;
+                    }
+                    egui::Event::Key { key: Key::ArrowDown | Key::Tab, pressed: true, .. } => {
+                        *sel = (*sel + 1) % 8;
+                    }
+                    egui::Event::Key { key: Key::ArrowLeft, pressed: true, .. } => {
+                        adjust = Some((*sel, -1));
+                    }
+                    egui::Event::Key { key: Key::ArrowRight | Key::Space, pressed: true, .. } => {
+                        adjust = Some((*sel, 1));
+                    }
+                    _ => {}
+                }
+            }
+        }
+        if let Some((r, d)) = adjust {
+            self.adjust_para_format(r, d);
+        }
+        if close {
+            self.overlay = Overlay::None;
+        }
+    }
+
+    fn handle_section_layout(&mut self, events: &[egui::Event]) {
+        let mut close = false;
+        let mut apply = false;
+        let mut clear = false;
+        if let Overlay::SectionLayout(st) = &mut self.overlay {
+            for ev in events {
+                match ev {
+                    egui::Event::Key { key: Key::Escape, pressed: true, .. } => close = true,
+                    egui::Event::Key { key: Key::Enter, pressed: true, .. } => apply = true,
+                    egui::Event::Key { key: Key::ArrowUp, pressed: true, .. } => {
+                        st.sel = (st.sel + 9) % 10;
+                    }
+                    egui::Event::Key { key: Key::ArrowDown | Key::Tab, pressed: true, .. } => {
+                        st.sel = (st.sel + 1) % 10;
+                    }
+                    egui::Event::Key { key: Key::ArrowLeft, pressed: true, .. } => {
+                        adjust_section_draft(&mut st.draft, st.sel, -1);
+                    }
+                    egui::Event::Key { key: Key::ArrowRight | Key::Space, pressed: true, .. } => {
+                        adjust_section_draft(&mut st.draft, st.sel, 1);
+                    }
+                    egui::Event::Key { key: Key::C, pressed: true, .. } => clear = true,
+                    _ => {}
+                }
+            }
+        }
+        if close {
+            self.overlay = Overlay::None;
+        } else if clear {
+            self.doc_mut().begin_action();
+            let p = self.doc().cursor.p;
+            self.doc_mut().paras[p].section = None;
+            self.doc_mut().dirty = true;
+            self.after_edit();
+            self.overlay = Overlay::None;
+            self.flash("Section layout cleared");
+        } else if apply {
+            let draft = match &self.overlay {
+                Overlay::SectionLayout(st) => Some(st.draft.clone()),
+                _ => None,
+            };
+            if let Some(sec) = draft {
+                self.doc_mut().begin_action();
+                let p = self.doc().cursor.p;
+                self.doc_mut().paras[p].section = if sec.is_empty() { None } else { Some(sec) };
+                self.doc_mut().dirty = true;
+                self.after_edit();
+                self.overlay = Overlay::None;
+                self.flash("Section layout applied");
+            }
+        }
+    }
+
+    fn handle_print_color(&mut self, events: &[egui::Event]) {
+        let mut close = false;
+        let mut pick: Option<usize> = None;
+        let total = model::PrintColor::ALL.len();
+        if let Overlay::PrintColor(sel) = &mut self.overlay {
+            for ev in events {
+                match ev {
+                    egui::Event::Key { key: Key::Escape, pressed: true, .. } => close = true,
+                    egui::Event::Key { key: Key::Enter, pressed: true, .. } => pick = Some(*sel),
+                    egui::Event::Key { key: Key::ArrowLeft, pressed: true, .. } => {
+                        if *sel >= 6 { *sel -= 6; } else { *sel = (*sel + 6).min(total - 1); }
+                    }
+                    egui::Event::Key { key: Key::ArrowRight, pressed: true, .. } => {
+                        if *sel + 6 < total { *sel += 6; } else { *sel -= 6; }
+                    }
+                    egui::Event::Key { key: Key::ArrowUp, pressed: true, .. } => {
+                        *sel = (*sel + total - 1) % total;
+                    }
+                    egui::Event::Key { key: Key::ArrowDown | Key::Tab, pressed: true, .. } => {
+                        *sel = (*sel + 1) % total;
+                    }
+                    _ => {}
+                }
+            }
+        }
+        if close {
+            self.overlay = Overlay::None;
+        } else if let Some(idx) = pick {
+            if let Some(&color) = model::PrintColor::ALL.get(idx) {
+                self.apply_print_color(color);
+                self.overlay = Overlay::None;
+            }
+        }
+    }
+
+    fn handle_endnote(&mut self, events: &[egui::Event]) {
+        let mut close = false;
+        let mut save = false;
+        let mut open_edit: Option<Option<u32>> = None;
+        let mut delete_id: Option<u32> = None;
+        let mut goto_id: Option<u32> = None;
+        let mut opt_adjust: Option<(usize, i32)> = None;
+        let mut heading_edit: Option<Option<char>> = None; // Some(None)=backspace, Some(Some(c))=push
+
+        let order = self.doc().endnote_order();
+        let count = order.len();
+        if let Overlay::Endnote(st) = &mut self.overlay {
+            for ev in events {
+                match &mut st.mode {
+                    EndnoteMode::Edit { text, .. } => match ev {
+                        egui::Event::Key { key: Key::Escape, pressed: true, .. } => close = true,
+                        egui::Event::Key { key: Key::Enter, pressed: true, modifiers, .. }
+                            if modifiers.ctrl || modifiers.command => save = true,
+                        egui::Event::Key { key: Key::Enter, pressed: true, .. } => text.push('\n'),
+                        egui::Event::Key { key: Key::Backspace, pressed: true, .. } => {
+                            text.pop();
+                        }
+                        egui::Event::Text(t) => {
+                            for c in t.chars() {
+                                if !c.is_control() {
+                                    text.push(c);
+                                }
+                            }
+                        }
+                        egui::Event::Paste(t) => text.push_str(t),
+                        _ => {}
+                    },
+                    EndnoteMode::List { sel, editing_heading } => match ev {
+                        egui::Event::Key { key: Key::Escape, pressed: true, .. } => {
+                            if *editing_heading {
+                                *editing_heading = false;
+                            } else {
+                                close = true;
+                            }
+                        }
+                        egui::Event::Key { key: Key::Enter, pressed: true, .. } => {
+                            if *editing_heading {
+                                *editing_heading = false;
+                            } else if *sel < count {
+                                open_edit = Some(Some(order[*sel].0));
+                            } else if *sel == count + 2 {
+                                *editing_heading = true;
+                            }
+                        }
+                        egui::Event::Key { key: Key::Backspace, pressed: true, .. }
+                            if *editing_heading => heading_edit = Some(None),
+                        egui::Event::Text(t) if *editing_heading => {
+                            for c in t.chars() {
+                                if !c.is_control() {
+                                    heading_edit = Some(Some(c));
+                                }
+                            }
+                        }
+                        egui::Event::Key { key: Key::ArrowUp, pressed: true, .. } => {
+                            *editing_heading = false;
+                            *sel = sel.saturating_sub(1);
+                        }
+                        egui::Event::Key { key: Key::ArrowDown | Key::Tab, pressed: true, .. } => {
+                            *editing_heading = false;
+                            *sel = (*sel + 1).min(count + 3);
+                        }
+                        egui::Event::Key { key: Key::ArrowLeft, pressed: true, .. }
+                            if *sel >= count && !*editing_heading => {
+                                opt_adjust = Some((*sel - count, -1));
+                            }
+                        egui::Event::Key { key: Key::ArrowRight, pressed: true, .. }
+                            if *sel >= count && !*editing_heading => {
+                                opt_adjust = Some((*sel - count, 1));
+                            }
+                        egui::Event::Key { key: Key::N, pressed: true, .. }
+                            if !*editing_heading => open_edit = Some(None),
+                        egui::Event::Key { key: Key::G, pressed: true, .. }
+                            if !*editing_heading && *sel < count => goto_id = Some(order[*sel].0),
+                        egui::Event::Key { key: Key::D | Key::Delete, pressed: true, .. }
+                            if !*editing_heading && *sel < count => delete_id = Some(order[*sel].0),
+                        _ => {}
+                    },
+                }
+            }
+        }
+        if let Some(he) = heading_edit {
+            self.doc_mut().begin_action();
+            match he {
+                None => {
+                    self.doc_mut().endnote_opts.heading.pop();
+                }
+                Some(c) if self.doc().endnote_opts.heading.chars().count() < 40 => {
+                    self.doc_mut().endnote_opts.heading.push(c);
+                }
+                _ => {}
+            }
+            self.doc_mut().dirty = true;
+        }
+        if close {
+            self.overlay = Overlay::None;
+        } else if save {
+            self.save_endnote();
+        } else if let Some(id) = open_edit {
+            self.open_endnote_edit(id);
+        } else if let Some(id) = goto_id {
+            if let Some((_, pos)) = self.doc().endnote_order().into_iter().find(|(eid, _)| *eid == id) {
+                self.set_cursor(pos, false);
+                self.overlay = Overlay::None;
+                self.flash("Jumped to endnote");
+            }
+        } else if let Some(id) = delete_id {
+            self.doc_mut().begin_action();
+            self.doc_mut().delete_endnote(id);
+            self.flash("Endnote deleted");
+        } else if let Some((opt, delta)) = opt_adjust {
+            self.adjust_endnote_opt(opt, delta);
+        }
+    }
+
+    fn save_endnote(&mut self) {
+        let (id, text) = match &self.overlay {
+            Overlay::Endnote(EndnoteState {
+                mode: EndnoteMode::Edit { id, text, .. },
+            }) => (*id, text.clone()),
+            _ => return,
+        };
+        let text = text.trim().to_string();
+        if text.is_empty() {
+            if let Some(eid) = id {
+                self.doc_mut().begin_action();
+                self.doc_mut().delete_endnote(eid);
+                self.flash("Endnote removed");
+            }
+            self.overlay = Overlay::None;
+            return;
+        }
+        self.doc_mut().begin_action();
+        if let Some(eid) = id {
+            self.doc_mut().update_endnote(eid, text);
+            self.flash("Endnote updated");
+        } else {
+            self.doc_mut().insert_endnote(text);
+            self.flash("Endnote inserted");
+        }
+        self.after_edit();
+        self.overlay = Overlay::None;
+    }
+
+    fn adjust_endnote_opt(&mut self, opt: usize, delta: i32) {
+        if opt == 2 {
+            if let Overlay::Endnote(EndnoteState {
+                mode: EndnoteMode::List { editing_heading, .. },
+            }) = &mut self.overlay
+            {
+                *editing_heading = true;
+            }
+            return;
+        }
+        self.doc_mut().begin_action();
+        let eo = &mut self.doc_mut().endnote_opts;
+        match opt {
+            0 => eo.start_num = (eo.start_num as i32 + delta).clamp(1, 9999) as u32,
+            1 => {
+                let all = PageNumStyle::ALL;
+                let idx = all.iter().position(|&s| s == eo.style).unwrap_or(0) as i32;
+                eo.style = all[(idx + delta).rem_euclid(all.len() as i32) as usize];
+            }
+            3 => eo.new_page = !eo.new_page,
+            _ => {}
+        }
+        self.doc_mut().dirty = true;
+    }
+
+    fn handle_special_char(&mut self, events: &[egui::Event]) {
+        let mut close = false;
+        let mut insert: Option<char> = None;
+        if let Overlay::SpecialChar(st) = &mut self.overlay {
+            for ev in events {
+                let (_, items) = SPECIAL_CHAR_CATS[st.cat.min(SPECIAL_CHAR_CATS.len() - 1)];
+                let count = items.len();
+                match ev {
+                    egui::Event::Key { key: Key::Escape, pressed: true, .. } => close = true,
+                    egui::Event::Key { key: Key::Enter, pressed: true, .. } => {
+                        if let Some(ch) = special_char_ready(st) {
+                            insert = Some(ch);
+                        } else {
+                            st.message = "Type a character or hex code (e.g. 2014 or U+2014)".to_string();
+                        }
+                    }
+                    egui::Event::Key { key: Key::Tab, pressed: true, modifiers, .. } => {
+                        let d = if modifiers.shift { -1 } else { 1 };
+                        st.cat = (st.cat as i32 + d).rem_euclid(SPECIAL_CHAR_CATS.len() as i32) as usize;
+                        st.sel = 0;
+                        let (_, next_items) = SPECIAL_CHAR_CATS[st.cat];
+                        if let Some(&(ch, _)) = next_items.first() {
+                            st.typed = ch.to_string();
+                        }
+                        st.message.clear();
+                    }
+                    egui::Event::Key { key: Key::ArrowLeft, pressed: true, .. } if count > 0 => {
+                        st.sel = st.sel.saturating_sub(1);
+                        st.typed = items[st.sel].0.to_string();
+                        st.message.clear();
+                    }
+                    egui::Event::Key { key: Key::ArrowRight, pressed: true, .. } if count > 0 => {
+                        st.sel = (st.sel + 1).min(count - 1);
+                        st.typed = items[st.sel].0.to_string();
+                        st.message.clear();
+                    }
+                    egui::Event::Key { key: Key::ArrowUp, pressed: true, .. } if count > 0 => {
+                        st.sel = st.sel.saturating_sub(12);
+                        st.typed = items[st.sel].0.to_string();
+                        st.message.clear();
+                    }
+                    egui::Event::Key { key: Key::ArrowDown, pressed: true, .. } if count > 0 => {
+                        st.sel = (st.sel + 12).min(count - 1);
+                        st.typed = items[st.sel].0.to_string();
+                        st.message.clear();
+                    }
+                    egui::Event::Key { key: Key::Backspace, pressed: true, .. } => {
+                        st.typed.pop();
+                        st.message.clear();
+                    }
+                    egui::Event::Text(t) | egui::Event::Paste(t) => {
+                        for c in t.chars() {
+                            if !c.is_control() && st.typed.chars().count() < 8 {
+                                if st.typed.chars().count() == 1
+                                    && !c.is_ascii_hexdigit()
+                                    && c != '+'
+                                    && c != 'U'
+                                    && c != 'u'
+                                {
+                                    st.typed = c.to_string();
+                                } else {
+                                    st.typed.push(c);
+                                }
+                            }
+                        }
+                        st.message.clear();
+                    }
+                    _ => {}
+                }
+            }
+        }
+        if close {
+            self.overlay = Overlay::None;
+        } else if let Some(ch) = insert {
+            self.insert_special_char(ch);
+        }
+    }
+
     fn handle_files(&mut self, events: &[egui::Event], _ctx: &egui::Context) {
         let mut close = false;
         let mut activate = false;
@@ -5387,6 +6157,8 @@ impl App {
         let mut close = false;
         let mut move_sel = 0i32;
         let mut copies_delta = 0i32;
+        let mut duplex_delta = 0i32;
+        let mut source_delta = 0i32;
         let mut tab = 0i32;
         let mut typed = String::new();
         let mut backspace = false;
@@ -5431,6 +6203,26 @@ impl App {
                         ..
                     } if st.focus == PrintFocus::Copies => copies_delta = 1,
                     egui::Event::Key {
+                        key: Key::ArrowLeft,
+                        pressed: true,
+                        ..
+                    } if st.focus == PrintFocus::Duplex => duplex_delta = -1,
+                    egui::Event::Key {
+                        key: Key::ArrowRight,
+                        pressed: true,
+                        ..
+                    } if st.focus == PrintFocus::Duplex => duplex_delta = 1,
+                    egui::Event::Key {
+                        key: Key::ArrowLeft,
+                        pressed: true,
+                        ..
+                    } if st.focus == PrintFocus::Source => source_delta = -1,
+                    egui::Event::Key {
+                        key: Key::ArrowRight,
+                        pressed: true,
+                        ..
+                    } if st.focus == PrintFocus::Source => source_delta = 1,
+                    egui::Event::Key {
                         key: Key::Backspace,
                         pressed: true,
                         ..
@@ -5444,16 +6236,24 @@ impl App {
                 st.focus = match (st.focus, tab > 0) {
                     (PrintFocus::List, true) => PrintFocus::Copies,
                     (PrintFocus::Copies, true) => PrintFocus::Pages,
-                    (PrintFocus::Pages, true) => PrintFocus::List,
-                    (PrintFocus::List, false) => PrintFocus::Pages,
-                    (PrintFocus::Copies, false) => PrintFocus::List,
+                    (PrintFocus::Pages, true) => PrintFocus::Duplex,
+                    (PrintFocus::Duplex, true) => PrintFocus::Source,
+                    (PrintFocus::Source, true) => PrintFocus::List,
+                    (PrintFocus::List, false) => PrintFocus::Source,
+                    (PrintFocus::Source, false) => PrintFocus::Duplex,
+                    (PrintFocus::Duplex, false) => PrintFocus::Pages,
                     (PrintFocus::Pages, false) => PrintFocus::Copies,
+                    (PrintFocus::Copies, false) => PrintFocus::List,
                 };
             }
 
             if move_sel != 0 {
                 let last = st.printers.len();
                 let next = (st.sel as i32 + move_sel).clamp(0, last as i32) as usize;
+                if next != st.sel {
+                    st.duplex_idx = 0;
+                    st.source_idx = 0;
+                }
                 st.sel = next;
                 if st.sel < st.scroll {
                     st.scroll = st.sel;
@@ -5466,6 +6266,24 @@ impl App {
                 let current = st.copies.trim().parse::<i32>().unwrap_or(1);
                 st.copies = (current + copies_delta).clamp(1, 99).to_string();
             }
+            if duplex_delta != 0 {
+                if let Some(pr) = st.printers.get(st.sel) {
+                    let count = pr.capabilities.duplex_choices.len() + 1;
+                    if count > 1 {
+                        st.duplex_idx = (st.duplex_idx as i32 + duplex_delta)
+                            .rem_euclid(count as i32) as usize;
+                    }
+                }
+            }
+            if source_delta != 0 {
+                if let Some(pr) = st.printers.get(st.sel) {
+                    let count = pr.capabilities.source_choices.len() + 1;
+                    if count > 1 {
+                        st.source_idx = (st.source_idx as i32 + source_delta)
+                            .rem_euclid(count as i32) as usize;
+                    }
+                }
+            }
 
             if backspace {
                 match st.focus {
@@ -5475,7 +6293,7 @@ impl App {
                     PrintFocus::Pages => {
                         st.pages.pop();
                     }
-                    PrintFocus::List => {}
+                    PrintFocus::List | PrintFocus::Duplex | PrintFocus::Source => {}
                 }
             }
 
@@ -5493,7 +6311,7 @@ impl App {
                             st.pages.push(c);
                         }
                     }
-                    PrintFocus::List => {}
+                    PrintFocus::List | PrintFocus::Duplex | PrintFocus::Source => {}
                 }
             }
         }
@@ -6381,7 +7199,7 @@ impl App {
                             *sel = sel.saturating_sub(1);
                         }
                         egui::Event::Key { key: Key::ArrowDown | Key::Tab, pressed: true, .. } => {
-                            *sel = (*sel + 1).min(11);
+                            *sel = (*sel + 1).min(14);
                         }
                         egui::Event::Key { key: Key::ArrowLeft, pressed: true, .. } if *sel > 0 => {
                             adjust_style_draft(draft, *sel, -1);
@@ -6794,18 +7612,18 @@ impl App {
                         key: Key::ArrowDown,
                         pressed: true,
                         ..
-                    } => *sel = (*sel + 1) % 5,
+                    } => *sel = (*sel + 1) % 6,
                     egui::Event::Key {
                         key: Key::ArrowUp,
                         pressed: true,
                         ..
-                    } => *sel = (*sel + 4) % 5,
+                    } => *sel = (*sel + 5) % 6,
                     egui::Event::Key {
                         key: Key::ArrowLeft,
                         pressed: true,
                         ..
                     } => match *sel {
-                        0 | 2 | 3 => delta = -1,
+                        0 | 2 | 3 | 4 => delta = -1,
                         1 => vdelta = -1,
                         _ => {}
                     },
@@ -6814,7 +7632,7 @@ impl App {
                         pressed: true,
                         ..
                     } => match *sel {
-                        0 | 2 | 3 => delta = 1,
+                        0 | 2 | 3 | 4 => delta = 1,
                         1 => vdelta = 1,
                         _ => {}
                     },
@@ -6823,7 +7641,7 @@ impl App {
                         pressed: true,
                         ..
                     } => match *sel {
-                        4 => folder = true,
+                        5 => folder = true,
                         1 => vdelta = 1,
                         _ => delta = 1,
                     },
@@ -6844,6 +7662,7 @@ impl App {
                     }
                     2 => self.show_legend = !self.show_legend,
                     3 => self.show_splash = !self.show_splash,
+                    4 => self.auto_fractions = !self.auto_fractions,
                     _ => {}
                 }
             }
@@ -7217,13 +8036,42 @@ impl App {
                 Act::PrintClose => self.close_print(),
                 Act::PrintSelect(i) => {
                     if let Overlay::Print(st) = &mut self.overlay {
-                        st.sel = i.min(st.printers.len());
+                        let next = i.min(st.printers.len());
+                        if st.sel != next {
+                            st.duplex_idx = 0;
+                            st.source_idx = 0;
+                        }
+                        st.sel = next;
                         st.focus = PrintFocus::List;
                     }
                 }
                 Act::PrintFocus(focus) => {
                     if let Overlay::Print(st) = &mut self.overlay {
                         st.focus = focus;
+                    }
+                }
+                Act::PrintDuplex(delta) => {
+                    if let Overlay::Print(st) = &mut self.overlay {
+                        st.focus = PrintFocus::Duplex;
+                        if let Some(pr) = st.printers.get(st.sel) {
+                            let count = pr.capabilities.duplex_choices.len() + 1;
+                            if count > 1 {
+                                st.duplex_idx = (st.duplex_idx as i32 + delta)
+                                    .rem_euclid(count as i32) as usize;
+                            }
+                        }
+                    }
+                }
+                Act::PrintSource(delta) => {
+                    if let Overlay::Print(st) = &mut self.overlay {
+                        st.focus = PrintFocus::Source;
+                        if let Some(pr) = st.printers.get(st.sel) {
+                            let count = pr.capabilities.source_choices.len() + 1;
+                            if count > 1 {
+                                st.source_idx = (st.source_idx as i32 + delta)
+                                    .rem_euclid(count as i32) as usize;
+                            }
+                        }
                     }
                 }
                 Act::PrintCopies(delta) => {
@@ -7500,6 +8348,7 @@ impl App {
                         1 => self.change_font_size(delta as f32),
                         2 => self.show_legend = !self.show_legend,
                         3 => self.show_splash = !self.show_splash,
+                        4 => self.auto_fractions = !self.auto_fractions,
                         _ => {}
                     }
                     self.save_settings();
@@ -7551,6 +8400,109 @@ impl App {
                         self.insert_dingbat_char(ch);
                     } else if let Overlay::Dingbat(st) = &mut self.overlay {
                         st.message = "Type a valid Zapf Dingbats code or pick a glyph".to_string();
+                    }
+                }
+                Act::SpecialCharCat(cat) => {
+                    if let Overlay::SpecialChar(st) = &mut self.overlay {
+                        st.cat = cat.min(SPECIAL_CHAR_CATS.len() - 1);
+                        st.sel = 0;
+                        let (_, items) = SPECIAL_CHAR_CATS[st.cat];
+                        if let Some(&(ch, _)) = items.first() {
+                            st.typed = ch.to_string();
+                        }
+                        st.message.clear();
+                    }
+                }
+                Act::SpecialCharPick(idx) => {
+                    if let Overlay::SpecialChar(st) = &mut self.overlay {
+                        let (_, items) = SPECIAL_CHAR_CATS[st.cat.min(SPECIAL_CHAR_CATS.len() - 1)];
+                        if let Some(&(ch, _)) = items.get(idx) {
+                            st.sel = idx;
+                            st.typed = ch.to_string();
+                            st.message.clear();
+                        }
+                    }
+                }
+                Act::SpecialCharInsert => {
+                    let chosen = match &self.overlay {
+                        Overlay::SpecialChar(st) => special_char_ready(st),
+                        _ => None,
+                    };
+                    if let Some(ch) = chosen {
+                        self.insert_special_char(ch);
+                    } else if let Overlay::SpecialChar(st) = &mut self.overlay {
+                        st.message = "Pick a symbol or type a character / hex code (e.g. 2014)".to_string();
+                    }
+                }
+                Act::ParaFormatAdjust(row, delta) => {
+                    self.adjust_para_format(row, delta);
+                }
+                Act::SectionAdjust(row, delta) => {
+                    if let Overlay::SectionLayout(st) = &mut self.overlay {
+                        st.sel = row;
+                        adjust_section_draft(&mut st.draft, row, delta);
+                    }
+                }
+                Act::SectionApply => {
+                    let draft = match &self.overlay {
+                        Overlay::SectionLayout(st) => Some(st.draft.clone()),
+                        _ => None,
+                    };
+                    if let Some(sec) = draft {
+                        self.doc_mut().begin_action();
+                        let p = self.doc().cursor.p;
+                        self.doc_mut().paras[p].section = if sec.is_empty() { None } else { Some(sec) };
+                        self.doc_mut().dirty = true;
+                        self.after_edit();
+                        self.overlay = Overlay::None;
+                        self.flash("Section layout applied");
+                    }
+                }
+                Act::SectionClear => {
+                    self.doc_mut().begin_action();
+                    let p = self.doc().cursor.p;
+                    self.doc_mut().paras[p].section = None;
+                    self.doc_mut().dirty = true;
+                    self.after_edit();
+                    self.overlay = Overlay::None;
+                    self.flash("Section layout cleared");
+                }
+                Act::PrintColorPick(idx) => {
+                    if let Some(&color) = model::PrintColor::ALL.get(idx) {
+                        self.apply_print_color(color);
+                        self.overlay = Overlay::None;
+                    }
+                }
+                Act::EnSelect(i) => {
+                    if let Overlay::Endnote(EndnoteState {
+                        mode: EndnoteMode::List { sel, .. },
+                    }) = &mut self.overlay
+                    {
+                        *sel = i;
+                    }
+                }
+                Act::EnOptAdjust(opt, delta) => {
+                    self.adjust_endnote_opt(opt, delta);
+                }
+                Act::EnOpenEdit(id) => self.open_endnote_edit(id),
+                Act::EnSave => self.save_endnote(),
+                Act::EnDelete(id) => {
+                    self.doc_mut().begin_action();
+                    self.doc_mut().delete_endnote(id);
+                    let max_sel = self.doc().endnote_order().len() + 3;
+                    if let Overlay::Endnote(EndnoteState {
+                        mode: EndnoteMode::List { sel, .. },
+                    }) = &mut self.overlay
+                    {
+                        *sel = (*sel).min(max_sel);
+                    }
+                    self.flash("Endnote deleted");
+                }
+                Act::EnGoTo(id) => {
+                    if let Some((_, pos)) = self.doc().endnote_order().into_iter().find(|(eid, _)| *eid == id) {
+                        self.set_cursor(pos, false);
+                        self.overlay = Overlay::None;
+                        self.flash("Jumped to endnote");
                     }
                 }
                 Act::MacroPick(idx) => {
@@ -7721,6 +8673,7 @@ impl App {
                             self.font_size,
                             self.show_legend,
                             self.show_splash,
+                            self.auto_fractions,
                             &self.doc_dir,
                             &mut acts,
                         ),
@@ -7843,6 +8796,53 @@ impl App {
                             m,
                             &ui_pal,
                             st,
+                            &mut acts,
+                        ),
+                        Overlay::SpecialChar(st) => draw_special_char(
+                            ui,
+                            &painter,
+                            geo,
+                            m,
+                            &ui_pal,
+                            st,
+                            &mut acts,
+                        ),
+                        Overlay::ParaFormat(sel) => draw_para_format(
+                            ui,
+                            &painter,
+                            geo,
+                            m,
+                            &ui_pal,
+                            *sel,
+                            self.doc(),
+                            &mut acts,
+                        ),
+                        Overlay::SectionLayout(st) => draw_section_layout(
+                            ui,
+                            &painter,
+                            geo,
+                            m,
+                            &ui_pal,
+                            st,
+                            &mut acts,
+                        ),
+                        Overlay::PrintColor(sel) => draw_print_color(
+                            ui,
+                            &painter,
+                            geo,
+                            m,
+                            &ui_pal,
+                            *sel,
+                            &mut acts,
+                        ),
+                        Overlay::Endnote(st) => draw_endnote(
+                            ui,
+                            &painter,
+                            geo,
+                            m,
+                            &ui_pal,
+                            st,
+                            self.doc(),
                             &mut acts,
                         ),
                         Overlay::ConfirmExit(_) => {
@@ -8237,7 +9237,15 @@ impl App {
                 .map(|(lo, hi)| idx >= lo && idx < hi)
                 .unwrap_or(false);
             let style = model::merge_style(para_base, ch.style);
-            let color = if selected { pal.sel_fg } else { pal.fg };
+            let color = if selected {
+                pal.sel_fg
+            } else if style.redline {
+                model::PrintColor::Red.editor_color(pal)
+            } else if style.color != model::PrintColor::Default {
+                style.color.editor_color(pal)
+            } else {
+                pal.fg
+            };
             let cx = char_x(idx);
 
             if let Some(fid) = model::footnote_id_of(ch.c) {
@@ -8257,6 +9265,46 @@ impl App {
                         Pos2::new(cx + m.char_w - 1.0, y + m.line_h * 0.86),
                     ],
                     Stroke::new(0.8_f32, pal.dim),
+                );
+                continue;
+            }
+            if let Some(eid) = model::endnote_id_of(ch.c) {
+                let en_nums = self.doc().endnote_display_numbers();
+                let lbl = en_nums.get(&eid).map(|s| s.as_str()).unwrap_or("i");
+                let shown: String = lbl.chars().take(1).collect();
+                let e_font = FontId::new((m.glyph * 0.72).max(8.0), theme::mono_family(Style { bold: true, italic: true, ..Style::default() }));
+                painter.text(
+                    Pos2::new(cx, y + m.text_dy - m.line_h * 0.14),
+                    Align2::LEFT_TOP,
+                    shown,
+                    e_font,
+                    if selected { pal.sel_fg } else { pal.ui_hotkey },
+                );
+                painter.line_segment(
+                    [
+                        Pos2::new(cx + 1.0, y + m.line_h * 0.86),
+                        Pos2::new(cx + m.char_w - 1.0, y + m.line_h * 0.86),
+                    ],
+                    Stroke::new(0.8_f32, pal.ui_hotkey),
+                );
+                continue;
+            }
+            if ch.c == '\u{00AD}' {
+                let font = FontId::new(m.glyph, theme::mono_family(style));
+                painter.text(
+                    Pos2::new(cx, y + m.text_dy),
+                    Align2::LEFT_TOP,
+                    '-',
+                    font,
+                    if selected { pal.sel_fg } else { pal.dim },
+                );
+                continue;
+            }
+            if ch.c == '\u{00A0}' {
+                painter.circle_filled(
+                    Pos2::new(cx + m.char_w * 0.5, y + m.line_h * 0.82),
+                    1.5,
+                    if selected { pal.sel_fg } else { pal.dim },
                 );
                 continue;
             }
@@ -8293,7 +9341,17 @@ impl App {
                 font,
                 color,
             );
-            if style.underline {
+            if style.double_underline {
+                let st = Stroke::new((m.size * 0.055).max(0.8), color);
+                painter.line_segment(
+                    [Pos2::new(cx, y + m.line_h * 0.84), Pos2::new(cx + m.char_w, y + m.line_h * 0.84)],
+                    st,
+                );
+                painter.line_segment(
+                    [Pos2::new(cx, y + m.line_h * 0.94), Pos2::new(cx + m.char_w, y + m.line_h * 0.94)],
+                    st,
+                );
+            } else if style.underline {
                 painter.line_segment(
                     [
                         Pos2::new(cx, y + m.line_h * 0.86),
@@ -8301,6 +9359,16 @@ impl App {
                     ],
                     Stroke::new((m.size * 0.06).max(0.8), color),
                 );
+            } else if style.redline {
+                let st = Stroke::new((m.size * 0.055).max(0.8), color);
+                let mut px = cx;
+                while px < cx + m.char_w {
+                    painter.line_segment(
+                        [Pos2::new(px, y + m.line_h * 0.90), Pos2::new((px + 2.0).min(cx + m.char_w), y + m.line_h * 0.90)],
+                        st,
+                    );
+                    px += 4.0;
+                }
             }
             if style.strikeout {
                 painter.line_segment(
@@ -8363,6 +9431,30 @@ impl App {
                         VLineKind::TableTop => true,
                         _ => false,
                     };
+                    if let Some(sec) = &p.section {
+                        if !sec.is_empty() && is_para_start {
+                            let ly = y + 1.0;
+                            let end = geo.text_x + geo.content_cols as f32 * m.char_w;
+                            painter.line_segment(
+                                [Pos2::new(geo.text_x, ly), Pos2::new(end, ly)],
+                                Stroke::new(1.0_f32, pal.dim),
+                            );
+                            let sec_font = FontId::new(
+                                (m.size * 0.68).max(9.0),
+                                theme::mono_family(Style::default()),
+                            );
+                            let lbl = format!(" Section: {} ", sec.summary());
+                            let sz = painter
+                                .layout_no_wrap(lbl.clone(), sec_font.clone(), pal.bright)
+                                .size();
+                            let srect = Rect::from_min_size(
+                                Pos2::new(geo.text_x + 4.0, (ly - sz.y * 0.5).max(top)),
+                                sz,
+                            );
+                            painter.rect_filled(srect, 0.0, pal.bg);
+                            painter.text(srect.center(), Align2::CENTER_CENTER, lbl, sec_font, pal.bright);
+                        }
+                    }
                     if doc.effective_page_break(l.para) && is_para_start {
                         let ly = y + 1.0;
                         let mut px = geo.text_x;
@@ -9026,6 +10118,14 @@ impl App {
                 break_after: false,
             });
         }
+        if doc.hyphenation {
+            chunks.push(CodeChunk {
+                text: "[Auto Hyph]".to_string(),
+                kind: CodeKind::DocHeader,
+                pos: Pos::cell(usize::MAX, 0, 0, 0),
+                break_after: false,
+            });
+        }
         if let Some(last) = chunks.last_mut() {
             last.break_after = true;
         }
@@ -9092,6 +10192,40 @@ impl App {
                 });
                 continue;
             }
+            if let Some(sec) = &p.section {
+                if !sec.is_empty() {
+                    chunks.push(CodeChunk {
+                        text: format!("[Section:{}]", sec.summary()),
+                        kind: CodeKind::Structural,
+                        pos: Pos::new(pi, 0),
+                        break_after: true,
+                    });
+                }
+            }
+            if p.center_page {
+                chunks.push(CodeChunk {
+                    text: "[Center Pg]".to_string(),
+                    kind: CodeKind::Format,
+                    pos: Pos::new(pi, 0),
+                    break_after: false,
+                });
+            }
+            if p.keep_together {
+                chunks.push(CodeChunk {
+                    text: "[Keep]".to_string(),
+                    kind: CodeKind::Format,
+                    pos: Pos::new(pi, 0),
+                    break_after: false,
+                });
+            }
+            if p.keep_with_next {
+                chunks.push(CodeChunk {
+                    text: "[KeepNext]".to_string(),
+                    kind: CodeKind::Format,
+                    pos: Pos::new(pi, 0),
+                    break_after: false,
+                });
+            }
             if p.column_break {
                 chunks.push(CodeChunk {
                     text: "[Col Break]".to_string(),
@@ -9149,13 +10283,30 @@ impl App {
                 }),
                 Align::Left => {}
             }
-            if p.indent > 0 {
+            if p.indent > 0 && p.right_indent == p.indent {
                 chunks.push(CodeChunk {
-                    text: format!("[Indent {}]", p.indent),
+                    text: format!("[Dbl Ind {}]", p.indent),
                     kind: CodeKind::Format,
                     pos: Pos::new(pi, 0),
                     break_after: false,
                 });
+            } else {
+                if p.indent > 0 {
+                    chunks.push(CodeChunk {
+                        text: format!("[Indent {}]", p.indent),
+                        kind: CodeKind::Format,
+                        pos: Pos::new(pi, 0),
+                        break_after: false,
+                    });
+                }
+                if p.right_indent > 0 {
+                    chunks.push(CodeChunk {
+                        text: format!("[RIndent {}]", p.right_indent),
+                        kind: CodeKind::Format,
+                        pos: Pos::new(pi, 0),
+                        break_after: false,
+                    });
+                }
             }
             if p.hanging > 0 {
                 chunks.push(CodeChunk {
@@ -9786,6 +10937,24 @@ impl App {
         }
         if self.typing.small_caps {
             flags.push("SmCap".to_string());
+        }
+        if self.typing.double_underline {
+            flags.push("DblUnd".to_string());
+        }
+        if self.typing.redline {
+            flags.push("Redln".to_string());
+        }
+        if self.typing.color != model::PrintColor::Default {
+            flags.push(self.typing.color.name().to_string());
+        }
+        if doc.hyphenation {
+            flags.push("Hyph".to_string());
+        }
+        if doc.paras.get(doc.cursor.p).is_some_and(|p| p.keep_together) {
+            flags.push("Keep".to_string());
+        }
+        if doc.paras.get(doc.cursor.p).is_some_and(|p| p.center_page) {
+            flags.push("CtrPg".to_string());
         }
         let cur_align = if let Some(t) = doc.current_table() {
             t.rows
@@ -10554,11 +11723,13 @@ fn close_inline_code_chunks(end_pos: Pos, cur_style: Style, chunks: &mut Vec<Cod
     let flags = [
         (cur_style.bold, "[Bold Off]"),
         (cur_style.underline, "[Und Off]"),
+        (cur_style.double_underline, "[Dbl Und Off]"),
         (cur_style.italic, "[Ital Off]"),
         (cur_style.superscript, "[Suprscpt Off]"),
         (cur_style.subscript, "[Subscpt Off]"),
         (cur_style.strikeout, "[StkOut Off]"),
         (cur_style.small_caps, "[Sm Cap Off]"),
+        (cur_style.redline, "[Redln Off]"),
     ];
     for (on, label) in flags {
         if on {
@@ -10616,6 +11787,30 @@ fn push_char_code_chunks(
                 break_after: false,
             });
         }
+        if ch.style.double_underline != cur_style.double_underline {
+            chunks.push(CodeChunk {
+                text: if ch.style.double_underline { "[Dbl Und On]".into() } else { "[Dbl Und Off]".into() },
+                kind: CodeKind::Format,
+                pos,
+                break_after: false,
+            });
+        }
+        if ch.style.redline != cur_style.redline {
+            chunks.push(CodeChunk {
+                text: if ch.style.redline { "[Redln On]".into() } else { "[Redln Off]".into() },
+                kind: CodeKind::Format,
+                pos,
+                break_after: false,
+            });
+        }
+        if ch.style.color != cur_style.color {
+            chunks.push(CodeChunk {
+                text: format!("[Color:{}]", ch.style.color.name()),
+                kind: CodeKind::Format,
+                pos,
+                break_after: false,
+            });
+        }
         if ch.style.italic != cur_style.italic {
             chunks.push(CodeChunk {
                 text: if ch.style.italic { "[Ital On]".into() } else { "[Ital Off]".into() },
@@ -10665,6 +11860,33 @@ fn push_char_code_chunks(
                 .unwrap_or_default();
             chunks.push(CodeChunk {
                 text: format!("[Footnote:{};{}]", lbl, snippet),
+                kind: CodeKind::Format,
+                pos,
+                break_after: false,
+            });
+        } else if let Some(eid) = model::endnote_id_of(ch.c) {
+            let en_nums = doc.endnote_display_numbers();
+            let lbl = en_nums.get(&eid).map(|s| s.as_str()).unwrap_or("i");
+            let snippet: String = doc
+                .endnote_by_id(eid)
+                .map(|f| f.text.chars().take(24).collect())
+                .unwrap_or_default();
+            chunks.push(CodeChunk {
+                text: format!("[Endnote:{};{}]", lbl, snippet),
+                kind: CodeKind::Format,
+                pos,
+                break_after: false,
+            });
+        } else if ch.c == '\u{00AD}' {
+            chunks.push(CodeChunk {
+                text: "[-Soft]".to_string(),
+                kind: CodeKind::Format,
+                pos,
+                break_after: false,
+            });
+        } else if ch.c == '\u{00A0}' {
+            chunks.push(CodeChunk {
+                text: "[HSpc]".to_string(),
                 kind: CodeKind::Format,
                 pos,
                 break_after: false,
@@ -10884,26 +12106,24 @@ const HELP: &[(&str, &[&str])] = &[
             "File > Setup > Document folder.",
         ],
     ),
-    (
+        (
         "Help 3/5  Formatting and blocks",
         &[
-            "F6 bold, F8 underline, Ctrl+I italic, Ctrl+. superscript,",
-            "Ctrl+, subscript, Ctrl+K strikeout, Ctrl+Shift+K small caps.",
+            "F6 bold, F8 underline, Ctrl+Shift+D double underline,",
+            "Ctrl+I italic, Ctrl+. super, Ctrl+, sub, Ctrl+K strikeout,",
+            "Ctrl+Shift+K small caps, Ctrl+Shift+R redline, Font > Color.",
             "",
             "Alt+F4 (or Ctrl+Shift+F4) starts a block; arrows extend it,",
             "Ctrl+C copies, Ctrl+X cuts, Del erases, F1/Esc clears.",
             "",
-            "Shift+F6 center, Alt+F6 flush right, Layout > Justify Full",
-            "evens both margins on the printed page.  Alt+Enter: page break.",
+            "F4 indents, Shift+F4 double-indents, Shift+Tab outdents.",
+            "Layout > Paragraph > Paragraph Format / Block Protect;",
+            "Layout > Tabs & Pages > Section Layout / Center / Hyphen.",
             "",
-            "F4 indents (Shift+Tab outdents).  Tab jumps to real tab stops",
-            "(Layout > Tab Set for Left/Center/Right/Decimal & leaders).",
-            "",
-            "Layout > Headers / Footers & Page Numbering set running text,",
-            "odd/even pages, Roman/Alpha numerals, and page 1 suppression.",
-            "Ctrl+Shift+F inserts or edits a footnote; Alt+F8 opens Styles.",
-            "Alt+F7 creates a table; Ctrl+F7 edits rows, widths, borders",
-            "(also under Table > Create Table / Table Edit).",
+            "Ctrl+Shift+F footnote; Ctrl+Shift+E endnote; Alt+F8 styles.",
+            "Tools > Insert: Special Char (Ctrl+Shift+U), Dingbat,",
+            "Non-Breaking Space (Ctrl+Shift+Space), Soft Hyphen (Ctrl+-).",
+            "Alt+F7 creates a table; Ctrl+F7 edits rows, widths, borders.",
         ],
     ),
     (
@@ -12079,11 +13299,22 @@ fn draw_print(
     acts: &mut Vec<Act>,
 ) {
     const VISIBLE: usize = 5;
-    let (rect, inner) = panel(painter, geo.screen, m, pal, "Print", 800.0, 430.0);
+    let (rect, inner) = panel(painter, geo.screen, m, pal, "Print", 800.0, 510.0);
     let font = ui_font(m);
-    let row_h = ui_row_h(m) + 2.0;
+    let row_h = ui_row_h(m);
     let total_rows = st.printers.len() + 1;
-    let start = st.scroll.min(total_rows.saturating_sub(1));
+    let button_y = ui_button_y(rect, m);
+    let field_h = ui_btn_h(m);
+    let opt_step = ui_row_h(m) + 2.0;
+    let list_top = inner.top() + ui_row_h(m) + 10.0;
+    let reserved_below = 14.0 + field_h + 10.0 + opt_step * 2.0 + 10.0;
+    let visible = (((button_y - list_top - reserved_below).max(row_h * 2.0) / row_h).floor() as usize)
+        .clamp(2, VISIBLE);
+    let start = if st.sel >= st.scroll + visible {
+        st.sel + 1 - visible
+    } else {
+        st.scroll.min(total_rows.saturating_sub(1))
+    };
 
     painter.text(
         Pos2::new(inner.left(), inner.top()),
@@ -12108,8 +13339,8 @@ fn draw_print(
         pal.dim,
     );
 
-    let mut y = inner.top() + ui_row_h(m) + 10.0;
-    let end = (start + VISIBLE).min(total_rows);
+    let mut y = list_top;
+    let end = (start + visible).min(total_rows);
     for i in start..end {
         let r = Rect::from_min_size(
             Pos2::new(inner.left(), y),
@@ -12176,7 +13407,6 @@ fn draw_print(
     }
 
     let fields_y = y + 14.0;
-    let field_h = ui_btn_h(m);
     let cy = fields_y + field_h * 0.5;
     let copies_label = "Copies";
     let copies_label_w = text_width(painter, copies_label, &font, pal.fg);
@@ -12296,8 +13526,98 @@ fn draw_print(
         acts.push(Act::PrintFocus(PrintFocus::Pages));
     }
 
-    let button_y = ui_button_y(rect, m);
-    let mut info_y = fields_y + field_h + 10.0;
+    let opt_y0 = fields_y + field_h + 10.0;
+    let active_printer = st.printers.get(st.sel);
+    let duplex_val = if let Some(pr) = active_printer {
+        if pr.capabilities.duplex_choices.is_empty() {
+            None
+        } else if st.duplex_idx == 0 {
+            Some("Printer default".to_string())
+        } else {
+            pr.capabilities
+                .duplex_choices
+                .get(st.duplex_idx - 1)
+                .map(|c| c.label.clone())
+        }
+    } else {
+        None
+    };
+    let source_val = if let Some(pr) = active_printer {
+        if pr.capabilities.source_choices.is_empty() {
+            None
+        } else if st.source_idx == 0 {
+            Some("Printer default".to_string())
+        } else {
+            pr.capabilities
+                .source_choices
+                .get(st.source_idx - 1)
+                .map(|c| c.label.clone())
+        }
+    } else {
+        None
+    };
+    for (oi, (label, val_opt, focus, id, act)) in [
+        (
+            "Duplex",
+            duplex_val,
+            PrintFocus::Duplex,
+            "print-duplex",
+            Act::PrintDuplex(1),
+        ),
+        (
+            "Paper source",
+            source_val,
+            PrintFocus::Source,
+            "print-source",
+            Act::PrintSource(1),
+        ),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let ry = opt_y0 + oi as f32 * opt_step;
+        let r = Rect::from_min_size(Pos2::new(inner.left(), ry), Vec2::new(inner.width(), ui_row_h(m)));
+        let active = st.focus == focus;
+        if active {
+            painter.rect_filled(r, 0.0, pal.sel_bg);
+        }
+        let enabled = val_opt.is_some();
+        let fg = if active {
+            pal.sel_fg
+        } else if enabled {
+            pal.fg
+        } else {
+            pal.dim
+        };
+        let shown = match val_opt {
+            Some(v) => format!("< {} >", v),
+            None => "Not offered by printer".to_string(),
+        };
+        painter.text(
+            Pos2::new(r.left() + 12.0, r.center().y),
+            Align2::LEFT_CENTER,
+            label,
+            font.clone(),
+            fg,
+        );
+        painter.text(
+            Pos2::new(r.right() - 12.0, r.center().y),
+            Align2::RIGHT_CENTER,
+            shown,
+            font.clone(),
+            fg,
+        );
+        let resp = ui.interact(r, Id::new(id), Sense::click());
+        if resp.clicked() {
+            if enabled {
+                acts.push(act);
+            } else {
+                acts.push(Act::PrintFocus(focus));
+            }
+        }
+    }
+
+    let mut info_y = opt_y0 + opt_step * 2.0 + 8.0;
     if !st.message.is_empty() {
         let color = if st.message_error { pal.bright } else { pal.dim };
         let msg = painter.layout(st.message.clone(), font.clone(), color, inner.width());
@@ -12350,6 +13670,7 @@ fn draw_print(
         &[
             ("Up / Dn", "printer"),
             ("Tab", "field"),
+            ("Lt / Rt", "option"),
         ],
     );
 }
@@ -13303,9 +14624,12 @@ fn blank_doc_style(name: &str) -> DocStyle {
         size: None,
         bold: false,
         underline: false,
+        double_underline: false,
         italic: false,
         small_caps: false,
         strikeout: false,
+        redline: false,
+        color: model::PrintColor::Default,
         align: None,
         indent: None,
         space_after: None,
@@ -13333,9 +14657,16 @@ fn adjust_style_draft(d: &mut DocStyle, sel: usize, delta: i32) {
         3 => d.bold = !d.bold,
         4 => d.italic = !d.italic,
         5 => d.underline = !d.underline,
-        6 => d.small_caps = !d.small_caps,
-        7 => d.strikeout = !d.strikeout,
-        8 => {
+        6 => d.double_underline = !d.double_underline,
+        7 => d.small_caps = !d.small_caps,
+        8 => d.strikeout = !d.strikeout,
+        9 => d.redline = !d.redline,
+        10 => {
+            let all = model::PrintColor::ALL;
+            let cur = all.iter().position(|&c| c == d.color).unwrap_or(0) as i32;
+            d.color = all[(cur + delta).rem_euclid(all.len() as i32) as usize];
+        }
+        11 => {
             let order: [Option<Align>; 5] = [
                 None,
                 Some(Align::Left),
@@ -13346,15 +14677,15 @@ fn adjust_style_draft(d: &mut DocStyle, sel: usize, delta: i32) {
             let cur = order.iter().position(|&a| a == d.align).unwrap_or(0) as i32;
             d.align = order[(cur + delta).rem_euclid(5) as usize];
         }
-        9 => {
+        12 => {
             let next = (d.indent.unwrap_or(0) as i32 + delta * 5).clamp(0, 40) as u16;
             d.indent = if next == 0 { None } else { Some(next) };
         }
-        10 => {
+        13 => {
             let next = (d.space_after.unwrap_or(0) as i32 + delta).clamp(0, 16) as u8;
             d.space_after = if next == 0 { None } else { Some(next) };
         }
-        11 => d.page_break_before = !d.page_break_before,
+        14 => d.page_break_before = !d.page_break_before,
         _ => {}
     }
 }
@@ -13471,23 +14802,26 @@ fn draw_styles(
                 Some(Align::Full) => "Full",
             };
             let yn = |b: bool| if b { "Yes" } else { "No" };
-            let rows: [(&str, String); 12] = [
+            let rows: [(&str, String); 15] = [
                 ("Name", draft.name.clone()),
                 ("Font", format!("< {} >", font_name)),
                 ("Size", format!("< {} >", size_str)),
                 ("Bold", format!("< {} >", yn(draft.bold))),
                 ("Italic", format!("< {} >", yn(draft.italic))),
                 ("Underline", format!("< {} >", yn(draft.underline))),
+                ("Double Underline", format!("< {} >", yn(draft.double_underline))),
                 ("Small Caps", format!("< {} >", yn(draft.small_caps))),
                 ("Strikeout", format!("< {} >", yn(draft.strikeout))),
+                ("Redline", format!("< {} >", yn(draft.redline))),
+                ("Print Color", format!("< {} >", draft.color.name())),
                 ("Alignment", format!("< {} >", align_str)),
                 ("Indent", format!("< {} >", draft.indent.unwrap_or(0))),
                 ("Space After (1/4 ln)", format!("< {} >", draft.space_after.unwrap_or(0))),
                 ("Page Break Before", format!("< {} >", yn(draft.page_break_before))),
             ];
-            let row_step = ((by - 8.0 - inner.top()) / 12.0)
+            let row_step = ((by - 8.0 - inner.top()) / 15.0)
                 .min(ui_row_step(m))
-                .max(18.0);
+                .max(16.0);
             let row_h = (row_step - 2.0).max(16.0);
             let mut y = inner.top();
             for (i, (label, val)) in rows.iter().enumerate() {
@@ -14292,16 +15626,18 @@ fn draw_setup(
     font_size: f32,
     show_legend: bool,
     show_splash: bool,
+    auto_fractions: bool,
     doc_dir: &Path,
     acts: &mut Vec<Act>,
 ) {
-    let (rect, inner) = panel(painter, geo.screen, m, pal, "Setup", 700.0, 440.0);
+    let (rect, inner) = panel(painter, geo.screen, m, pal, "Setup", 700.0, 460.0);
     let font = ui_font(m);
     let labels = [
         "Display colours",
         "Text size",
         "Function key legend",
         "Splash screen",
+        "Auto-fractions",
         "Document folder",
     ];
     let values = [
@@ -14309,12 +15645,13 @@ fn draw_setup(
         format!("{:.0}", font_size),
         if show_legend { "On".to_string() } else { "Off".to_string() },
         if show_splash { "On".to_string() } else { "Off".to_string() },
+        if auto_fractions { "On".to_string() } else { "Off".to_string() },
         short_path(doc_dir),
     ];
     let row_step = ui_row_step(m);
     let row_h = ui_row_h(m);
     let mut y = inner.top();
-    for i in 0..5 {
+    for i in 0..6 {
         let r = Rect::from_min_size(
             Pos2::new(inner.left(), y),
             Vec2::new(inner.width(), row_h),
@@ -14340,7 +15677,7 @@ fn draw_setup(
             color,
         );
         if ui.interact(r, Id::new(("setup", i)), Sense::click()).clicked() {
-            if i == 4 {
+            if i == 5 {
                 acts.push(Act::SetupFolder);
             } else {
                 acts.push(Act::SetupAdjust(i, 1));
@@ -15555,6 +16892,523 @@ impl CloneForMove for Doc {
     }
 }
 
+const SPECIAL_CHAR_CATS: &[(&str, &[(char, &str)])] = &[
+    (
+        "Typo",
+        &[
+            ('—', "Em dash"), ('–', "En dash"), ('…', "Ellipsis"), ('‘', "Left single quote"),
+            ('’', "Right single quote"), ('“', "Left double quote"), ('”', "Right double quote"), ('«', "Left guillemet"),
+            ('»', "Right guillemet"), ('‹', "Single left angle"), ('›', "Single right angle"), ('•', "Bullet"),
+            ('·', "Middle dot"), ('†', "Dagger"), ('‡', "Double dagger"), ('§', "Section sign"),
+            ('¶', "Pilcrow"), ('©', "Copyright"), ('®', "Registered"), ('™', "Trademark"),
+            ('°', "Degree"), ('′', "Prime"), ('″', "Double prime"), ('№', "Numero sign"),
+            ('\u{00A0}', "Non-breaking space"), ('\u{00AD}', "Soft hyphen"), ('‐', "Hyphen"), ('−', "Minus sign"),
+        ],
+    ),
+    (
+        "Fracs",
+        &[
+            ('½', "One half"), ('¼', "One quarter"), ('¾', "Three quarters"), ('⅓', "One third"),
+            ('⅔', "Two thirds"), ('⅕', "One fifth"), ('⅖', "Two fifths"), ('⅗', "Three fifths"),
+            ('⅘', "Four fifths"), ('⅙', "One sixth"), ('⅚', "Five sixths"), ('⅐', "One seventh"),
+            ('⅛', "One eighth"), ('⅜', "Three eighths"), ('⅝', "Five eighths"), ('⅞', "Seven eighths"),
+            ('⅑', "One ninth"), ('⅒', "One tenth"), ('↉', "Zero thirds"), ('⁄', "Fraction slash"),
+            ('‰', "Per mille"), ('‱', "Basis point"), ('¹', "Superscript 1"), ('²', "Superscript 2"),
+            ('³', "Superscript 3"), ('⁰', "Superscript 0"),
+        ],
+    ),
+    (
+        "Currency",
+        &[
+            ('¢', "Cent"), ('£', "Pound sterling"), ('€', "Euro"), ('¥', "Yen / Yuan"),
+            ('¤', "Currency sign"), ('₹', "Indian rupee"), ('₽', "Russian ruble"), ('₩', "Korean won"),
+            ('₪', "Israeli shekel"), ('₫', "Vietnamese dong"), ('₱', "Philippine peso"), ('฿', "Thai baht"),
+            ('¢', "Cent"), ('ƒ', "Florin"), ('₴', "Hryvnia"), ('₺', "Turkish lira"),
+        ],
+    ),
+    (
+        "Math",
+        &[
+            ('±', "Plus-minus"), ('×', "Multiplication"), ('÷', "Division"), ('≠', "Not equal"),
+            ('≈', "Almost equal"), ('≡', "Identical"), ('≤', "Less or equal"), ('≥', "Greater or equal"),
+            ('∞', "Infinity"), ('√', "Square root"), ('∑', "Summation"), ('∏', "Product"),
+            ('∫', "Integral"), ('∂', "Partial diff"), ('∇', "Nabla"), ('∈', "Element of"),
+            ('∉', "Not element"), ('⊂', "Subset"), ('∪', "Union"), ('∩', "Intersection"),
+            ('∀', "For all"), ('∃', "There exists"), ('¬', "Logical NOT"), ('∧', "Logical AND"),
+            ('∨', "Logical OR"), ('⇒', "Implies"), ('⇔', "If and only if"), ('∴', "Therefore"),
+            ('µ', "Micro sign"), ('∅', "Empty set"),
+        ],
+    ),
+    (
+        "Arrows",
+        &[
+            ('←', "Left arrow"), ('→', "Right arrow"), ('↑', "Up arrow"), ('↓', "Down arrow"),
+            ('↔', "Left-right"), ('↕', "Up-down"), ('↵', "Return"), ('⇐', "Double left"),
+            ('⇒', "Double right"), ('⇑', "Double up"), ('⇓', "Double down"), ('⇔', "Double L-R"),
+            ('✓', "Check mark"), ('✔', "Heavy check"), ('✗', "Ballot X"), ('✘', "Heavy X"),
+            ('★', "Black star"), ('☆', "White star"), ('■', "Black square"), ('□', "White square"),
+            ('●', "Black circle"), ('○', "White circle"), ('◆', "Black diamond"), ('◇', "White diamond"),
+            ('▲', "Up triangle"), ('▼', "Down triangle"), ('►', "Right pointer"), ('◄', "Left pointer"),
+        ],
+    ),
+    (
+        "Latin",
+        &[
+            ('À', "A grave"), ('Á', "A acute"), ('Â', "A circumflex"), ('Ã', "A tilde"),
+            ('Ä', "A diaeresis"), ('Å', "A ring"), ('Æ', "AE ligature"), ('Ç', "C cedilla"),
+            ('È', "E grave"), ('É', "E acute"), ('Ê', "E circumflex"), ('Ë', "E diaeresis"),
+            ('Ì', "I grave"), ('Í', "I acute"), ('Î', "I circumflex"), ('Ï', "I diaeresis"),
+            ('Ñ', "N tilde"), ('Ò', "O grave"), ('Ó', "O acute"), ('Ô', "O circumflex"),
+            ('Ö', "O diaeresis"), ('Ø', "O stroke"), ('Ù', "U grave"), ('Ú', "U acute"),
+            ('Ü', "U diaeresis"), ('ß', "Sharp S"), ('à', "a grave"), ('á', "a acute"),
+            ('â', "a circumflex"), ('ä', "a diaeresis"), ('å', "a ring"), ('æ', "ae ligature"),
+            ('ç', "c cedilla"), ('è', "e grave"), ('é', "e acute"), ('ê', "e circumflex"),
+            ('ë', "e diaeresis"), ('î', "i circumflex"), ('ï', "i diaeresis"), ('ñ', "n tilde"),
+            ('ó', "o acute"), ('ô', "o circumflex"), ('ö', "o diaeresis"), ('ø', "o stroke"),
+            ('ù', "u grave"), ('ú', "u acute"), ('ü', "u diaeresis"), ('ÿ', "y diaeresis"),
+        ],
+    ),
+    (
+        "Greek",
+        &[
+            ('Α', "Alpha"), ('Β', "Beta"), ('Γ', "Gamma"), ('Δ', "Delta"),
+            ('Ε', "Epsilon"), ('Ζ', "Zeta"), ('Η', "Eta"), ('Θ', "Theta"),
+            ('Λ', "Lambda"), ('Μ', "Mu"), ('Π', "Pi"), ('Σ', "Sigma"),
+            ('Φ', "Phi"), ('Ψ', "Psi"), ('Ω', "Omega"), ('α', "alpha"),
+            ('β', "beta"), ('γ', "gamma"), ('δ', "delta"), ('ε', "epsilon"),
+            ('θ', "theta"), ('λ', "lambda"), ('μ', "mu"), ('π', "pi"),
+            ('ρ', "rho"), ('σ', "sigma"), ('τ', "tau"), ('φ', "phi"),
+            ('ψ', "psi"), ('ω', "omega"),
+        ],
+    ),
+];
+
+fn special_char_ready(st: &SpecialCharState) -> Option<char> {
+    let t = st.typed.trim();
+    if t.chars().count() == 1 {
+        return t.chars().next();
+    }
+    let hex = t
+        .strip_prefix("U+")
+        .or_else(|| t.strip_prefix("u+"))
+        .or_else(|| t.strip_prefix("0x"))
+        .or_else(|| t.strip_prefix("0X"))
+        .unwrap_or(t);
+    if hex.len() >= 2 && hex.len() <= 6 && hex.chars().all(|c| c.is_ascii_hexdigit()) {
+        if let Ok(cp) = u32::from_str_radix(hex, 16) {
+            return char::from_u32(cp).filter(|c| !c.is_control());
+        }
+    }
+    None
+}
+
+fn adjust_section_draft(s: &mut model::SectionBreak, row: usize, delta: i32) {
+    match row {
+        0 => {
+            let opts = [
+                None,
+                Some(model::PaperSize::Letter),
+                Some(model::PaperSize::Legal),
+                Some(model::PaperSize::A4),
+            ];
+            let cur = opts.iter().position(|&v| v == s.paper_size).unwrap_or(0) as i32;
+            s.paper_size = opts[(cur + delta).rem_euclid(opts.len() as i32) as usize];
+        }
+        1 => {
+            let opts = [None, Some(false), Some(true)];
+            let cur = opts.iter().position(|&v| v == s.landscape).unwrap_or(0) as i32;
+            s.landscape = opts[(cur + delta).rem_euclid(opts.len() as i32) as usize];
+        }
+        2..=5 => {
+            let mut m = s.margins.unwrap_or_default();
+            let target = match row {
+                2 => &mut m.top,
+                3 => &mut m.bottom,
+                4 => &mut m.left,
+                _ => &mut m.right,
+            };
+            *target = (*target + delta as f32 * 0.25).clamp(0.25, 3.0);
+            s.margins = Some(m);
+        }
+        6 => {
+            let opts = [None, Some(100), Some(150), Some(200)];
+            let cur = opts.iter().position(|&v| v == s.spacing).unwrap_or(0) as i32;
+            s.spacing = opts[(cur + delta).rem_euclid(opts.len() as i32) as usize];
+        }
+        7 => {
+            let opts = [None, Some(1), Some(2), Some(3), Some(4)];
+            let cur = opts.iter().position(|&v| v == s.columns).unwrap_or(0) as i32;
+            s.columns = opts[(cur + delta).rem_euclid(opts.len() as i32) as usize];
+        }
+        8 => {
+            let opts = [None, Some(false), Some(true)];
+            let cur = opts.iter().position(|&v| v == s.column_rule).unwrap_or(0) as i32;
+            s.column_rule = opts[(cur + delta).rem_euclid(opts.len() as i32) as usize];
+        }
+        9 => {
+            let opts = [None, Some(false), Some(true)];
+            let cur = opts.iter().position(|&v| v == s.center_page).unwrap_or(0) as i32;
+            s.center_page = opts[(cur + delta).rem_euclid(opts.len() as i32) as usize];
+        }
+        _ => {}
+    }
+}
+
+fn draw_para_format(
+    ui: &mut egui::Ui,
+    painter: &egui::Painter,
+    geo: &Geo,
+    m: &Metrics,
+    pal: &Palette,
+    sel: usize,
+    doc: &Doc,
+    acts: &mut Vec<Act>,
+) {
+    let (rect, inner) = panel(painter, geo.screen, m, pal, "Paragraph Format", 660.0, 440.0);
+    let font = ui_font(m);
+    let p = doc.paras.get(doc.cursor.p).cloned().unwrap_or_default();
+    let yn = |b: bool| if b { "Yes" } else { "No" };
+    let align_s = match p.align {
+        Align::Left => "Left",
+        Align::Center => "Center",
+        Align::Right => "Right",
+        Align::Full => "Justify Full",
+    };
+    let rows: [(&str, String); 8] = [
+        ("Alignment", format!("< {} >", align_s)),
+        ("Left indent (0.1\")", format!("< {} >", p.indent)),
+        ("Right indent (0.1\")", format!("< {} >", p.right_indent)),
+        ("Hanging indent (0.1\")", format!("< {} >", p.hanging)),
+        ("Space after (1/4 ln)", format!("< {} >", p.space_after)),
+        ("Keep together", format!("< {} >", yn(p.keep_together))),
+        ("Keep with next", format!("< {} >", yn(p.keep_with_next))),
+        ("Center current page", format!("< {} >", yn(p.center_page))),
+    ];
+    let by = ui_button_y(rect, m);
+    let row_step = ((by - 8.0 - inner.top()) / 8.0).min(ui_row_step(m)).max(20.0);
+    let row_h = (row_step - 2.0).max(18.0);
+    let mut y = inner.top();
+    for (i, (label, val)) in rows.iter().enumerate() {
+        let r = Rect::from_min_size(Pos2::new(inner.left(), y), Vec2::new(inner.width(), row_h));
+        let active = i == sel;
+        if active {
+            painter.rect_filled(r, 0.0, pal.sel_bg);
+        }
+        let color = if active { pal.sel_fg } else { pal.fg };
+        painter.text(Pos2::new(r.left() + 12.0, r.center().y), Align2::LEFT_CENTER, *label, font.clone(), color);
+        painter.text(Pos2::new(r.right() - 12.0, r.center().y), Align2::RIGHT_CENTER, val, font.clone(), color);
+        if ui.interact(r, Id::new(("pfmt", i)), Sense::click()).clicked() {
+            acts.push(Act::ParaFormatAdjust(i, 1));
+        }
+        y += row_step;
+    }
+    draw_key_button(ui, painter, m, pal, inner.left(), by, "Esc", "Close", "pfmt-close", Act::OverlayClose, acts);
+    footer_hint(painter, rect, m, pal, &[("Up / Dn", "row"), ("Lt / Rt", "change")]);
+}
+
+fn draw_section_layout(
+    ui: &mut egui::Ui,
+    painter: &egui::Painter,
+    geo: &Geo,
+    m: &Metrics,
+    pal: &Palette,
+    st: &SectionLayoutState,
+    acts: &mut Vec<Act>,
+) {
+    let (rect, inner) = panel(painter, geo.screen, m, pal, "Section Layout", 700.0, 500.0);
+    let font = ui_font(m);
+    let s = &st.draft;
+    let ms = |v: f32| {
+        if s.margins.is_some() {
+            format!("{:.2}\"", v)
+        } else {
+            "Inherit".to_string()
+        }
+    };
+    let cm = s.margins.unwrap_or_default();
+    let rows: [(&str, String); 10] = [
+        ("Paper size", format!("< {} >", s.paper_size.map(|p| p.code()).unwrap_or("Inherit"))),
+        ("Orientation", format!("< {} >", s.landscape.map(|l| if l { "Landscape" } else { "Portrait" }).unwrap_or("Inherit"))),
+        ("Top margin", format!("< {} >", ms(cm.top))),
+        ("Bottom margin", format!("< {} >", ms(cm.bottom))),
+        ("Left margin", format!("< {} >", ms(cm.left))),
+        ("Right margin", format!("< {} >", ms(cm.right))),
+        ("Line spacing", format!("< {} >", s.spacing.map(|v| format!("{v}%")).unwrap_or_else(|| "Inherit".into()))),
+        ("Columns", format!("< {} >", s.columns.map(|c| c.to_string()).unwrap_or_else(|| "Inherit".into()))),
+        ("Column rule", format!("< {} >", s.column_rule.map(|r| if r { "Yes" } else { "No" }).unwrap_or("Inherit"))),
+        ("Center pages", format!("< {} >", s.center_page.map(|c| if c { "Yes" } else { "No" }).unwrap_or("Inherit"))),
+    ];
+    let by = ui_button_y(rect, m);
+    let row_step = ((by - 8.0 - inner.top()) / 10.0).min(ui_row_step(m)).max(18.0);
+    let row_h = (row_step - 2.0).max(16.0);
+    let mut y = inner.top();
+    for (i, (label, val)) in rows.iter().enumerate() {
+        let r = Rect::from_min_size(Pos2::new(inner.left(), y), Vec2::new(inner.width(), row_h));
+        let active = i == st.sel;
+        if active {
+            painter.rect_filled(r, 0.0, pal.sel_bg);
+        }
+        let color = if active { pal.sel_fg } else { pal.fg };
+        painter.text(Pos2::new(r.left() + 12.0, r.center().y), Align2::LEFT_CENTER, *label, font.clone(), color);
+        painter.text(Pos2::new(r.right() - 12.0, r.center().y), Align2::RIGHT_CENTER, val, font.clone(), color);
+        if ui.interact(r, Id::new(("sec", i)), Sense::click()).clicked() {
+            acts.push(Act::SectionAdjust(i, 1));
+        }
+        y += row_step;
+    }
+    let x1 = draw_key_button(ui, painter, m, pal, inner.left(), by, "Enter", "Apply", "sec-apply", Act::SectionApply, acts);
+    let x2 = draw_key_button(ui, painter, m, pal, x1 + UI_BTN_GAP, by, "C", "Clear", "sec-clear", Act::SectionClear, acts);
+    draw_key_button(ui, painter, m, pal, x2 + UI_BTN_GAP, by, "Esc", "Cancel", "sec-cancel", Act::OverlayClose, acts);
+    footer_hint(painter, rect, m, pal, &[("Up / Dn", "row"), ("Lt / Rt", "change")]);
+}
+
+fn draw_print_color(
+    ui: &mut egui::Ui,
+    painter: &egui::Painter,
+    geo: &Geo,
+    m: &Metrics,
+    pal: &Palette,
+    sel: usize,
+    acts: &mut Vec<Act>,
+) {
+    let (rect, inner) = panel(painter, geo.screen, m, pal, "Print Color", 580.0, 390.0);
+    let font = ui_font(m);
+    let by = ui_button_y(rect, m);
+    let col_w = (inner.width() - 16.0) * 0.5;
+    let row_step = ((by - 8.0 - inner.top()) / 6.0).min(ui_row_step(m)).max(22.0);
+    let row_h = (row_step - 4.0).max(20.0);
+    for (idx, &color) in model::PrintColor::ALL.iter().enumerate() {
+        let col = idx / 6;
+        let row = idx % 6;
+        let r = Rect::from_min_size(
+            Pos2::new(inner.left() + col as f32 * (col_w + 16.0), inner.top() + row as f32 * row_step),
+            Vec2::new(col_w, row_h),
+        );
+        let active = idx == sel;
+        if active {
+            painter.rect_filled(r, 0.0, pal.sel_bg);
+        }
+        let chip = Rect::from_min_size(Pos2::new(r.left() + 8.0, r.center().y - 7.0), Vec2::new(18.0, 14.0));
+        let (cr, cg, cb) = color.rgb_u8();
+        painter.rect_filled(chip, 1.0, Color32::from_rgb(cr, cg, cb));
+        painter.rect_stroke(chip, 1.0, Stroke::new(1.0_f32, pal.fg), egui::StrokeKind::Inside);
+        painter.text(
+            Pos2::new(chip.right() + 10.0, r.center().y),
+            Align2::LEFT_CENTER,
+            color.name(),
+            font.clone(),
+            if active { pal.sel_fg } else { pal.fg },
+        );
+        if ui.interact(r, Id::new(("pcolor", idx)), Sense::click()).clicked() {
+            acts.push(Act::PrintColorPick(idx));
+        }
+    }
+    let x1 = draw_key_button(ui, painter, m, pal, inner.left(), by, "Enter", "Apply", "pc-apply", Act::PrintColorPick(sel), acts);
+    draw_key_button(ui, painter, m, pal, x1 + UI_BTN_GAP, by, "Esc", "Cancel", "pc-cancel", Act::OverlayClose, acts);
+    footer_hint(painter, rect, m, pal, &[("Arrows", "pick")]);
+}
+
+fn draw_endnote(
+    ui: &mut egui::Ui,
+    painter: &egui::Painter,
+    geo: &Geo,
+    m: &Metrics,
+    pal: &Palette,
+    st: &EndnoteState,
+    doc: &Doc,
+    acts: &mut Vec<Act>,
+) {
+    match &st.mode {
+        EndnoteMode::Edit { id, display_num, text } => {
+            let title = if id.is_some() {
+                format!("Edit Endnote {}", display_num)
+            } else {
+                format!("New Endnote {}", display_num)
+            };
+            let (rect, inner) = panel(painter, geo.screen, m, pal, &title, 720.0, 360.0);
+            let font = ui_font(m);
+            let button_y = ui_button_y(rect, m);
+            let box_rect = Rect::from_min_max(inner.min, Pos2::new(inner.right(), button_y - 12.0));
+            painter.rect_filled(box_rect, 0.0, pal.bg);
+            painter.rect_stroke(box_rect, 1.0, Stroke::new(1.0_f32, pal.bright), egui::StrokeKind::Inside);
+            let shown = format!("{}_", text);
+            let g = painter.layout(shown, font, pal.fg, box_rect.width() - 16.0);
+            painter.galley(Pos2::new(box_rect.left() + 8.0, box_rect.top() + 8.0), g, pal.fg);
+            let x2 = draw_key_button(ui, painter, m, pal, inner.left(), button_y, "Ctrl+Enter", "Save", ("ene", "s"), Act::EnSave, acts);
+            draw_key_button(ui, painter, m, pal, x2 + UI_BTN_GAP, button_y, "Esc", "Cancel", ("ene", "c"), Act::OverlayClose, acts);
+            footer_hint(painter, rect, m, pal, &[("Enter", "newline")]);
+        }
+        EndnoteMode::List { sel, editing_heading } => {
+            let (rect, inner) = panel(painter, geo.screen, m, pal, "Endnotes & Options", 780.0, 480.0);
+            let font = ui_font(m);
+            let button_y = ui_button_y(rect, m);
+            let order = doc.endnote_order();
+            let nums = doc.endnote_display_numbers();
+            let row_h = ui_row_h(m);
+            let opt_h = ui_row_step(m) * 4.0;
+            let opt_top = (button_y - opt_h - 10.0).max(inner.top() + 60.0);
+            let mut y = inner.top();
+            if order.is_empty() {
+                painter.text(Pos2::new(inner.left(), y + 8.0), Align2::LEFT_TOP, "No endnotes yet.", font.clone(), pal.dim);
+            } else {
+                for (i, (eid, _)) in order.iter().enumerate() {
+                    if y + row_h > opt_top - 6.0 {
+                        break;
+                    }
+                    let r = Rect::from_min_size(Pos2::new(inner.left(), y), Vec2::new(inner.width(), row_h));
+                    let active = *sel == i;
+                    if active {
+                        painter.rect_filled(r, 0.0, pal.sel_bg);
+                    }
+                    let lbl = nums.get(eid).map(|s| s.as_str()).unwrap_or("i");
+                    let body = doc.endnote_by_id(*eid).map(|f| f.text.replace('\n', " ")).unwrap_or_default();
+                    let line = elide_chars(&format!("{lbl}. {body}"), 60);
+                    painter.text(Pos2::new(r.left() + 12.0, r.center().y), Align2::LEFT_CENTER, line, font.clone(), if active { pal.sel_fg } else { pal.fg });
+                    if ui.interact(r, Id::new(("enrow", i)), Sense::click()).clicked() {
+                        if active {
+                            acts.push(Act::EnOpenEdit(Some(*eid)));
+                        } else {
+                            acts.push(Act::EnSelect(i));
+                        }
+                    }
+                    y += row_h + 2.0;
+                }
+            }
+            let eo = &doc.endnote_opts;
+            let h_shown = if *editing_heading {
+                format!("{}_", eo.heading)
+            } else {
+                eo.heading.clone()
+            };
+            let opts: [(&str, String); 4] = [
+                ("Start #", format!("< {} >", eo.start_num)),
+                ("Style", format!("< {} >", eo.style.short_name())),
+                ("Heading", h_shown),
+                ("Start on new page", format!("< {} >", if eo.new_page { "Yes" } else { "No" })),
+            ];
+            let mut oy = opt_top;
+            let ostep = ui_row_step(m);
+            for (oi, (label, val)) in opts.iter().enumerate() {
+                let r = Rect::from_min_size(Pos2::new(inner.left(), oy), Vec2::new(inner.width(), ostep - 2.0));
+                let active = *sel == order.len() + oi;
+                if active {
+                    painter.rect_filled(r, 0.0, pal.sel_bg);
+                }
+                let color = if active { pal.sel_fg } else { pal.fg };
+                painter.text(Pos2::new(r.left() + 12.0, r.center().y), Align2::LEFT_CENTER, *label, font.clone(), color);
+                painter.text(Pos2::new(r.right() - 12.0, r.center().y), Align2::RIGHT_CENTER, val, font.clone(), color);
+                if ui.interact(r, Id::new(("enopt", oi)), Sense::click()).clicked() {
+                    acts.push(Act::EnOptAdjust(oi, 1));
+                }
+                oy += ostep;
+            }
+            let x2 = draw_key_button(ui, painter, m, pal, inner.left(), button_y, "N", "New", ("enl", "n"), Act::EnOpenEdit(None), acts);
+            if let Some(&(eid, _)) = order.get(*sel) {
+                let x3 = draw_key_button(ui, painter, m, pal, x2 + UI_BTN_GAP, button_y, "G", "GoTo", ("enl", "g"), Act::EnGoTo(eid), acts);
+                draw_key_button(ui, painter, m, pal, x3 + UI_BTN_GAP, button_y, "D", "Del", ("enl", "d"), Act::EnDelete(eid), acts);
+            }
+            footer_hint(painter, rect, m, pal, &[("Enter", "edit"), ("Esc", "close")]);
+        }
+    }
+}
+
+fn draw_special_char(
+    ui: &mut egui::Ui,
+    painter: &egui::Painter,
+    geo: &Geo,
+    m: &Metrics,
+    pal: &Palette,
+    st: &SpecialCharState,
+    acts: &mut Vec<Act>,
+) {
+    let (rect, inner) = panel(painter, geo.screen, m, pal, "Insert Special Character", 840.0, 520.0);
+    let font = ui_font(m);
+    let button_y = ui_button_y(rect, m);
+
+    // Category tabs across the top.
+    let mut tx = inner.left();
+    let tab_h = ui_row_h(m);
+    for (ci, &(label, _)) in SPECIAL_CHAR_CATS.iter().enumerate() {
+        let tw = text_width(painter, label, &font, pal.fg) + 18.0;
+        let tr = Rect::from_min_size(Pos2::new(tx, inner.top()), Vec2::new(tw, tab_h));
+        let active = ci == st.cat;
+        painter.rect_filled(tr, 1.0, if active { pal.sel_bg } else { pal.bg });
+        painter.rect_stroke(tr, 1.0, Stroke::new(1.0_f32, if active { pal.bright } else { pal.dim }), egui::StrokeKind::Inside);
+        painter.text(tr.center(), Align2::CENTER_CENTER, label, font.clone(), if active { pal.sel_fg } else { pal.fg });
+        if ui.interact(tr, Id::new(("sc_cat", ci)), Sense::click()).clicked() {
+            acts.push(Act::SpecialCharCat(ci));
+        }
+        tx += tw + 4.0;
+    }
+
+    let (_, items) = SPECIAL_CHAR_CATS[st.cat.min(SPECIAL_CHAR_CATS.len() - 1)];
+    let grid_top = inner.top() + tab_h + 10.0;
+    let side_w = 210.0;
+    let grid_w = (inner.width() - side_w - 18.0).max(200.0);
+    let cols = 12usize;
+    let rows = (items.len() + cols - 1) / cols;
+    let cell_w = (grid_w / cols as f32).floor().clamp(24.0, 46.0);
+    let cell_h = ((button_y - grid_top - 10.0) / rows.max(4) as f32).floor().clamp(24.0, 42.0);
+    let glyph_font = FontId::new((cell_h * 0.58).max(12.0), theme::mono_family(Style::default()));
+
+    for (idx, &(ch, _)) in items.iter().enumerate() {
+        let c = idx % cols;
+        let r = idx / cols;
+        let cell = Rect::from_min_size(
+            Pos2::new(inner.left() + c as f32 * cell_w, grid_top + r as f32 * cell_h),
+            Vec2::new(cell_w, cell_h),
+        );
+        let active = idx == st.sel;
+        if active {
+            painter.rect_filled(cell.shrink(1.0), 0.0, pal.sel_bg);
+        }
+        let shown = match ch {
+            '\u{00A0}' => "NB".to_string(),
+            '\u{00AD}' => "SH".to_string(),
+            other => other.to_string(),
+        };
+        painter.text(cell.center(), Align2::CENTER_CENTER, shown, glyph_font.clone(), if active { pal.sel_fg } else { pal.fg });
+        if ui.interact(cell, Id::new(("sc_cell", idx)), Sense::click()).clicked() {
+            acts.push(Act::SpecialCharPick(idx));
+        }
+    }
+
+    let side_x = inner.right() - side_w;
+    let active_ch = special_char_ready(st).or_else(|| items.get(st.sel).map(|p| p.0)).unwrap_or('—');
+    let active_name = items
+        .iter()
+        .find(|p| p.0 == active_ch)
+        .map(|p| p.1)
+        .unwrap_or("Custom code point");
+    let preview_h = (button_y - grid_top - 126.0).clamp(64.0, 120.0);
+    let preview_box = Rect::from_min_size(Pos2::new(side_x, grid_top), Vec2::new(side_w, preview_h));
+    painter.rect_filled(preview_box, 1.0, pal.bg);
+    painter.rect_stroke(preview_box, 1.0, Stroke::new(1.0_f32, pal.dim), egui::StrokeKind::Inside);
+    let big_label = match active_ch {
+        '\u{00A0}' => "NBSP".to_string(),
+        '\u{00AD}' => "SHY".to_string(),
+        other => other.to_string(),
+    };
+    let big_font = FontId::new(if big_label.len() > 1 { 28.0 } else { 52.0 }, theme::mono_family(Style::default()));
+    painter.text(preview_box.center(), Align2::CENTER_CENTER, big_label, big_font, pal.bright);
+    painter.text(Pos2::new(side_x, preview_box.bottom() + 10.0), Align2::LEFT_TOP, format!("U+{:04X}", active_ch as u32), font.clone(), pal.fg);
+    painter.text(Pos2::new(side_x, preview_box.bottom() + 30.0), Align2::LEFT_TOP, active_name, font.clone(), pal.dim);
+
+    let field_y = preview_box.bottom() + 62.0;
+    painter.text(Pos2::new(side_x, field_y), Align2::LEFT_TOP, "Char or hex code:", font.clone(), pal.fg);
+    let fbox = Rect::from_min_size(Pos2::new(side_x, field_y + 22.0), Vec2::new(side_w, ui_btn_h(m)));
+    painter.rect_stroke(fbox, 1.0, Stroke::new(1.0_f32, pal.bright), egui::StrokeKind::Inside);
+    painter.text(Pos2::new(fbox.left() + 8.0, fbox.center().y), Align2::LEFT_CENTER, format!("{}_", st.typed), font.clone(), pal.fg);
+    if !st.message.is_empty() {
+        let mg = painter.layout(st.message.clone(), font, pal.bright, side_w);
+        painter.galley(Pos2::new(side_x, fbox.bottom() + 8.0), mg, pal.bright);
+    }
+
+    let x1 = draw_key_button(ui, painter, m, pal, inner.left(), button_y, "Enter", "Insert", "sc-insert", Act::SpecialCharInsert, acts);
+    draw_key_button(ui, painter, m, pal, x1 + UI_BTN_GAP, button_y, "Esc", "Cancel", "sc-cancel", Act::OverlayClose, acts);
+    footer_hint(painter, rect, m, pal, &[("Tab", "category"), ("Arrows", "pick")]);
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -15706,6 +17560,7 @@ mod tests {
                 default_font: theme::DEFAULT_FONT,
                 show_legend: false,
                 show_splash: true,
+                auto_fractions: true,
                 show_codes: true,
                 splash_tex: None,
                 icon_tex: None,
@@ -15818,6 +17673,7 @@ mod tests {
                 default_font: theme::DEFAULT_FONT,
                 show_legend: false,
                 show_splash: true,
+                auto_fractions: true,
                 show_codes: true,
                 splash_tex: None,
                 icon_tex: None,
@@ -15996,7 +17852,7 @@ mod tests {
             );
             check_rows(&menu.rows, menu.title, &mut seen_cmds, &mut total_items);
         }
-        assert_eq!(total_items, 85, "expected 85 unique menu commands");
+        assert_eq!(total_items, 99, "expected 99 unique menu commands");
     }
 
     #[test]
@@ -16024,7 +17880,7 @@ mod tests {
                 _ => 0,
             })
             .sum::<usize>();
-        assert_eq!(nested_commands, 21);
+        assert_eq!(nested_commands, 29);
         assert_eq!(
             find_command_title(&menus(), Cmd::JustifyFull).as_deref(),
             Some("Justify Full")
@@ -16057,6 +17913,7 @@ mod tests {
                 default_font: theme::DEFAULT_FONT,
                 show_legend: false,
                 show_splash: true,
+                auto_fractions: true,
                 show_codes: false,
                 splash_tex: None,
                 icon_tex: None,
@@ -16214,6 +18071,7 @@ mod tests {
                 default_font: theme::DEFAULT_FONT,
                 show_legend: false,
                 show_splash: true,
+                auto_fractions: true,
                 show_codes: true,
                 splash_tex: None,
                 icon_tex: None,

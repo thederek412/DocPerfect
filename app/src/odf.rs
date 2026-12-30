@@ -493,8 +493,23 @@ fn write_text_props(out: &mut String, st: Style) {
     if st.italic {
         attrs.push_str(" fo:font-style=\"italic\"");
     }
-    if st.underline {
-        attrs.push_str(" style:text-underline-style=\"solid\" style:text-underline-width=\"auto\" style:text-underline-color=\"font-color\"");
+    let ul_col = if st.redline { "#b81d24" } else { "font-color" };
+    if st.double_underline {
+        attrs.push_str(&format!(
+            " style:text-underline-type=\"double\" style:text-underline-style=\"solid\" style:text-underline-width=\"auto\" style:text-underline-color=\"{ul_col}\""
+        ));
+    } else if st.underline {
+        attrs.push_str(&format!(
+            " style:text-underline-style=\"solid\" style:text-underline-width=\"auto\" style:text-underline-color=\"{ul_col}\""
+        ));
+    }
+    if st.redline {
+        attrs.push_str(" fo:color=\"#b81d24\"");
+        if !st.underline && !st.double_underline {
+            attrs.push_str(" style:text-underline-style=\"dotted\" style:text-underline-color=\"#b81d24\"");
+        }
+    } else if st.color != model::PrintColor::Default {
+        attrs.push_str(&format!(" fo:color=\"{}\"", st.color.hex()));
     }
     if st.strikeout {
         attrs.push_str(" style:text-line-through-style=\"solid\"");
@@ -712,18 +727,74 @@ xmlns:dc=\"http://purl.org/dc/elements/1.1/\" office:version=\"1.2\"><office:met
             0
         ));
     }
+    if doc.hyphenation {
+        out.push_str("<meta:user-defined meta:name=\"docperfect:hyphen\">1</meta:user-defined>");
+    }
+    if doc.endnote_opts != model::EndnoteOptions::default() {
+        let eo = &doc.endnote_opts;
+        out.push_str(&format!(
+            "<meta:user-defined meta:name=\"docperfect:enopt\">{}|{}|{}|{}</meta:user-defined>",
+            eo.start_num,
+            eo.style.code(),
+            if eo.new_page { 1 } else { 0 },
+            xml_escape(&eo.heading)
+        ));
+    }
+    let sec_meta: Vec<String> = doc
+        .paras
+        .iter()
+        .enumerate()
+        .filter_map(|(i, p)| {
+            let s = p.section.as_ref()?;
+            if s.is_empty() {
+                return None;
+            }
+            let paper = s.paper_size.map(|v| v.code()).unwrap_or("-");
+            let orient = s
+                .landscape
+                .map(|l| if l { "L" } else { "P" })
+                .unwrap_or("-");
+            let margins = s
+                .margins
+                .map(|m| format!("{:.2},{:.2},{:.2},{:.2}", m.top, m.bottom, m.left, m.right))
+                .unwrap_or_else(|| "-".to_string());
+            let spacing = s.spacing.map(|v| v.to_string()).unwrap_or_else(|| "-".to_string());
+            let cols = s.columns.map(|v| v.to_string()).unwrap_or_else(|| "-".to_string());
+            let rule = s.column_rule.map(|r| if r { "1" } else { "0" }).unwrap_or("-");
+            let cp = s.center_page.map(|c| if c { "1" } else { "0" }).unwrap_or("-");
+            Some(format!("{i}|{paper}|{orient}|{margins}|{spacing}|{cols}|{rule}|{cp}"))
+        })
+        .collect();
+    if !sec_meta.is_empty() {
+        out.push_str(&format!(
+            "<meta:user-defined meta:name=\"docperfect:sections\">{}</meta:user-defined>",
+            sec_meta.join(";")
+        ));
+    }
     let para_meta: Vec<String> = doc
         .paras
         .iter()
         .enumerate()
-        .filter(|(_, p)| p.outline > 0 || p.column_break || p.toc > 0)
+        .filter(|(_, p)| {
+            p.outline > 0
+                || p.column_break
+                || p.toc > 0
+                || p.center_page
+                || p.keep_together
+                || p.keep_with_next
+                || p.right_indent > 0
+        })
         .map(|(i, p)| {
             format!(
-                "{}:{}:{}:{}",
+                "{}:{}:{}:{}:{}:{}:{}:{}",
                 i,
                 p.outline,
                 if p.column_break { 1 } else { 0 },
-                p.toc
+                p.toc,
+                if p.center_page { 1 } else { 0 },
+                if p.keep_together { 1 } else { 0 },
+                if p.keep_with_next { 1 } else { 0 },
+                p.right_indent,
             )
         })
         .collect();
@@ -755,8 +826,9 @@ office:version=\"1.2\">",
     out.push_str("<office:styles>");
     out.push_str("<style:default-style style:family=\"paragraph\">");
     out.push_str(&format!(
-        "<style:paragraph-properties fo:line-height=\"{}%\" fo:text-align=\"start\">",
-        doc.spacing
+        "<style:paragraph-properties fo:line-height=\"{}%\" fo:text-align=\"start\" fo:hyphenate=\"{}\">",
+        doc.spacing,
+        if doc.hyphenation { "true" } else { "false" }
     ));
     if !doc.tab_stops.is_empty() {
         out.push_str("<style:tab-stops>");
@@ -825,6 +897,11 @@ office:version=\"1.2\">",
     out.push_str(&format!(
         "<text:notes-configuration text:note-class=\"footnote\" style:num-format=\"{fn_fmt}\" text:start-value=\"{fn_start}\" text:start-numbering-at=\"{fn_restart}\" text:footnotes-position=\"page\"/>"
     ));
+    let (en_fmt, _) = odf_num_format(doc.endnote_opts.style);
+    let en_start = doc.endnote_opts.start_num.saturating_sub(1);
+    out.push_str(&format!(
+        "<text:notes-configuration text:note-class=\"endnote\" style:num-format=\"{en_fmt}\" text:start-value=\"{en_start}\" text:footnotes-position=\"document\"/>"
+    ));
     out.push_str("</office:styles>");
 
     // <office:automatic-styles>
@@ -869,6 +946,74 @@ style:num-format=\"{pn_fmt}\">\
         doc.margins.left,
         doc.margins.right,
     ));
+    // Emit distinct page-layouts for section breaks that alter page geometry or columns.
+    let mut section_mps: Vec<(String, String)> = Vec::new();
+    {
+        let mut cur_ps = doc.paper_size;
+        let mut cur_land = doc.landscape;
+        let mut cur_m = doc.margins;
+        let mut cur_cols = doc.columns.clamp(1, 4);
+        let mut cur_rule = doc.column_rule;
+        let mut sec_idx = 0usize;
+        for p in &doc.paras {
+            let Some(sec) = &p.section else { continue };
+            if sec.paper_size.is_none()
+                && sec.landscape.is_none()
+                && sec.margins.is_none()
+                && sec.columns.is_none()
+                && sec.column_rule.is_none()
+            {
+                continue;
+            }
+            if let Some(ps) = sec.paper_size {
+                cur_ps = ps;
+            }
+            if let Some(l) = sec.landscape {
+                cur_land = l;
+            }
+            if let Some(m) = sec.margins {
+                cur_m = m;
+            }
+            if let Some(c) = sec.columns {
+                cur_cols = c.clamp(1, 4);
+            }
+            if let Some(r) = sec.column_rule {
+                cur_rule = r;
+            }
+            sec_idx += 1;
+            let pl_name = format!("pm_sec{sec_idx}");
+            let mp_name = format!("Section{sec_idx}");
+            let (sw, sh) = cur_ps.points();
+            let (spw, sph) = if cur_land { (sh, sw) } else { (sw, sh) };
+            let sorient = if cur_land { "landscape" } else { "portrait" };
+            let scols = if cur_cols > 1 {
+                let sep = if cur_rule {
+                    "<style:column-sep style:width=\"0.5pt\" style:style=\"solid\" style:color=\"#000000\"/>"
+                } else {
+                    ""
+                };
+                format!(
+                    "<style:columns fo:column-count=\"{cur_cols}\" fo:column-gap=\"0.25in\">{sep}</style:columns>"
+                )
+            } else {
+                String::new()
+            };
+            out.push_str(&format!(
+                "<style:page-layout style:name=\"{pl_name}\">\
+<style:page-layout-properties fo:page-width=\"{:.3}in\" fo:page-height=\"{:.3}in\" style:print-orientation=\"{sorient}\" \
+fo:margin-top=\"{:.3}in\" fo:margin-bottom=\"{:.3}in\" fo:margin-left=\"{:.3}in\" fo:margin-right=\"{:.3}in\" \
+style:num-format=\"{pn_fmt}\">{scols}</style:page-layout-properties>\
+</style:page-layout>",
+                spw / 72.0,
+                sph / 72.0,
+                cur_m.top,
+                cur_m.bottom,
+                cur_m.left,
+                cur_m.right,
+            ));
+            section_mps.push((mp_name, pl_name));
+        }
+    }
     for (name, align, italic) in [
         ("HF_L", Align::Left, true),
         ("HF_C", Align::Center, true),
@@ -973,6 +1118,11 @@ style:num-format=\"{pn_fmt}\">\
         }
         out.push_str("</style:master-page>");
     }
+    for (mp_name, pl_name) in section_mps {
+        out.push_str(&format!(
+            "<style:master-page style:name=\"{mp_name}\" style:page-layout-name=\"{pl_name}\"/>"
+        ));
+    }
     out.push_str("</office:master-styles></office:document-styles>");
     out
 }
@@ -982,10 +1132,14 @@ struct ParaAutoKey {
     parent: String,
     align: Option<Align>,
     indent: u16,
+    right_indent: u16,
     hanging: u16,
     space_after: u8,
     page_break: bool,
-    master_page: Option<&'static str>,
+    keep_together: bool,
+    keep_with_next: bool,
+    spacing_override: Option<u8>,
+    master_page: Option<String>,
     page_number_start: Option<u32>,
 }
 
@@ -1062,6 +1216,39 @@ fn write_inline_chars(
                     out.push_str("</text:p>");
                 }
                 out.push_str("</text:note-body></text:note>");
+            } else if let Some(id) = model::endnote_id_of(ch.c) {
+                flush_sp(out, &mut space_run);
+                let en_nums = doc.endnote_display_numbers();
+                let cit = en_nums.get(&id).map(|s| s.as_str()).unwrap_or("i");
+                let body = doc.endnote_by_id(id).map(|f| f.text.as_str()).unwrap_or("");
+                out.push_str(&format!(
+                    "<text:note text:id=\"edn{id}\" text:note-class=\"endnote\">\
+<text:note-citation>{}</text:note-citation><text:note-body>",
+                    xml_escape(cit)
+                ));
+                for line in body.split('\n') {
+                    out.push_str("<text:p>");
+                    let mut sp = 0usize;
+                    for lc in line.chars() {
+                        if lc == ' ' {
+                            sp += 1;
+                        } else {
+                            flush_sp(out, &mut sp);
+                            if lc == '\t' {
+                                out.push_str("<text:tab/>");
+                            } else {
+                                let mut b = [0u8; 4];
+                                out.push_str(&xml_escape(lc.encode_utf8(&mut b)));
+                            }
+                        }
+                    }
+                    flush_sp(out, &mut sp);
+                    out.push_str("</text:p>");
+                }
+                out.push_str("</text:note-body></text:note>");
+            } else if ch.c == '\u{00AD}' {
+                flush_sp(out, &mut space_run);
+                out.push_str("<text:soft-hyphen/>");
             } else if ch.c == ' ' {
                 space_run += 1;
             } else if ch.c == '\t' {
@@ -1111,18 +1298,35 @@ fn build_content_xml(doc: &Doc, fonts: &[usize]) -> String {
         || doc.suppress_footer_first
         || doc.page_numbering.suppress_first;
     let first_pn_start = (doc.page_numbering.start_num != 1).then_some(doc.page_numbering.start_num);
+    let mut sec_mp_counter = 0usize;
 
     for (pi, p) in doc.paras.iter().enumerate() {
+        let sec_mp_name = p.section.as_ref().and_then(|sec| {
+            if sec.paper_size.is_some()
+                || sec.landscape.is_some()
+                || sec.margins.is_some()
+                || sec.columns.is_some()
+                || sec.column_rule.is_some()
+            {
+                sec_mp_counter += 1;
+                Some(format!("Section{sec_mp_counter}"))
+            } else {
+                None
+            }
+        });
+        let sec_spacing = p.section.as_ref().and_then(|s| s.spacing);
         if let Some(table) = &p.table {
             let tid = pi + 1;
             let tname = format!("Table{tid}");
             let (pw, _) = doc.page_dimensions();
             let usable_in = (pw / 72.0 - doc.margins.left - doc.margins.right).max(1.0);
             let brk = if p.page_break { " fo:break-before=\"page\"" } else { "" };
-            let mp = if pi == 0 && need_first_mp {
-                " style:master-page-name=\"First_20_Page\""
+            let mp = if let Some(sm) = &sec_mp_name {
+                format!(" style:master-page-name=\"{sm}\"")
+            } else if pi == 0 && need_first_mp {
+                " style:master-page-name=\"First_20_Page\"".to_string()
             } else {
-                ""
+                String::new()
             };
             extra_auto_xml.push_str(&format!(
                 "<style:style style:name=\"{tname}\" style:family=\"table\"{mp}><style:table-properties style:width=\"{usable_in:.3}in\" table:align=\"margins\"{brk}/></style:style>"
@@ -1177,9 +1381,13 @@ fn build_content_xml(doc: &Doc, fonts: &[usize]) -> String {
                         parent: "Standard".to_string(),
                         align: (cell.align != Align::Left).then_some(cell.align),
                         indent: 0,
+                        right_indent: 0,
                         hanging: 0,
                         space_after: 0,
                         page_break: false,
+                        keep_together: false,
+                        keep_with_next: false,
+                        spacing_override: None,
                         master_page: None,
                         page_number_start: None,
                     };
@@ -1225,13 +1433,18 @@ fn build_content_xml(doc: &Doc, fonts: &[usize]) -> String {
             .as_deref()
             .map(encode_style_id)
             .unwrap_or_else(|| "Standard".to_string());
-        let mp = (pi == 0 && need_first_mp).then_some("First_20_Page");
+        let mp = sec_mp_name
+            .or_else(|| (pi == 0 && need_first_mp).then(|| "First_20_Page".to_string()));
         let pn_start = (pi == 0).then_some(first_pn_start).flatten();
         let need_auto = p.align != Align::Left
             || p.indent > 0
+            || p.right_indent > 0
             || p.hanging > 0
             || p.space_after > 0
             || p.page_break
+            || p.keep_together
+            || p.keep_with_next
+            || sec_spacing.is_some()
             || mp.is_some()
             || pn_start.is_some();
         let style_ref = if need_auto {
@@ -1240,9 +1453,13 @@ fn build_content_xml(doc: &Doc, fonts: &[usize]) -> String {
                     parent,
                     align: (p.align != Align::Left).then_some(p.align),
                     indent: p.indent,
+                    right_indent: p.right_indent,
                     hanging: p.hanging,
                     space_after: p.space_after,
                     page_break: p.page_break,
+                    keep_together: p.keep_together,
+                    keep_with_next: p.keep_with_next,
+                    spacing_override: sec_spacing,
                     master_page: mp,
                     page_number_start: pn_start,
                 },
@@ -1311,6 +1528,7 @@ office:version=\"1.2\">",
         let name = format!("P{}", i + 1);
         let mp = k
             .master_page
+            .as_deref()
             .map(|m| format!(" style:master-page-name=\"{m}\""))
             .unwrap_or_default();
         out.push_str(&format!(
@@ -1329,9 +1547,21 @@ office:version=\"1.2\">",
                 p_attrs.push_str(&format!(" fo:text-indent=\"{first_in:.3}in\""));
             }
         }
+        if k.right_indent > 0 {
+            p_attrs.push_str(&format!(" fo:margin-right=\"{:.3}in\"", k.right_indent as f32 * 0.1));
+        }
         if k.space_after > 0 {
             let sp_pt = k.space_after as f32 * doc.base_size as f32 * 0.3;
             p_attrs.push_str(&format!(" fo:margin-bottom=\"{sp_pt:.2}pt\""));
+        }
+        if let Some(sp) = k.spacing_override {
+            p_attrs.push_str(&format!(" fo:line-height=\"{sp}%\""));
+        }
+        if k.keep_together {
+            p_attrs.push_str(" fo:keep-together=\"always\"");
+        }
+        if k.keep_with_next {
+            p_attrs.push_str(" fo:keep-with-next=\"always\"");
         }
         if k.page_break {
             p_attrs.push_str(" fo:break-before=\"page\"");
@@ -1385,20 +1615,27 @@ struct RawTextProps {
     bold: Option<bool>,
     italic: Option<bool>,
     underline: Option<bool>,
+    double_underline: Option<bool>,
     strikeout: Option<bool>,
     small_caps: Option<bool>,
     superscript: Option<bool>,
     subscript: Option<bool>,
+    redline: Option<bool>,
+    color: Option<model::PrintColor>,
 }
 
 #[derive(Clone, Default)]
 struct RawParaProps {
     align: Option<Align>,
     margin_left_in: Option<f32>,
+    margin_right_in: Option<f32>,
     text_indent_in: Option<f32>,
     margin_bottom_pt: Option<f32>,
     line_height_pct: Option<u8>,
     break_before_page: Option<bool>,
+    keep_together: Option<bool>,
+    keep_with_next: Option<bool>,
+    hyphenate: Option<bool>,
     master_page_name: Option<String>,
     page_number_start: Option<u32>,
     tab_stops: Option<Vec<TabStop>>,
@@ -1454,8 +1691,33 @@ fn apply_text_attrs(props: &mut RawTextProps, attrs: &HashMap<String, String>) {
         let sl = s.to_ascii_lowercase();
         props.italic = Some(sl == "italic" || sl == "oblique");
     }
+    let mut ul_style = None;
     if let Some(u) = attrs.get("style:text-underline-style") {
-        props.underline = Some(!u.eq_ignore_ascii_case("none"));
+        ul_style = Some(u.to_ascii_lowercase());
+        if u.eq_ignore_ascii_case("none") {
+            props.underline = Some(false);
+            props.double_underline = Some(false);
+        } else if attrs
+            .get("style:text-underline-type")
+            .is_some_and(|t| t.eq_ignore_ascii_case("double"))
+        {
+            props.double_underline = Some(true);
+            props.underline = Some(false);
+        } else if !u.eq_ignore_ascii_case("dotted") {
+            props.underline = Some(true);
+        }
+    }
+    if let Some(col) = attrs.get("fo:color") {
+        if col.eq_ignore_ascii_case("#b81d24") && ul_style.as_deref() == Some("dotted") {
+            props.redline = Some(true);
+            props.underline = Some(false);
+        } else if let Some(pc) = model::PrintColor::from_hex(col) {
+            if col.eq_ignore_ascii_case("#b81d24") && attrs.get("style:text-underline-color").is_some_and(|c| c.eq_ignore_ascii_case("#b81d24")) {
+                props.redline = Some(true);
+            } else {
+                props.color = Some(pc);
+            }
+        }
     }
     if let Some(k) = attrs.get("style:text-line-through-style") {
         props.strikeout = Some(!k.eq_ignore_ascii_case("none"));
@@ -1487,6 +1749,9 @@ fn apply_para_attrs(props: &mut RawParaProps, attrs: &HashMap<String, String>) {
     if let Some(ml) = attrs.get("fo:margin-left").and_then(|v| parse_length_in(v)) {
         props.margin_left_in = Some(ml);
     }
+    if let Some(mr) = attrs.get("fo:margin-right").and_then(|v| parse_length_in(v)) {
+        props.margin_right_in = Some(mr);
+    }
     if let Some(ti) = attrs.get("fo:text-indent").and_then(|v| parse_length_in(v)) {
         props.text_indent_in = Some(ti);
     }
@@ -1500,6 +1765,15 @@ fn apply_para_attrs(props: &mut RawParaProps, attrs: &HashMap<String, String>) {
     }
     if let Some(bb) = attrs.get("fo:break-before") {
         props.break_before_page = Some(bb.eq_ignore_ascii_case("page"));
+    }
+    if let Some(kt) = attrs.get("fo:keep-together") {
+        props.keep_together = Some(kt.eq_ignore_ascii_case("always"));
+    }
+    if let Some(kn) = attrs.get("fo:keep-with-next") {
+        props.keep_with_next = Some(kn.eq_ignore_ascii_case("always"));
+    }
+    if let Some(hy) = attrs.get("fo:hyphenate") {
+        props.hyphenate = Some(hy.eq_ignore_ascii_case("true"));
     }
     if let Some(pn) = attrs.get("style:page-number").and_then(|v| v.parse::<u32>().ok()) {
         props.page_number_start = Some(pn.clamp(1, 9999));
@@ -1576,8 +1850,11 @@ struct ParsedStyles {
     margins: Option<Margins>,
     pn_style: Option<PageNumStyle>,
     fn_opts: FootnoteOptions,
+    en_opts: model::EndnoteOptions,
     columns: Option<u8>,
     column_rule: bool,
+    page_layouts: HashMap<String, model::SectionBreak>,
+    master_page_layouts: HashMap<String, String>,
     has_first_mp: bool,
     hdr_odd_text: Vec<(String, Align, bool)>,
     hdr_even_text: Vec<(String, Align, bool)>,
@@ -1610,6 +1887,7 @@ fn parse_styles_into(xml: &str, out: &mut ParsedStyles) {
     let mut in_hf_p = false;
     let mut hf_band_paras: Vec<(String, Align, bool)> = Vec::new();
     let mut in_page_layout = false;
+    let mut cur_page_layout_name: Option<String> = None;
 
     loop {
         match reader.read_event() {
@@ -1694,33 +1972,70 @@ fn parse_styles_into(xml: &str, out: &mut ParsedStyles) {
                     }
                     "style:page-layout" => {
                         in_page_layout = true;
+                        cur_page_layout_name = attrs.get("style:name").cloned();
                     }
                     "style:page-layout-properties" if in_page_layout => {
-                        if let Some(w) = attrs.get("fo:page-width").and_then(|v| parse_length_in(v)) {
-                            out.paper_w_in = Some(w);
-                        }
-                        if let Some(h) = attrs.get("fo:page-height").and_then(|v| parse_length_in(v)) {
-                            out.paper_h_in = Some(h);
-                        }
-                        if let Some(o) = attrs.get("style:print-orientation") {
-                            out.landscape = Some(o.eq_ignore_ascii_case("landscape"));
-                        }
-                        let mut m = out.margins.unwrap_or_default();
+                        let is_primary = out.paper_w_in.is_none()
+                            || cur_page_layout_name.as_deref() == Some("pm1");
+                        let w = attrs.get("fo:page-width").and_then(|v| parse_length_in(v));
+                        let h = attrs.get("fo:page-height").and_then(|v| parse_length_in(v));
+                        let o = attrs
+                            .get("style:print-orientation")
+                            .map(|v| v.eq_ignore_ascii_case("landscape"));
+                        let mut m = if is_primary {
+                            out.margins.unwrap_or_default()
+                        } else {
+                            Margins::default()
+                        };
+                        let mut saw_m = false;
                         if let Some(v) = attrs.get("fo:margin-top").and_then(|v| parse_length_in(v)) {
                             m.top = v.clamp(0.25, 3.0);
+                            saw_m = true;
                         }
                         if let Some(v) = attrs.get("fo:margin-bottom").and_then(|v| parse_length_in(v)) {
                             m.bottom = v.clamp(0.25, 3.0);
+                            saw_m = true;
                         }
                         if let Some(v) = attrs.get("fo:margin-left").and_then(|v| parse_length_in(v)) {
                             m.left = v.clamp(0.25, 3.0);
+                            saw_m = true;
                         }
                         if let Some(v) = attrs.get("fo:margin-right").and_then(|v| parse_length_in(v)) {
                             m.right = v.clamp(0.25, 3.0);
+                            saw_m = true;
                         }
-                        out.margins = Some(m);
-                        if let Some(nf) = attrs.get("style:num-format") {
-                            out.pn_style = Some(parse_odf_num_format(nf));
+                        if is_primary {
+                            if let Some(wv) = w {
+                                out.paper_w_in = Some(wv);
+                            }
+                            if let Some(hv) = h {
+                                out.paper_h_in = Some(hv);
+                            }
+                            if let Some(ov) = o {
+                                out.landscape = Some(ov);
+                            }
+                            out.margins = Some(m);
+                            if let Some(nf) = attrs.get("style:num-format") {
+                                out.pn_style = Some(parse_odf_num_format(nf));
+                            }
+                        } else if let Some(pl) = &cur_page_layout_name {
+                            let entry = out.page_layouts.entry(pl.clone()).or_default();
+                            if let (Some(wv), Some(hv)) = (w, h) {
+                                let (mn, mx) = if wv < hv { (wv, hv) } else { (hv, wv) };
+                                entry.paper_size = Some(if (mn - 8.27).abs() < 0.15 && (mx - 11.69).abs() < 0.2 {
+                                    PaperSize::A4
+                                } else if mx > 12.5 {
+                                    PaperSize::Legal
+                                } else {
+                                    PaperSize::Letter
+                                });
+                            }
+                            if let Some(ov) = o {
+                                entry.landscape = Some(ov);
+                            }
+                            if saw_m {
+                                entry.margins = Some(m);
+                            }
                         }
                     }
                     "style:columns" => {
@@ -1728,8 +2043,15 @@ fn parse_styles_into(xml: &str, out: &mut ParsedStyles) {
                             .get("fo:column-count")
                             .and_then(|v| v.parse::<u32>().ok())
                         {
-                            if n > 1 {
+                            let is_primary = out.columns.is_none()
+                                && cur_page_layout_name.as_deref().is_none_or(|p| p == "pm1");
+                            if n > 1 && is_primary {
                                 out.columns = Some(n.clamp(1, 4) as u8);
+                            } else if let Some(pl) = &cur_page_layout_name {
+                                if pl != "pm1" {
+                                    out.page_layouts.entry(pl.clone()).or_default().columns =
+                                        Some(n.clamp(1, 4) as u8);
+                                }
                             }
                         }
                     }
@@ -1739,12 +2061,20 @@ fn parse_styles_into(xml: &str, out: &mut ParsedStyles) {
                             .and_then(|v| parse_length_pt(v))
                         {
                             if w > 0.05 {
-                                out.column_rule = true;
+                                if cur_page_layout_name.as_deref().is_none_or(|p| p == "pm1") {
+                                    out.column_rule = true;
+                                } else if let Some(pl) = &cur_page_layout_name {
+                                    out.page_layouts.entry(pl.clone()).or_default().column_rule =
+                                        Some(true);
+                                }
                             }
                         }
                     }
                     "style:master-page" => {
                         let name = attrs.get("style:name").cloned().unwrap_or_default();
+                        if let Some(pl) = attrs.get("style:page-layout-name") {
+                            out.master_page_layouts.insert(name.clone(), pl.clone());
+                        }
                         if name == "First_20_Page" || name.eq_ignore_ascii_case("First Page") {
                             out.has_first_mp = true;
                         }
@@ -1939,7 +2269,8 @@ fn parse_styles_into(xml: &str, out: &mut ParsedStyles) {
                         }
                     }
                     "text:notes-configuration" => {
-                        if attrs.get("text:note-class").map(|s| s.as_str()) == Some("footnote") {
+                        let cls = attrs.get("text:note-class").map(|s| s.as_str());
+                        if cls == Some("footnote") {
                             if let Some(nf) = attrs.get("style:num-format") {
                                 out.fn_opts.style = parse_odf_num_format(nf);
                             }
@@ -1951,6 +2282,16 @@ fn parse_styles_into(xml: &str, out: &mut ParsedStyles) {
                             }
                             if let Some(at) = attrs.get("text:start-numbering-at") {
                                 out.fn_opts.restart_each_page = at.eq_ignore_ascii_case("page");
+                            }
+                        } else if cls == Some("endnote") {
+                            if let Some(nf) = attrs.get("style:num-format") {
+                                out.en_opts.style = parse_odf_num_format(nf);
+                            }
+                            if let Some(sv) = attrs
+                                .get("text:start-value")
+                                .and_then(|v| v.parse::<u32>().ok())
+                            {
+                                out.en_opts.start_num = sv.saturating_add(1).clamp(1, 9999);
                             }
                         }
                     }
@@ -2007,7 +2348,10 @@ fn parse_styles_into(xml: &str, out: &mut ParsedStyles) {
                             }
                         }
                     }
-                    "style:page-layout" => in_page_layout = false,
+                    "style:page-layout" => {
+                        in_page_layout = false;
+                        cur_page_layout_name = None;
+                    }
                     "text:p" if in_hf_p => {
                         in_hf_p = false;
                         if !cur_hf_text.trim().is_empty() {
@@ -2102,6 +2446,9 @@ fn resolve_style_chain(
         if def.text.underline.is_some() {
             tp.underline = def.text.underline;
         }
+        if def.text.double_underline.is_some() {
+            tp.double_underline = def.text.double_underline;
+        }
         if def.text.strikeout.is_some() {
             tp.strikeout = def.text.strikeout;
         }
@@ -2114,11 +2461,20 @@ fn resolve_style_chain(
         if def.text.subscript.is_some() {
             tp.subscript = def.text.subscript;
         }
+        if def.text.redline.is_some() {
+            tp.redline = def.text.redline;
+        }
+        if def.text.color.is_some() {
+            tp.color = def.text.color;
+        }
         if def.para.align.is_some() {
             pp.align = def.para.align;
         }
         if def.para.margin_left_in.is_some() {
             pp.margin_left_in = def.para.margin_left_in;
+        }
+        if def.para.margin_right_in.is_some() {
+            pp.margin_right_in = def.para.margin_right_in;
         }
         if def.para.text_indent_in.is_some() {
             pp.text_indent_in = def.para.text_indent_in;
@@ -2126,8 +2482,23 @@ fn resolve_style_chain(
         if def.para.margin_bottom_pt.is_some() {
             pp.margin_bottom_pt = def.para.margin_bottom_pt;
         }
+        if def.para.line_height_pct.is_some() {
+            pp.line_height_pct = def.para.line_height_pct;
+        }
         if def.para.break_before_page.is_some() {
             pp.break_before_page = def.para.break_before_page;
+        }
+        if def.para.keep_together.is_some() {
+            pp.keep_together = def.para.keep_together;
+        }
+        if def.para.keep_with_next.is_some() {
+            pp.keep_with_next = def.para.keep_with_next;
+        }
+        if def.para.hyphenate.is_some() {
+            pp.hyphenate = def.para.hyphenate;
+        }
+        if def.para.master_page_name.is_some() {
+            pp.master_page_name = def.para.master_page_name.clone();
         }
         if def.para.page_number_start.is_some() {
             pp.page_number_start = def.para.page_number_start;
@@ -2137,11 +2508,14 @@ fn resolve_style_chain(
     let style = Style {
         bold: tp.bold.unwrap_or(false),
         underline: tp.underline.unwrap_or(false),
+        double_underline: tp.double_underline.unwrap_or(false),
         italic: tp.italic.unwrap_or(false),
         superscript: tp.superscript.unwrap_or(false),
         subscript: tp.subscript.unwrap_or(false),
         strikeout: tp.strikeout.unwrap_or(false),
         small_caps: tp.small_caps.unwrap_or(false),
+        redline: tp.redline.unwrap_or(false),
+        color: tp.color.unwrap_or(model::PrintColor::Default),
         font: tp.font.as_deref().and_then(|f| odf_font_to_urw(f, fonts)),
         size: tp.size_pt.map(|s| s.round().clamp(4.0, 96.0) as u8),
     };
@@ -2165,6 +2539,9 @@ fn overlay_text_style(base: Style, tp: &RawTextProps, fonts: &HashMap<String, (S
     if let Some(u) = tp.underline {
         s.underline = u;
     }
+    if let Some(du) = tp.double_underline {
+        s.double_underline = du;
+    }
     if let Some(k) = tp.strikeout {
         s.strikeout = k;
     }
@@ -2176,6 +2553,12 @@ fn overlay_text_style(base: Style, tp: &RawTextProps, fonts: &HashMap<String, (S
     }
     if let Some(sub) = tp.subscript {
         s.subscript = sub;
+    }
+    if let Some(r) = tp.redline {
+        s.redline = r;
+    }
+    if let Some(c) = tp.color {
+        s.color = c;
     }
     s
 }
@@ -2284,9 +2667,12 @@ pub fn import_odt(name: &str, bytes: &[u8]) -> Result<OdtImport, String> {
                     size: def.text.size_pt.map(|s| s.round().clamp(4.0, 96.0) as u8),
                     bold: def.text.bold.unwrap_or(false),
                     underline: def.text.underline.unwrap_or(false),
+                    double_underline: def.text.double_underline.unwrap_or(false),
                     italic: def.text.italic.unwrap_or(false),
                     small_caps: def.text.small_caps.unwrap_or(false),
                     strikeout: def.text.strikeout.unwrap_or(false),
+                    redline: def.text.redline.unwrap_or(false),
+                    color: def.text.color.unwrap_or(model::PrintColor::Default),
                     align: def.para.align,
                     indent,
                     space_after,
@@ -2323,9 +2709,12 @@ pub fn import_odt(name: &str, bytes: &[u8]) -> Result<OdtImport, String> {
                         size: def.text.size_pt.map(|s| s.round().clamp(4.0, 96.0) as u8),
                         bold: def.text.bold.unwrap_or(false),
                         underline: def.text.underline.unwrap_or(false),
+                        double_underline: def.text.double_underline.unwrap_or(false),
                         italic: def.text.italic.unwrap_or(false),
                         small_caps: def.text.small_caps.unwrap_or(false),
                         strikeout: def.text.strikeout.unwrap_or(false),
+                        redline: def.text.redline.unwrap_or(false),
+                        color: def.text.color.unwrap_or(model::PrintColor::Default),
                         align: def.para.align,
                         indent: def.para.margin_left_in.and_then(|i| {
                             let c = (i * 10.0).round() as u16;
@@ -2394,6 +2783,10 @@ pub fn import_odt(name: &str, bytes: &[u8]) -> Result<OdtImport, String> {
     if st.column_rule {
         doc.column_rule = true;
     }
+    if st.default_para.hyphenate == Some(true) {
+        doc.hyphenation = true;
+    }
+    doc.endnote_opts = st.en_opts.clone();
 
     // Restore exact DocPerfect metadata if written by DocPerfect itself.
     if is_docperfect {
@@ -2445,6 +2838,24 @@ pub fn import_odt(name: &str, bytes: &[u8]) -> Result<OdtImport, String> {
                 doc.column_rule = r == "1";
             }
         }
+        if meta.dp_meta.get("docperfect:hyphen").map(|s| s.as_str()) == Some("1") {
+            doc.hyphenation = true;
+        }
+        if let Some(eo) = meta.dp_meta.get("docperfect:enopt") {
+            let mut parts = eo.splitn(4, '|');
+            if let Some(start) = parts.next().and_then(|v| v.parse::<u32>().ok()) {
+                doc.endnote_opts.start_num = start.clamp(1, 9999);
+            }
+            if let Some(sty) = parts.next().and_then(PageNumStyle::from_code) {
+                doc.endnote_opts.style = sty;
+            }
+            if let Some(np) = parts.next() {
+                doc.endnote_opts.new_page = np == "1";
+            }
+            if let Some(h) = parts.next() {
+                doc.endnote_opts.heading = h.to_string();
+            }
+        }
     }
 
     // Parse <office:body><office:text>
@@ -2458,6 +2869,7 @@ pub fn import_odt(name: &str, bytes: &[u8]) -> Result<OdtImport, String> {
     let mut in_note_citation = false;
     let mut in_note_body = false;
     let mut cur_note_id: Option<u32> = None;
+    let mut cur_note_is_endnote = false;
     let mut cur_note_text = String::new();
     let mut cur_note_first_p = true;
 
@@ -2678,6 +3090,28 @@ pub fn import_odt(name: &str, bytes: &[u8]) -> Result<OdtImport, String> {
                                     }
                                 }
                             }
+                            if let Some(mr) = pp.margin_right_in {
+                                p.right_indent = (mr.max(0.0) * 10.0).round() as u16;
+                            }
+                            if pp.keep_together == Some(true) {
+                                p.keep_together = true;
+                            }
+                            if pp.keep_with_next == Some(true) {
+                                p.keep_with_next = true;
+                            }
+                            if !is_docperfect {
+                                if let Some(mp) = &pp.master_page_name {
+                                    if mp != "Standard" && mp != "First_20_Page" {
+                                        if let Some(pl) = st.master_page_layouts.get(mp) {
+                                            if let Some(sec) = st.page_layouts.get(pl) {
+                                                if !sec.is_empty() {
+                                                    p.section = Some(sec.clone());
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
                             if let Some(mb) = pp.margin_bottom_pt {
                                 let eff_sp = p
                                     .style_name
@@ -2738,9 +3172,19 @@ pub fn import_odt(name: &str, bytes: &[u8]) -> Result<OdtImport, String> {
                         style_stack.push(next);
                     }
                     "text:note" => {
-                        let id = doc.next_footnote_id.clamp(1, model::FOOTNOTE_PUA_MAX - model::FOOTNOTE_PUA_BASE);
-                        doc.next_footnote_id = id.saturating_add(1).min(model::FOOTNOTE_PUA_MAX - model::FOOTNOTE_PUA_BASE);
-                        cur_note_id = Some(id);
+                        let is_en = attrs
+                            .get("text:note-class")
+                            .is_some_and(|c| c.eq_ignore_ascii_case("endnote"));
+                        cur_note_is_endnote = is_en;
+                        if is_en {
+                            let id = doc.next_endnote_id.clamp(1, model::ENDNOTE_PUA_MAX - model::ENDNOTE_PUA_BASE);
+                            doc.next_endnote_id = id.saturating_add(1).min(model::ENDNOTE_PUA_MAX - model::ENDNOTE_PUA_BASE);
+                            cur_note_id = Some(id);
+                        } else {
+                            let id = doc.next_footnote_id.clamp(1, model::FOOTNOTE_PUA_MAX - model::FOOTNOTE_PUA_BASE);
+                            doc.next_footnote_id = id.saturating_add(1).min(model::FOOTNOTE_PUA_MAX - model::FOOTNOTE_PUA_BASE);
+                            cur_note_id = Some(id);
+                        }
                         cur_note_text.clear();
                         cur_note_first_p = true;
                     }
@@ -2776,6 +3220,13 @@ pub fn import_odt(name: &str, bytes: &[u8]) -> Result<OdtImport, String> {
                     }
                     "text:tab" => push_ch(
                         Ch { c: '\t', style: cur_style },
+                        in_note_body,
+                        &mut cur_note_text,
+                        &mut tbl_stack,
+                        &mut cur_para,
+                    ),
+                    "text:soft-hyphen" => push_ch(
+                        Ch { c: '\u{00AD}', style: cur_style },
                         in_note_body,
                         &mut cur_note_text,
                         &mut tbl_stack,
@@ -2887,13 +3338,17 @@ pub fn import_odt(name: &str, bytes: &[u8]) -> Result<OdtImport, String> {
                     "text:note" => {
                         if let Some(id) = cur_note_id.take() {
                             let text = std::mem::take(&mut cur_note_text);
-                            doc.footnotes.push(Footnote { id, text });
                             let cur_style = style_stack.last().copied().unwrap_or_default();
+                            let anchor = if cur_note_is_endnote {
+                                doc.endnotes.push(Footnote { id, text });
+                                model::endnote_char(id)
+                            } else {
+                                doc.footnotes.push(Footnote { id, text });
+                                model::footnote_char(id)
+                            };
+                            cur_note_is_endnote = false;
                             push_ch(
-                                Ch {
-                                    c: model::footnote_char(id),
-                                    style: cur_style,
-                                },
+                                Ch { c: anchor, style: cur_style },
                                 false,
                                 &mut cur_note_text,
                                 &mut tbl_stack,
@@ -3000,6 +3455,69 @@ pub fn import_odt(name: &str, bytes: &[u8]) -> Result<OdtImport, String> {
                 }
                 if let Some(t) = parts.next().and_then(|v| v.parse::<u8>().ok()) {
                     p.toc = t.min(4);
+                }
+                if let Some(cp) = parts.next() {
+                    p.center_page = cp == "1";
+                }
+                if let Some(kt) = parts.next() {
+                    p.keep_together = kt == "1";
+                }
+                if let Some(kn) = parts.next() {
+                    p.keep_with_next = kn == "1";
+                }
+                if let Some(ri) = parts.next().and_then(|v| v.parse::<u16>().ok()) {
+                    p.right_indent = ri;
+                }
+            }
+        }
+        if let Some(sm) = meta.dp_meta.get("docperfect:sections") {
+            for entry in sm.split(';') {
+                let parts: Vec<&str> = entry.split('|').collect();
+                if parts.len() < 8 {
+                    continue;
+                }
+                let Some(idx) = parts[0].parse::<usize>().ok() else {
+                    continue;
+                };
+                let Some(p) = doc.paras.get_mut(idx) else {
+                    continue;
+                };
+                let mut sec = model::SectionBreak::default();
+                if parts[1] != "-" {
+                    sec.paper_size = PaperSize::from_code(parts[1]);
+                }
+                if parts[2] != "-" {
+                    sec.landscape = Some(parts[2] == "L");
+                }
+                if parts[3] != "-" {
+                    let nums: Vec<f32> = parts[3]
+                        .split(',')
+                        .filter_map(|v| v.parse::<f32>().ok())
+                        .map(|m| m.clamp(0.25, 3.0))
+                        .collect();
+                    if nums.len() == 4 {
+                        sec.margins = Some(Margins {
+                            top: nums[0],
+                            bottom: nums[1],
+                            left: nums[2],
+                            right: nums[3],
+                        });
+                    }
+                }
+                if parts[4] != "-" {
+                    sec.spacing = parts[4].parse::<u8>().ok().map(|s| s.clamp(100, 200));
+                }
+                if parts[5] != "-" {
+                    sec.columns = parts[5].parse::<u8>().ok().map(|c| c.clamp(1, 4));
+                }
+                if parts[6] != "-" {
+                    sec.column_rule = Some(parts[6] == "1");
+                }
+                if parts[7] != "-" {
+                    sec.center_page = Some(parts[7] == "1");
+                }
+                if !sec.is_empty() {
+                    p.section = Some(sec);
                 }
             }
         }
@@ -3249,5 +3767,67 @@ mod tests {
             imp.doc.paras[0].chars[0].style.font,
             Some(theme::ZAPF_DINGBATS)
         );
+    }
+
+    #[test]
+    fn odt_round_trip_preserves_phase1_and_phase3_features() {
+        let mut d = Doc::new("EXT.ODT");
+        d.hyphenation = true;
+        d.endnote_opts = model::EndnoteOptions {
+            start_num: 2,
+            style: PageNumStyle::LowerRoman,
+            heading: "Sources".into(),
+            new_page: true,
+        };
+        let st = Style {
+            double_underline: true,
+            redline: true,
+            ..Style::default()
+        };
+        d.insert_text("Tagged", st);
+        d.insert_text("Teal", Style { color: model::PrintColor::Teal, ..Style::default() });
+        d.insert_text("\u{00A0}hy\u{00AD}phen", Style::default());
+        d.insert_endnote("Endnote body".into());
+        d.paras[0].right_indent = 4;
+        d.paras[0].keep_together = true;
+        d.paras[0].keep_with_next = true;
+        d.paras[0].center_page = true;
+        d.paras.push(Para {
+            chars: "Landscape section"
+                .chars()
+                .map(|c| Ch { c, style: Style::default() })
+                .collect(),
+            section: Some(model::SectionBreak {
+                paper_size: Some(PaperSize::A4),
+                landscape: Some(true),
+                margins: Some(Margins {
+                    top: 0.5,
+                    bottom: 0.5,
+                    left: 0.75,
+                    right: 0.75,
+                }),
+                spacing: Some(150),
+                columns: Some(2),
+                column_rule: Some(true),
+                center_page: Some(false),
+            }),
+            ..Para::default()
+        });
+        let bytes = export_odt(&d).expect("export ext odt");
+        let imp = import_odt("EXT.ODT", &bytes).expect("import ext odt");
+        assert!(imp.doc.hyphenation);
+        assert_eq!(imp.doc.endnote_opts, d.endnote_opts);
+        assert_eq!(imp.doc.endnotes.len(), 1);
+        assert_eq!(imp.doc.endnotes[0].text, "Endnote body");
+        assert!(imp.doc.paras[0].chars[0].style.double_underline);
+        assert!(imp.doc.paras[0].chars[0].style.redline);
+        assert_eq!(imp.doc.paras[0].chars[6].style.color, model::PrintColor::Teal);
+        assert!(imp.doc.paras[0].chars.iter().any(|c| c.c == '\u{00A0}'));
+        assert!(imp.doc.paras[0].chars.iter().any(|c| c.c == '\u{00AD}'));
+        assert_eq!(imp.doc.paras[0].right_indent, 4);
+        assert!(imp.doc.paras[0].keep_together);
+        assert!(imp.doc.paras[0].keep_with_next);
+        assert!(imp.doc.paras[0].center_page);
+        assert_eq!(imp.doc.paras[1].section, d.paras[1].section);
     }
 }

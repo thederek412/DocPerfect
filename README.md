@@ -57,23 +57,37 @@ each computer, what is built, what is not, and where to make changes.
   WordPerfect's Base Font screen. All TrueType faces embed cleanly in exported
   PDFs and use exact TrueType advance metrics.
 - **Full Formatting & Justification**: word-wrapped text with bold, underline,
-  italic, **superscript (`Ctrl+.`), subscript (`Ctrl+,`), strikeout (`Ctrl+K`),
-  small caps (`Ctrl+Shift+K`)**, centred, flush-right, and **Layout > Justify Full**
-  paragraphs (persisting across `Enter` with a `Justify` status indicator),
-  indents (`F4` / `Shift+Tab`), line spacing, hard page breaks, and **real tab
+  **double underline (`Ctrl+Shift+D`)**, italic, **superscript (`Ctrl+.`),
+  subscript (`Ctrl+,`), strikeout (`Ctrl+K`), small caps (`Ctrl+Shift+K`),
+  redline (`Ctrl+Shift+R`), and Print Color (`Font > Print Color...`)**,
+  centred, flush-right, and **Layout > Justify Full** paragraphs (persisting
+  across `Enter` with a `Justify` status indicator), indents (`F4` /
+  **double indent `Shift+F4`** / `Shift+Tab`), **Paragraph Format...** (left/right/
+  hanging indent, space after, keep together, keep with next, center current
+  page), **Block Protect**, line spacing, hard page breaks, and **real tab
   stops** (`Layout > Tab Set...`: Left, Center, Right, Decimal with Dots,
-  Dashes, or Underline leaders). **Tools > Insert Dingbat...** opens a glyph
-  picker for the bundled Zapf Dingbats face (with manual character-code entry)
-  and inserts the chosen dingbat as a `Zapf Dingbats` character run.
+  Dashes, or Underline leaders). **Tools > Insert** provides Date, Time,
+  **Special Character... (`Ctrl+Shift+U`)** (7-category Unicode picker + hex
+  code entry), **Dingbat...** (Zapf Dingbats glyph picker), **Non-Breaking Space
+  (`Ctrl+Shift+Space`)**, and **Soft Hyphen (`Ctrl+-`)**. Typed ASCII fractions
+  like `1/3` auto-convert to `⅓` on delimiters (toggle under **File > Setup**).
+- **Hyphenation & Mid-Document Section Layout**: **Auto Hyphenation**
+  (`Layout > Tabs & Pages > Auto Hyphenation`, Bringhurst rules with 3-line
+  ladder cap and monospace guard), explicit soft hyphens, **Center Current
+  Page**, and mid-document **Section Layout...** overrides (paper size,
+  orientation, margins, line spacing, columns, vertical rules, vertical page
+  centering) preserved across Print Preview, PDF export, `.wpd`, and `.odt`.
 - **Headers, Footers & Page Numbering**: Header/Footer A & B (Every, Odd, or
   Even pages, `^B` / `{page}` / `{pages}` placeholders, Page 1 suppression) and
   configurable Page Numbering (9 positions including Alternating Top/Bottom,
   Arabic / Roman / Alpha numerals, starting page, and custom formats).
-- **Footnotes & Named Styles**: auto-numbered inline **Footnotes**
-  (`Ctrl+Shift+F`, `Layout > Footnotes & Options...`) laid out at the bottom of
-  each page with a Short (2"), Full, or None separator rule and optional per-page
-  renumbering; plus live-linked **Styles** (`Alt+F8`) with 7 built-in styles and
-  custom create/edit/rename/delete.
+- **Footnotes, Endnotes & Named Styles**: auto-numbered inline **Footnotes**
+  (`Ctrl+Shift+F`, `Layout > Styles & Notes > Footnotes & Options...`) laid out
+  at the bottom of each page with a Short (2"), Full, or None separator rule and
+  optional per-page renumbering; auto-numbered **Endnotes** (`Ctrl+Shift+E`,
+  `Layout > Styles & Notes > Endnotes & Options...`) with configurable heading,
+  numbering style, and new-page placement; plus live-linked **Styles**
+  (`Alt+F8`) with 7 built-in styles and custom create/edit/rename/delete.
 - **Outline & Paragraph Numbering** (`Layout > Outline 1 / 2 / 3 / Clear`):
   auto-numbered hierarchical outlines (`1.`, `a.`, `i.`) that renumber as
   paragraphs are added, removed, or split; pressing `Enter` on a numbered
@@ -100,9 +114,10 @@ each computer, what is built, what is not, and where to make changes.
   document, case conversion, copy/cut/paste, undo/redo, and automatic crash
   recovery.
 - **Direct Printing (`Ctrl+P`) & PDF Export**: print directly through CUPS
-  (`lp` on Linux/macOS) or the OS PDF handler on Windows, with copy counts and
-  page ranges (`1-3,5`), or export PDFs (`Save as PDF file...` / `--export-pdf`)
-  honouring **Page Setup** paper size, orientation, and margins.
+  (`lp` on Linux/macOS) or the OS PDF handler on Windows, with copy counts,
+  page ranges (`1-3,5`), and **Duplex / Paper source** selection when offered by
+  the printer, or export PDFs (`Save as PDF file...` / `--export-pdf`)
+  honouring **Page Setup** and per-section paper size, orientation, and margins.
 - **Search, Spell Check & Thesaurus**: Find / Find & Replace, dashed underlines on
   unknown words (left-click or `Ctrl+F2` for numbered suggestions), personal
   dictionary, and built-in thesaurus (`Alt+F1`).
@@ -165,11 +180,12 @@ cargo run --release -- study.wpd
 | `F1` | cancel / clear a block |
 | `F2`, `Shift+F2` | find forward / backward |
 | `F3` | help (`F3` three times for About) |
-| `F4`, `Shift+Tab` | indent / outdent the paragraph |
+| `F4`, `Shift+F4`, `Shift+Tab` | indent, double-indent, outdent |
 | `F5`, `Shift+F10`, `Ctrl+O` | open file |
-| `F6`, `F8`, `Ctrl+I` | bold, underline, italic |
+| `F6`, `F8`, `Ctrl+Shift+D`, `Ctrl+I` | bold, underline, double underline, italic |
 | `Ctrl+.`, `Ctrl+,` | superscript, subscript |
-| `Ctrl+K`, `Ctrl+Shift+K` | strikeout, small caps |
+| `Ctrl+K`, `Ctrl+Shift+K`, `Ctrl+Shift+R` | strikeout, small caps, redline |
+| `Font > Print Color...` | apply a print ink color |
 | `F7` | exit |
 | `F10` | save |
 | `Shift+F1` | setup |
@@ -180,24 +196,29 @@ cargo run --release -- study.wpd
 | `Alt+F3` | reveal codes |
 | `Alt+F4` or `Ctrl+Shift+F4` | start a block |
 | `Alt+F8` | styles manager & editor |
-| `Ctrl+Shift+F` | insert / edit footnote at cursor |
+| `Ctrl+Shift+F`, `Ctrl+Shift+E` | insert / edit footnote, endnote |
+| `Ctrl+Shift+U` | insert special character (category picker / hex) |
+| `Ctrl+Shift+Space`, `Ctrl+-` | non-breaking space, soft hyphen |
 | `Alt+Enter` | hard page break |
 | `Alt+F1` | thesaurus |
 | `Ctrl+F2` | fix marked word at cursor; elsewhere, check document |
 | Left-click dashed word | open numbered spelling suggestions |
 | `Ctrl+F8` | choose base font |
-| `Layout > Outline 1 / 2 / 3 / Clear` | apply or clear automatic outline numbering |
-| `Layout > Columns...` | set newspaper column count (1-4) and vertical rule |
-| `Ctrl+Shift+Enter` | insert a column break (also `Layout > Column Break`) |
-| `Layout > Table of Contents...` | insert or update a generated table of contents |
+| `Layout > Paragraph > ...` | justify, spacing, Paragraph Format, Double Indent, Block Protect |
+| `Layout > Outline > 1 / 2 / 3 / Clear` | apply or clear automatic outline numbering |
+| `Layout > Columns > Columns...` | set newspaper column count (1-4) and vertical rule |
+| `Ctrl+Shift+Enter` | insert a column break (also `Layout > Columns > Column Break`) |
+| `Layout > Styles & Notes > Table of Contents...` | insert or update a generated table of contents |
 | `Ctrl+F10` | record a macro / stop and save the current recording |
 | `Ctrl+F11` | play a saved macro (also selectable in `Tools > Play Macro...`) |
-| `Tools > Insert Dingbat...` | pick or type a single Zapf Dingbats character and insert it |
-| `Layout > Tab Set...` | configure Left/Center/Right/Decimal tabs & leaders |
-| `Layout > Headers / Footers...` | Header/Footer A & B, odd/even, suppress P1 |
-| `Layout > Page Numbering...` | position, Roman/Alpha/Arabic, start #, format |
-| `Layout > Footnotes & Options...` | list/jump/delete footnotes, rule & numbering |
-| `Layout > Justify Full` | full margin justification for paragraphs |
+| `Tools > Insert > Dingbat...` | pick or type a single Zapf Dingbats character and insert it |
+| `Layout > Tabs & Pages > Tab Set...` | configure Left/Center/Right/Decimal tabs & leaders |
+| `Layout > Tabs & Pages > Headers / Footers...` | Header/Footer A & B, odd/even, suppress P1 |
+| `Layout > Tabs & Pages > Page Numbering...` | position, Roman/Alpha/Arabic, start #, format |
+| `Layout > Tabs & Pages > Section Layout...` | mid-document paper, orientation, margins, columns |
+| `Layout > Tabs & Pages > Center Current Page` | vertically center the current page |
+| `Layout > Tabs & Pages > Auto Hyphenation` | automatic English hyphenation on Print Preview / PDF |
+| `Layout > Styles & Notes > Footnotes / Endnotes` | list/jump/delete notes, numbering & options |
 | `Table > Create Table... / Table Edit...` (`Alt+F7`, `Ctrl+F7`) | create table / table edit (`Tab` / `Shift+Tab` moves cells) |
 | `Insert` | toggle Insert / Typeover |
 | `Ctrl+Z` / `Ctrl+Y` | undo / redo |

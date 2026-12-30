@@ -53,18 +53,27 @@ what is built, what is not, and where to make changes.
   below it. Click a face to use it at once; there is no separate Apply button.
   The chosen face and size are remembered with the document and used for the
   printed page and preview.
-- Word-wrapped text with bold, underline, italic, superscript, subscript,
-  strikeout, small caps, centred, flush-right and fully justified paragraphs,
-  indents (`F4` / `Shift+Tab`), line spacing, hard page breaks, real tab stops
-  (Left, Center, Right, Decimal with dot/dash/underline leaders), headers and
-  footers (A/B, odd/even, page 1 suppression), configurable page numbering
-  (Arabic, Roman, Alpha, custom format, 9 positions), auto-numbered footnotes
-  (`Ctrl+Shift+F`), live-linked paragraph styles (`Alt+F8`), simple tables
-  (`Alt+F7` / `Ctrl+F7`), automatic outline numbering (`Layout > Outline 1/2/3`),
-  generated tables of contents (`Layout > Table of Contents...`), newspaper
-  columns (`Layout > Columns...`, 1-4 columns with an optional vertical rule and
-  `Column Break`), a Zapf Dingbats glyph picker (`Tools > Insert Dingbat...`),
-  and recordable/replayable keystroke macros (`Ctrl+F10` / `Ctrl+F11`).
+- Word-wrapped text with bold, underline, double underline (`Ctrl+Shift+D`),
+  italic, superscript, subscript, strikeout, redline (`Ctrl+Shift+R`), small
+  caps, 12 print ink colours (`Font > Print Color...`), centred, flush-right
+  and fully justified paragraphs, indents (`F4` / `Shift+Tab`), double indent
+  (`Shift+F4`), paragraph format (`space_after`, left/right/hanging indent, keep
+  together, keep with next, center current page), block protect, line spacing,
+  automatic and soft hyphenation (`Ctrl+-`), non-breaking spaces
+  (`Ctrl+Shift+Space`), hard page breaks, mid-document section breaks (paper
+  size, orientation, margins, spacing, columns, column rule, page centering),
+  real tab stops (Left, Center, Right, Decimal with dot/dash/underline leaders),
+  headers and footers (A/B, odd/even, page 1 suppression), configurable page
+  numbering (Arabic, Roman, Alpha, custom format, 9 positions), auto-numbered
+  footnotes (`Ctrl+Shift+F`) and endnotes (`Ctrl+Shift+E`), live-linked
+  paragraph styles (`Alt+F8`), simple tables (`Alt+F7` / `Ctrl+F7`), automatic
+  outline numbering (`Layout > Outline 1/2/3`), generated tables of contents
+  (`Layout > Table of Contents...`), newspaper columns (`Layout > Columns...`,
+  1-4 columns with an optional vertical rule and `Column Break`), a Unicode
+  special-character picker (`Ctrl+Shift+U`), a Zapf Dingbats glyph picker
+  (`Tools > Insert > Dingbat...`), auto-fractions while typing (`1/3` → `⅓`,
+  toggleable in `File > Setup...`), and recordable/replayable keystroke macros
+  (`Ctrl+F10` / `Ctrl+F11`).
 - Block selection by word, sentence, paragraph or whole document, case
   conversion, copy/cut/paste, undo and redo.
 - Save and retrieve in a small readable text format; Text Out writes a clean
@@ -143,9 +152,11 @@ show the justified result.
 Press **Ctrl+P**, or choose **File > Print...**, to print the document. The
 dialog lists the printers your computer already has, marks the default one,
 and remembers the printer you used last. Set the number of copies with the
-box or the **-** and **+** buttons, and type a page range such as `1-3,5` when
-you want only some pages (leave it as `All` for the whole document). Press
-**Enter** or click **Print** to send the job; **Esc** closes without printing.
+box or the **-** and **+** buttons, type a page range such as `1-3,5` when
+you want only some pages (leave it as `All` for the whole document), and pick
+**Duplex** or **Paper source** when the selected printer advertises them
+through CUPS (`lpoptions -l`). Press **Enter** or click **Print** to send the
+job; **Esc** closes without printing.
 
 The last row, **Save as PDF file...**, writes the formatted pages to a PDF
 instead, so the program is still useful on a computer with no printer set up.
@@ -207,14 +218,16 @@ cargo run --release -- study.wpd
 | F1 | cancel / clear a block |
 | F2, Shift+F2 | find forward / backward |
 | F3 | help (F3 three times for About) |
-| F4, Shift+Tab | indent / outdent the paragraph |
+| F4, Shift+Tab, Shift+F4 | indent, outdent, or double-indent the paragraph |
 | F5, Shift+F10, Ctrl+O | open file |
 | F6, F8, Ctrl+I | bold, underline, italic |
+| Ctrl+Shift+D, Ctrl+Shift+R | double underline, redline |
 | Ctrl+., Ctrl+, | superscript, subscript |
 | Ctrl+K, Ctrl+Shift+K | strikeout, small caps |
+| Ctrl+Shift+Space, Ctrl+- | non-breaking space, soft hyphen |
 | F7 | exit |
 | F10 | save |
-| Shift+F1 | setup |
+| Shift+F1 | setup (colours, function-key bar, splash, auto-fractions) |
 | Shift+F6, Alt+F6 | centre, flush right |
 | Shift+F7 | print preview |
 | Ctrl+P | print |
@@ -222,7 +235,7 @@ cargo run --release -- study.wpd
 | Alt+F3 | reveal codes |
 | Alt+F4 or Ctrl+Shift+F4 | start a block |
 | Alt+F8 | styles manager & editor |
-| Ctrl+Shift+F | insert or edit footnote at cursor |
+| Ctrl+Shift+F, Ctrl+Shift+E | insert or edit footnote / endnote at cursor |
 | Alt+Enter | hard page break |
 | Alt+F1 | thesaurus |
 | Ctrl+F2 | fix the marked word at the cursor; elsewhere, check the whole document |
@@ -230,13 +243,18 @@ cargo run --release -- study.wpd
 | 1-6 in a correction list | replace the word with that suggestion |
 | I / A in a correction list | ignore the word for this session / add it to your dictionary |
 | Ctrl+F8 | choose the document's base font |
+| Font > Print Color... | choose one of 12 print ink colours |
+| Layout > Paragraph > Format... | space after, left/right/hanging indent, keep together, keep with next, center page |
+| Layout > Paragraph > Auto Hyphenation | toggle automatic English hyphenation |
+| Layout > Tabs & Pages > Section Layout... | mid-document paper, orientation, margins, spacing, and column changes |
 | Layout > Outline 1/2/3/Clear | automatic outline numbering for paragraphs |
 | Layout > Columns... | newspaper columns (1-4) and optional vertical rule |
 | Ctrl+Shift+Enter / Layout > Column Break | start the next newspaper column |
 | Layout > Table of Contents... | insert or update a generated table of contents |
 | Ctrl+F10 | start / stop recording a keystroke macro |
 | Ctrl+F11 | play a saved macro |
-| Tools > Insert Dingbat... | pick or type a single Zapf Dingbats character |
+| Ctrl+Shift+U / Tools > Insert > Special Character... | pick or look up a Unicode / WordPerfect special character |
+| Tools > Insert > Dingbat... | pick or type a single Zapf Dingbats character |
 | Edit > Select Sentence / Select Paragraph | block a whole sentence or paragraph |
 | Edit > Convert Case | change the block or word to upper or lower case |
 | Search > Go to Page | jump to a numbered page |
@@ -274,8 +292,9 @@ The default look is the classic WordPerfect blue screen: white letters on the
 standard VGA blue, framed by classic grey chrome (`File Edit View Search Layout
 Tools Font Table Help`) with crimson menu hotkeys and a `Doc / Pg / Ln / Pos`
 status bar along the bottom edge. File > Setup > Display colours also offers the
-dark Terminal screen, amber, mono and paper. Toggle the function-key bar under
-View > Function Key Bar or Setup. The startup splash screen (with Version and
+dark Terminal screen, Tokyo Night, amber, mono and paper. Toggle the function-key bar under
+View > Function Key Bar or Setup, and toggle auto-fractions (`1/3` → `⅓`) under
+File > Setup > Auto-fractions. The startup splash screen (with Version and
 OS readout) stays visible until clicked or dismissed with Enter/Space/Esc and
 can be toggled under File > Setup > Splash screen (or re-opened from Help >
 About DocPerfect).
