@@ -71,6 +71,10 @@ pub struct Line {
     pub start: usize,
     pub end: usize,
     pub max_size: f32,
+    /// Horizontal offset of the newspaper column this line belongs to.
+    pub x: f32,
+    /// Width available to this line's column (for alignment and justification).
+    pub flow_w: f32,
 }
 
 #[derive(Clone, Debug)]
@@ -112,6 +116,7 @@ pub struct TableCellLayout {
 pub struct TableRowLayout {
     pub para: usize,
     pub row: usize,
+    pub x_offset: f32,
     pub y_top: f32,
     pub height: f32,
     pub pad_x: f32,
@@ -173,6 +178,9 @@ pub struct Preview {
     pub margin_bottom: f32,
     pub margin_left: f32,
     pub margin_right: f32,
+    pub columns: u8,
+    pub column_gap: f32,
+    pub column_rule: bool,
 }
 
 pub fn normal_pt(style: Style, size: f32, base_size: u8) -> f32 {
@@ -1188,6 +1196,7 @@ fn flush_line(
     width: &mut f32,
     align: Align,
     indent: f32,
+    x_offset: f32,
     usable: f32,
     justify: bool,
     tab_segments: Option<Vec<TabSegmentLayout>>,
@@ -1238,6 +1247,8 @@ fn flush_line(
             start,
             end,
             max_size,
+            x: x_offset,
+            flow_w: usable,
         },
     });
     *y += line_h;
@@ -1389,6 +1400,16 @@ pub fn build(ctx: &egui::Context, doc: &Doc, title: &str) -> Preview {
     let usable = (paper_w - margin_left - margin_right).max(size * 6.0);
     let line_h = line_height_for(size, doc.spacing);
     let bottom = (paper_h - margin_top - margin_bottom - FOOTER).max(line_h);
+    let col_count = doc.columns.clamp(1, 4) as usize;
+    let col_gap = if col_count > 1 { 18.0 } else { 0.0 };
+    let col_w = if col_count > 1 {
+        ((usable - col_gap * (col_count as f32 - 1.0)) / col_count as f32).max(size * 6.0)
+    } else {
+        usable
+    };
+    let mut cur_col = 0usize;
+    let mut col_x = 0.0f32;
+    let outline_labels = doc.outline_labels();
 
     let global_fn_labels = doc.footnote_display_numbers();
     let mut page_fn_labels: HashMap<u32, String> = HashMap::new();
@@ -1406,7 +1427,9 @@ pub fn build(ctx: &egui::Context, doc: &Doc, title: &str) -> Preview {
                        page_footnotes: &mut Vec<(u32, String, String)>,
                        page_fn_labels: &mut HashMap<u32, String>,
                        page_fn_counter: &mut usize,
-                       current_fn_block_h: &mut f32| {
+                       current_fn_block_h: &mut f32,
+                       cur_col: &mut usize,
+                       col_x: &mut f32| {
         finalize_page_footnotes(
             ctx,
             page,
@@ -1424,7 +1447,31 @@ pub fn build(ctx: &egui::Context, doc: &Doc, title: &str) -> Preview {
         page_fn_labels.clear();
         *page_fn_counter = doc.footnote_opts.start_num as usize;
         *current_fn_block_h = 0.0;
+        *cur_col = 0;
+        *col_x = 0.0;
     };
+
+    macro_rules! advance_flow {
+        () => {{
+            if cur_col + 1 < col_count {
+                cur_col += 1;
+                col_x = cur_col as f32 * (col_w + col_gap);
+                y = 0.0;
+            } else {
+                finish_page(
+                    &mut pages,
+                    &mut page,
+                    &mut y,
+                    &mut page_footnotes,
+                    &mut page_fn_labels,
+                    &mut page_fn_counter,
+                    &mut current_fn_block_h,
+                    &mut cur_col,
+                    &mut col_x,
+                );
+            }
+        }};
+    }
 
     for (para_index, para) in doc.paras.iter().enumerate() {
         let eff_page_break = doc.effective_page_break(para_index);
@@ -1437,7 +1484,12 @@ pub fn build(ctx: &egui::Context, doc: &Doc, title: &str) -> Preview {
                 &mut page_fn_labels,
                 &mut page_fn_counter,
                 &mut current_fn_block_h,
+                &mut cur_col,
+                &mut col_x,
             );
+        }
+        if para.column_break && col_count > 1 && !page.is_empty() {
+            advance_flow!();
         }
         if let Some(table) = &para.table {
             if y > 0.0 {
@@ -1452,7 +1504,7 @@ pub fn build(ctx: &egui::Context, doc: &Doc, title: &str) -> Preview {
             let col_widths_pt: Vec<f32> = (0..table.cols)
                 .map(|c| {
                     let wt = table.col_widths.get(c).copied().unwrap_or(100) as f32;
-                    usable * (wt / w_sum)
+                    col_w * (wt / w_sum)
                 })
                 .collect();
             let mut first_on_page = true;
@@ -1507,15 +1559,7 @@ pub fn build(ctx: &egui::Context, doc: &Doc, title: &str) -> Preview {
                     .max(current_fn_block_h)
                 };
                 if y + row_h + next_fn_h > bottom && !page.is_empty() {
-                    finish_page(
-                        &mut pages,
-                        &mut page,
-                        &mut y,
-                        &mut page_footnotes,
-                        &mut page_fn_labels,
-                        &mut page_fn_counter,
-                        &mut current_fn_block_h,
-                    );
+                    advance_flow!();
                     first_on_page = true;
                 }
                 for &id in &row_fn_ids {
@@ -1597,6 +1641,7 @@ pub fn build(ctx: &egui::Context, doc: &Doc, title: &str) -> Preview {
                 page.items.push(PageItem::TableRow(TableRowLayout {
                     para: para_index,
                     row: row_idx,
+                    x_offset: col_x,
                     y_top: y,
                     height: row_h,
                     pad_x: CELL_PAD_X,
@@ -1626,7 +1671,8 @@ pub fn build(ctx: &egui::Context, doc: &Doc, title: &str) -> Preview {
         {
             eff_space_after = 0;
         }
-        let resolved_chars: Vec<Ch> = para
+        let orig_len = para.chars.len();
+        let mut resolved_chars: Vec<Ch> = para
             .chars
             .iter()
             .map(|ch| Ch {
@@ -1634,9 +1680,40 @@ pub fn build(ctx: &egui::Context, doc: &Doc, title: &str) -> Preview {
                 style: model::merge_style(para_base, ch.style),
             })
             .collect();
+        let outline_info = outline_labels.get(para_index).cloned().flatten();
+        let mut prefix_len = 0usize;
+        let mut level_extra_px = 0.0f32;
+        if let Some((lvl, lbl)) = &outline_info {
+            let mut pre: Vec<Ch> = lbl
+                .chars()
+                .map(|c| Ch {
+                    c,
+                    style: para_base,
+                })
+                .collect();
+            pre.push(Ch {
+                c: ' ',
+                style: para_base,
+            });
+            prefix_len = pre.len();
+            pre.extend(resolved_chars);
+            resolved_chars = pre;
+            level_extra_px = lvl.saturating_sub(1) as f32 * size * 0.75;
+        }
 
-        let base_indent_px = eff_indent as f32 * size * 0.5;
-        let hang_px = if para.hanging > 0 {
+        let base_indent_px = eff_indent as f32 * size * 0.5 + level_extra_px;
+        let hang_px = if prefix_len > 0 {
+            measure_chars(
+                ctx,
+                &resolved_chars,
+                0,
+                prefix_len,
+                size,
+                base_font,
+                base_size,
+                &global_fn_labels,
+            )
+        } else if para.hanging > 0 {
             let n = (para.hanging as usize).min(resolved_chars.len());
             if n > 0 {
                 measure_chars(
@@ -1661,7 +1738,7 @@ pub fn build(ctx: &egui::Context, doc: &Doc, title: &str) -> Preview {
             &resolved_chars,
             base_indent_px,
             cont_indent_px,
-            usable,
+            col_w,
             &doc.tab_stops,
             size,
             base_font,
@@ -1693,15 +1770,7 @@ pub fn build(ctx: &egui::Context, doc: &Doc, title: &str) -> Preview {
         if !page.is_empty() && is_heading && has_next_content {
             let need = total_para_h + space_after_pt + 2.0 * line_h;
             if y + need + current_fn_block_h > bottom {
-                finish_page(
-                    &mut pages,
-                    &mut page,
-                    &mut y,
-                    &mut page_footnotes,
-                    &mut page_fn_labels,
-                    &mut page_fn_counter,
-                    &mut current_fn_block_h,
-                );
+                advance_flow!();
             }
         } else if !page.is_empty() && line_count >= 2 {
             // Orphan protection: never leave line 0 of a multi-line paragraph alone.
@@ -1733,20 +1802,14 @@ pub fn build(ctx: &egui::Context, doc: &Doc, title: &str) -> Preview {
                 .max(current_fn_block_h)
             };
             if y + need_h + fn_h > bottom {
-                finish_page(
-                    &mut pages,
-                    &mut page,
-                    &mut y,
-                    &mut page_footnotes,
-                    &mut page_fn_labels,
-                    &mut page_fn_counter,
-                    &mut current_fn_block_h,
-                );
+                advance_flow!();
             }
         }
 
         let mut lines_on_this_page = 0usize;
-        for (line_no, &(start, end)) in ranges.iter().enumerate() {
+        for (line_no, &(dstart, dend)) in ranges.iter().enumerate() {
+            let start = dstart.saturating_sub(prefix_len).min(orig_len);
+            let end = dend.saturating_sub(prefix_len).min(orig_len);
             let (ref line_fn_ids, max_size, this_line_h) = line_meta[line_no];
             let next_fn_h = if line_fn_ids.is_empty() {
                 current_fn_block_h
@@ -1796,15 +1859,7 @@ pub fn build(ctx: &egui::Context, doc: &Doc, title: &str) -> Preview {
                     y + this_line_h + last_h + last2_fn_h > bottom
                 };
             if (widow_break || y + this_line_h + next_fn_h > bottom) && !page.is_empty() {
-                finish_page(
-                    &mut pages,
-                    &mut page,
-                    &mut y,
-                    &mut page_footnotes,
-                    &mut page_fn_labels,
-                    &mut page_fn_counter,
-                    &mut current_fn_block_h,
-                );
+                advance_flow!();
                 lines_on_this_page = 0;
             }
             for &id in line_fn_ids {
@@ -1849,7 +1904,7 @@ pub fn build(ctx: &egui::Context, doc: &Doc, title: &str) -> Preview {
             } else {
                 cont_indent_px
             };
-            let has_tab = resolved_chars[start..end].iter().any(|c| c.c == '\t');
+            let has_tab = resolved_chars[dstart..dend].iter().any(|c| c.c == '\t');
             let mut justify = eff_align == Align::Full && line_no + 1 < line_count;
             let mut tab_segments: Option<Vec<TabSegmentLayout>> = None;
             let mut runs: Vec<Run> = Vec::new();
@@ -1859,8 +1914,8 @@ pub fn build(ctx: &egui::Context, doc: &Doc, title: &str) -> Preview {
                 let segs = build_tab_segments(
                     ctx,
                     &resolved_chars,
-                    start,
-                    end,
+                    dstart,
+                    dend,
                     this_indent,
                     &doc.tab_stops,
                     active_labels,
@@ -1882,7 +1937,7 @@ pub fn build(ctx: &egui::Context, doc: &Doc, title: &str) -> Preview {
                     tab_segments = Some(segs);
                 }
             } else {
-                runs = runs_from_chars(&resolved_chars, start, end, active_labels, base_font);
+                runs = runs_from_chars(&resolved_chars, dstart, dend, active_labels, base_font);
             }
             let mut width = 0.0f32;
             flush_line(
@@ -1891,7 +1946,8 @@ pub fn build(ctx: &egui::Context, doc: &Doc, title: &str) -> Preview {
                 &mut width,
                 eff_align,
                 line_indent,
-                usable,
+                col_x,
+                col_w,
                 justify,
                 tab_segments,
                 para_index,
@@ -2030,6 +2086,9 @@ pub fn build(ctx: &egui::Context, doc: &Doc, title: &str) -> Preview {
         margin_bottom,
         margin_left,
         margin_right,
+        columns: doc.columns.clamp(1, 4),
+        column_gap: col_gap,
+        column_rule: doc.column_rule,
     }
 }
 
@@ -2147,7 +2206,6 @@ pub fn draw(
     let page = preview.pages.get(page_index.min(preview.pages.len().saturating_sub(1)));
     if let Some(page) = page {
         let line_h = preview.line_height();
-        let usable = (preview.paper_w - preview.margin_left - preview.margin_right).max(preview.size * 6.0);
         for item in &page.items {
             match item {
                 PageItem::Text { y: item_y, line } => {
@@ -2155,16 +2213,16 @@ pub fn draw(
                     if let Some(segs) = &line.tab_segments {
                         for seg in segs {
                             if seg.leader != TabLeader::None && seg.leader_x1 > seg.leader_x0 {
-                                let lx0 = paper.left() + (preview.margin_left + seg.leader_x0) * scale;
-                                let lx1 = paper.left() + (preview.margin_left + seg.leader_x1) * scale;
+                                let lx0 = paper.left() + (preview.margin_left + line.x + seg.leader_x0) * scale;
+                                let lx1 = paper.left() + (preview.margin_left + line.x + seg.leader_x1) * scale;
                                 let base_font_id = scaled_font_id(Style::default(), preview, scale);
                                 let row_h = ctx.fonts(|f| f.row_height(&base_font_id));
                                 match seg.leader {
                                     TabLeader::Dots => {
                                         // Grid-aligned open dot leaders (Bringhurst §2.1.10).
                                         let grid_pt = 7.5_f32;
-                                        let abs_x0 = preview.margin_left + seg.leader_x0;
-                                        let abs_x1 = preview.margin_left + seg.leader_x1;
+                                        let abs_x0 = preview.margin_left + line.x + seg.leader_x0;
+                                        let abs_x1 = preview.margin_left + line.x + seg.leader_x1;
                                         let mut gx = (abs_x0 / grid_pt).ceil() * grid_pt;
                                         if gx < abs_x0 {
                                             gx = abs_x0;
@@ -2210,20 +2268,20 @@ pub fn draw(
                                 }
                             }
                             if !seg.runs.is_empty() {
-                                let sx = paper.left() + (preview.margin_left + seg.x) * scale;
+                                let sx = paper.left() + (preview.margin_left + line.x + seg.x) * scale;
                                 draw_simple_galley(ctx, &clip, &seg.runs, sx, y, preview, scale, pal);
                             }
                         }
                     } else {
                         let align_offset = match line.align {
                             Align::Left | Align::Full => 0.0,
-                            Align::Center => ((usable - line.indent - line.width) * 0.5).max(0.0),
-                            Align::Right => (usable - line.indent - line.width).max(0.0),
+                            Align::Center => ((line.flow_w - line.indent - line.width) * 0.5).max(0.0),
+                            Align::Right => (line.flow_w - line.indent - line.width).max(0.0),
                         };
-                        let x = paper.left() + (preview.margin_left + line.indent + align_offset) * scale;
+                        let x = paper.left() + (preview.margin_left + line.x + line.indent + align_offset) * scale;
                         if line.justify {
                             if let Some(parts) = line.justify_parts.as_ref().filter(|p| !p.gaps.is_empty()) {
-                                let target_w = ((usable - line.indent).max(0.0)) * scale;
+                                let target_w = ((line.flow_w - line.indent).max(0.0)) * scale;
                                 draw_justified_line(ctx, &clip, parts, x, y, target_w, preview, scale, pal);
                             } else {
                                 draw_simple_galley(ctx, &clip, &line.runs, x, y, preview, scale, pal);
@@ -2237,7 +2295,7 @@ pub fn draw(
                     let row_top = paper.top() + (preview.margin_top + tr.y_top) * scale;
                     let row_bot = row_top + tr.height * scale;
                     for cell in &tr.cells {
-                        let cell_left = paper.left() + (preview.margin_left + cell.x) * scale;
+                        let cell_left = paper.left() + (preview.margin_left + tr.x_offset + cell.x) * scale;
                         let cell_right = cell_left + cell.w * scale;
                         let cell_rect = Rect::from_min_max(
                             Pos2::new(cell_left, row_top),
@@ -2280,11 +2338,11 @@ pub fn draw(
                     }
                     if tr.borders {
                         let stroke = Stroke::new((0.6 * scale).max(0.6), pal.paper_ink);
-                        let x_start = paper.left() + preview.margin_left * scale;
+                        let x_start = paper.left() + (preview.margin_left + tr.x_offset) * scale;
                         let x_end = tr
                             .cells
                             .last()
-                            .map(|c| paper.left() + (preview.margin_left + c.x + c.w) * scale)
+                            .map(|c| paper.left() + (preview.margin_left + tr.x_offset + c.x + c.w) * scale)
                             .unwrap_or(x_start);
                         if tr.top_border {
                             clip.line_segment(
@@ -2306,7 +2364,7 @@ pub fn draw(
                             );
                         }
                         for cell in &tr.cells {
-                            let vx = paper.left() + (preview.margin_left + cell.x) * scale;
+                            let vx = paper.left() + (preview.margin_left + tr.x_offset + cell.x) * scale;
                             clip.line_segment(
                                 [Pos2::new(vx, row_top), Pos2::new(vx, row_bot)],
                                 stroke,
@@ -2318,6 +2376,23 @@ pub fn draw(
                         );
                     }
                 }
+            }
+        }
+        if preview.columns > 1 && preview.column_rule {
+            let n = preview.columns as usize;
+            let gap = preview.column_gap;
+            let col_w = ((preview.paper_w - preview.margin_left - preview.margin_right)
+                - gap * (n as f32 - 1.0))
+                / n as f32;
+            let y0 = paper.top() + preview.margin_top * scale;
+            let y1 = paper.bottom() - (preview.margin_bottom + FOOTER) * scale;
+            for k in 1..n {
+                let rx = preview.margin_left + k as f32 * (col_w + gap) - gap * 0.5;
+                let px = paper.left() + rx * scale;
+                clip.line_segment(
+                    [Pos2::new(px, y0), Pos2::new(px, y1)],
+                    Stroke::new((0.5 * scale).max(0.5), pal.paper_dim),
+                );
             }
         }
         // Footnote separator rule and footnote lines (delicate 0.4pt hairline).
@@ -3291,5 +3366,77 @@ mod tests {
         let prev = build_for_test(&d);
         let first = prev.pages[0].text_lines().next().unwrap();
         assert!(!first.justify, "pathological river line should not stretch");
+    }
+
+    #[test]
+    fn outline_labels_render_as_numbered_prefixes_in_preview() {
+        let mut d = Doc::from_plain(
+            "OUT.ODT",
+            "Introduction\nSecond\nDetail\nEnd\n",
+        );
+        d.paras[0].outline = 1;
+        d.paras[1].outline = 1;
+        d.paras[2].outline = 2;
+        d.paras[3].outline = 3;
+        let prev = build_for_test(&d);
+        let line_text = |para: usize| -> String {
+            prev.pages[0]
+                .text_lines()
+                .find(|l| l.para == para)
+                .map(|l| l.runs.iter().map(|r| r.text.as_str()).collect::<String>())
+                .unwrap_or_default()
+        };
+        assert!(line_text(0).starts_with("1. Introduction"), "{}", line_text(0));
+        assert!(line_text(1).starts_with("2. Second"), "{}", line_text(1));
+        assert!(line_text(2).starts_with("a. Detail"), "{}", line_text(2));
+        assert!(line_text(3).starts_with("i. End"), "{}", line_text(3));
+        let l0 = prev.pages[0].text_lines().find(|l| l.para == 0).unwrap();
+        let l1 = prev.pages[0].text_lines().find(|l| l.para == 1).unwrap();
+        let l2 = prev.pages[0].text_lines().find(|l| l.para == 2).unwrap();
+        assert!(l2.indent > l1.indent, "nested outline should indent further");
+        assert!(l0.indent >= 0.0);
+    }
+
+    #[test]
+    fn newspaper_columns_flow_side_by_side_and_honour_column_breaks() {
+        let mut d = Doc::new("COL.ODT");
+        d.columns = 2;
+        d.column_rule = true;
+        d.insert_text("First column", Style::default());
+        d.cursor = Pos::new(0, d.paras[0].chars.len());
+        d.split_paragraph();
+        d.paras[1].column_break = true;
+        d.cursor = Pos::new(1, 0);
+        d.insert_text("Second column", Style::default());
+        let prev = build_for_test(&d);
+        assert_eq!(prev.columns, 2);
+        assert!(prev.column_rule);
+        let lines: Vec<_> = prev.pages[0].text_lines().collect();
+        assert_eq!(lines.len(), 2);
+        assert!((lines[0].x).abs() < 0.01);
+        assert!(lines[1].x > 100.0, "column break should move to column 2");
+        assert!(lines[0].flow_w < prev.paper_w * 0.6);
+
+        // Without a column break, long content wraps down column 1 then into column 2.
+        let mut many = Doc::from_plain("MANY.ODT", "");
+        many.paras.clear();
+        for i in 0..90 {
+            many.paras.push(model::Para {
+                chars: format!("Line {i} with a few words")
+                    .chars()
+                    .map(|c| Ch { c, style: Style::default() })
+                    .collect(),
+                ..Default::default()
+            });
+        }
+        many.columns = 2;
+        let p2 = build_for_test(&many);
+        let mut xs: Vec<f32> = p2.pages[0]
+            .text_lines()
+            .map(|l| l.x)
+            .collect();
+        xs.sort_by(|a, b| a.partial_cmp(b).unwrap());
+        xs.dedup_by(|a, b| (*a - *b).abs() < 0.5);
+        assert!(xs.len() >= 2 && xs[0] < 1.0 && xs[1] > 100.0, "columns x: {xs:?}");
     }
 }

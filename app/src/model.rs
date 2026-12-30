@@ -975,6 +975,12 @@ pub struct Para {
     pub space_after: u8,
     pub style_name: Option<String>,
     pub table: Option<Table>,
+    /// Auto-numbered outline level (0 = none, 1..=3).
+    pub outline: u8,
+    /// Start the next newspaper column before this paragraph.
+    pub column_break: bool,
+    /// Generated Table of Contents role (0 = normal, 1 = title, 2..=4 = entry level 1..=3).
+    pub toc: u8,
 }
 
 impl Default for Para {
@@ -988,19 +994,14 @@ impl Default for Para {
             space_after: 0,
             style_name: None,
             table: None,
+            outline: 0,
+            column_break: false,
+            toc: 0,
         }
     }
 }
 
 impl Para {
-    pub fn line_indent(&self, start: usize) -> u16 {
-        if start == 0 {
-            self.indent
-        } else {
-            self.indent.saturating_add(self.hanging)
-        }
-    }
-
     pub fn text(&self) -> String {
         if let Some(table) = &self.table {
             let mut out = String::new();
@@ -1312,6 +1313,8 @@ struct Snap {
     footnotes: Vec<Footnote>,
     next_footnote_id: u32,
     tab_stops: Vec<TabStop>,
+    columns: u8,
+    column_rule: bool,
     styles: Vec<DocStyle>,
     header_a: HeaderFooter,
     header_b: HeaderFooter,
@@ -1348,6 +1351,10 @@ pub struct Doc {
     pub suppress_footer_first: bool,
     pub page_numbering: PageNumbering,
     pub tab_stops: Vec<TabStop>,
+    /// Newspaper column count (1..=4) for Print Preview and PDF export.
+    pub columns: u8,
+    /// Draw vertical rules between newspaper columns.
+    pub column_rule: bool,
     pub footnotes: Vec<Footnote>,
     pub next_footnote_id: u32,
     pub footnote_opts: FootnoteOptions,
@@ -1383,6 +1390,8 @@ impl Doc {
             suppress_footer_first: false,
             page_numbering: PageNumbering::default(),
             tab_stops: default_tab_stops(),
+            columns: 1,
+            column_rule: false,
             footnotes: Vec::new(),
             next_footnote_id: 1,
             footnote_opts: FootnoteOptions::default(),
@@ -1573,6 +1582,15 @@ impl Doc {
                     }
                     if suppress {
                         d.suppress_footer_first = true;
+                    }
+                }
+                text = tail;
+            } else if let Some(spec) = raw_line.strip_prefix("\\#COLUMNS ") {
+                for tok in spec.split_whitespace() {
+                    if let Some(v) = tok.strip_prefix("rule=") {
+                        d.column_rule = v == "1";
+                    } else if let Ok(n) = tok.parse::<u8>() {
+                        d.columns = n.clamp(1, 4);
                     }
                 }
                 text = tail;
@@ -1768,7 +1786,7 @@ impl Doc {
                             if cl == "\\#ROW" || cl == "\\#ENDTABLE" {
                                 break;
                             }
-                            let (chars, align, _, _, _, _, _) = parse_styled_line(cl, true);
+                            let (chars, align, _, _, _, _, _, _, _, _) = parse_styled_line(cl, true);
                             row_cells.push(TableCell { chars, align });
                             idx += 1;
                         }
@@ -1789,10 +1807,6 @@ impl Doc {
                     chars: Vec::new(),
                     align: Align::Left,
                     page_break,
-                    indent: 0,
-                    hanging: 0,
-                    space_after: 0,
-                    style_name: None,
                     table: Some(Table {
                         cols,
                         col_widths,
@@ -1800,12 +1814,23 @@ impl Doc {
                         borders,
                         header_rule,
                     }),
+                    ..Default::default()
                 });
                 continue;
             }
 
-            let (chars, align, page_break, indent, hanging, space_after, style_name) =
-                parse_styled_line(line, false);
+            let (
+                chars,
+                align,
+                page_break,
+                indent,
+                hanging,
+                space_after,
+                style_name,
+                outline,
+                column_break,
+                toc,
+            ) = parse_styled_line(line, false);
             d.paras.push(Para {
                 chars,
                 align,
@@ -1815,6 +1840,9 @@ impl Doc {
                 space_after,
                 style_name,
                 table: None,
+                outline,
+                column_break,
+                toc,
             });
             idx += 1;
         }
@@ -1897,6 +1925,13 @@ impl Doc {
                     .join(" ");
                 out.push_str(&format!("\\#TABS {}\n", list));
             }
+        }
+        if self.columns != 1 || self.column_rule {
+            out.push_str(&format!(
+                "\\#COLUMNS {} rule={}\n",
+                self.columns,
+                if self.column_rule { 1 } else { 0 }
+            ));
         }
         let any_styled_para = self.paras.iter().any(|p| p.style_name.is_some());
         if self.styles != DocStyle::defaults() || any_styled_para {
@@ -1982,6 +2017,9 @@ impl Doc {
                             0,
                             None,
                             true,
+                            0,
+                            false,
+                            0,
                         ));
                         out.push('\n');
                     }
@@ -1997,6 +2035,9 @@ impl Doc {
                     p.space_after,
                     p.style_name.as_deref(),
                     false,
+                    p.outline,
+                    p.column_break,
+                    p.toc,
                 ));
                 out.push('\n');
             }
@@ -2157,6 +2198,8 @@ impl Doc {
             footnotes: self.footnotes.clone(),
             next_footnote_id: self.next_footnote_id,
             tab_stops: self.tab_stops.clone(),
+            columns: self.columns,
+            column_rule: self.column_rule,
             styles: self.styles.clone(),
             header_a: self.header_a.clone(),
             header_b: self.header_b.clone(),
@@ -2183,6 +2226,8 @@ impl Doc {
         self.suppress_header_first = s.suppress_header_first;
         self.suppress_footer_first = s.suppress_footer_first;
         self.page_numbering = s.page_numbering;
+        self.columns = s.columns;
+        self.column_rule = s.column_rule;
         self.footnote_opts = s.footnote_opts;
     }
 
@@ -2671,6 +2716,12 @@ impl Doc {
                     if at_para_start && self.paras[p].style_name.is_none() && only.style_name.is_some() {
                         self.paras[p].style_name = only.style_name;
                     }
+                    if at_para_start && self.paras[p].outline == 0 && only.outline > 0 {
+                        self.paras[p].outline = only.outline;
+                    }
+                    if at_para_start && only.column_break {
+                        self.paras[p].column_break = true;
+                    }
                     let inserted = only.chars.len();
                     self.paras[p].chars.append(&mut only.chars);
                     self.paras[p].chars.extend(tail);
@@ -2817,6 +2868,7 @@ impl Doc {
         } else {
             None
         };
+        let outline = self.paras[p].outline;
         self.paras.insert(
             p + 1,
             Para {
@@ -2828,6 +2880,9 @@ impl Doc {
                 space_after: 0,
                 style_name: next_style_name,
                 table: None,
+                outline,
+                column_break: false,
+                toc: 0,
             },
         );
         self.cursor = Pos::new(p + 1, 0);
@@ -3207,6 +3262,238 @@ impl Doc {
             .and_then(|n| self.find_style(n))
             .map(|st| st.page_break_before)
             .unwrap_or(false)
+    }
+
+    /// Generated outline labels for every paragraph (0 = none, 1..=3 = level).
+    /// Level 1 uses `1.`, level 2 `a.`, level 3 `i.`; lower levels reset
+    /// automatically when an upper level advances.
+    pub fn outline_labels(&self) -> Vec<Option<(u8, String)>> {
+        let mut counters = [0usize; 3];
+        let mut out = Vec::with_capacity(self.paras.len());
+        for p in &self.paras {
+            let level = p.outline as usize;
+            if !(1..=3).contains(&level) {
+                out.push(None);
+                continue;
+            }
+            counters[level - 1] += 1;
+            for c in &mut counters[level..] {
+                *c = 0;
+            }
+            let label = match level {
+                1 => format!("{}.", counters[0]),
+                2 => format!("{}.", format_page_num(counters[1], PageNumStyle::LowerAlpha)),
+                _ => format!("{}.", format_page_num(counters[2], PageNumStyle::LowerRoman)),
+            };
+            out.push(Some((level as u8, label)));
+        }
+        out
+    }
+
+    pub fn outline_label_at(&self, p: usize) -> Option<(u8, String)> {
+        if self.paras.get(p).is_none_or(|para| para.outline == 0 || para.outline > 3) {
+            return None;
+        }
+        let mut counters = [0usize; 3];
+        let mut found = None;
+        for (i, para) in self.paras.iter().enumerate().take(p + 1) {
+            let level = para.outline as usize;
+            if !(1..=3).contains(&level) {
+                continue;
+            }
+            counters[level - 1] += 1;
+            for c in &mut counters[level..] {
+                *c = 0;
+            }
+            if i == p {
+                let label = match level {
+                    1 => format!("{}.", counters[0]),
+                    2 => format!("{}.", format_page_num(counters[1], PageNumStyle::LowerAlpha)),
+                    _ => format!("{}.", format_page_num(counters[2], PageNumStyle::LowerRoman)),
+                };
+                found = Some((level as u8, label));
+            }
+        }
+        found
+    }
+
+    /// Extra character cells occupied by the generated outline prefix.
+    pub fn outline_prefix_cols(&self, p: usize) -> u16 {
+        match self.outline_label_at(p) {
+            Some((level, label)) => {
+                ((level.saturating_sub(1)) as u16) * 2
+                    + label.chars().count() as u16
+                    + 1
+            }
+            None => 0,
+        }
+    }
+
+    /// Screen indentation including any generated outline label prefix.
+    pub fn display_indent(&self, p: usize) -> u16 {
+        self.effective_indent(p).saturating_add(self.outline_prefix_cols(p))
+    }
+
+    /// Heading candidates for a generated Table of Contents, in document order,
+    /// as `(paragraph_index, level, display_text)`.
+    pub fn toc_headings(&self) -> Vec<(usize, u8, String)> {
+        let labels = self.outline_labels();
+        let mut out = Vec::new();
+        for (i, p) in self.paras.iter().enumerate() {
+            if p.table.is_some() || p.toc != 0 {
+                continue;
+            }
+            let level = if (1..=3).contains(&p.outline) {
+                p.outline
+            } else {
+                match p.style_name.as_deref() {
+                    Some("Heading 1") => 1,
+                    Some("Heading 2") => 2,
+                    Some("Heading 3") => 3,
+                    _ => continue,
+                }
+            };
+            let mut text = String::new();
+            if let Some((_, lbl)) = &labels[i] {
+                text.push_str(lbl);
+                text.push(' ');
+            }
+            text.push_str(&p.text().replace('\t', " "));
+            let text = text.trim_end().to_string();
+            if !text.is_empty() {
+                out.push((i, level, text));
+            }
+        }
+        out
+    }
+
+    /// Removes any existing generated Table of Contents paragraphs and returns
+    /// the paragraph index where the block used to sit.
+    pub fn remove_toc(&mut self) -> Option<usize> {
+        let first = self.paras.iter().position(|p| p.toc != 0)?;
+        self.paras.retain(|p| p.toc == 0);
+        if self.paras.is_empty() {
+            self.paras.push(Para::default());
+        }
+        Some(first.min(self.paras.len().saturating_sub(1)))
+    }
+
+    /// Ensures a right-aligned dotted tab stop sits at the right margin for
+    /// generated Table of Contents entries.
+    pub fn ensure_toc_tab_stop(&mut self) {
+        let (w, _) = self.page_dimensions();
+        let usable_in = ((w - (self.margins.left + self.margins.right) * 72.0).max(72.0) / 72.0)
+            .clamp(0.5, 13.5);
+        self.tab_stops
+            .retain(|t| (t.pos_in - usable_in).abs() > 0.02);
+        self.tab_stops.push(TabStop {
+            pos_in: usable_in,
+            kind: TabKind::Right,
+            leader: TabLeader::Dots,
+        });
+        self.tab_stops.sort_by(|a, b| {
+            a.pos_in
+                .partial_cmp(&b.pos_in)
+                .unwrap_or(std::cmp::Ordering::Equal)
+        });
+    }
+
+    /// Inserts generated TOC placeholder paragraphs at `at`. Returns
+    /// `(entry_paragraph_indices, heading_paragraph_indices_after_insert)`.
+    pub fn insert_toc_block(
+        &mut self,
+        title: &str,
+        headings: &[(usize, u8, String)],
+        at: usize,
+    ) -> (Vec<usize>, Vec<usize>) {
+        let at = at.min(self.paras.len());
+        let mut block: Vec<Para> = Vec::with_capacity(headings.len() + 1);
+        let title_chars: Vec<Ch> = title
+            .chars()
+            .map(|c| Ch {
+                c,
+                style: Style::default(),
+            })
+            .collect();
+        block.push(Para {
+            chars: title_chars,
+            style_name: Some("Heading 1".to_string()),
+            toc: 1,
+            space_after: 2,
+            ..Default::default()
+        });
+        for (_, level, text) in headings {
+            let mut chars: Vec<Ch> = Vec::new();
+            for _ in 0..((*level as usize).saturating_sub(1) * 3) {
+                chars.push(Ch {
+                    c: ' ',
+                    style: Style::default(),
+                });
+            }
+            for c in text.chars() {
+                chars.push(Ch {
+                    c,
+                    style: Style::default(),
+                });
+            }
+            chars.push(Ch {
+                c: '\t',
+                style: Style::default(),
+            });
+            chars.push(Ch {
+                c: '0',
+                style: Style::default(),
+            });
+            block.push(Para {
+                chars,
+                toc: 2 + level.saturating_sub(1).min(2),
+                ..Default::default()
+            });
+        }
+        let block_len = block.len();
+        let entry_indices: Vec<usize> = (at + 1..at + block_len).collect();
+        let heading_indices = headings
+            .iter()
+            .map(|(idx, _, _)| if *idx >= at { *idx + block_len } else { *idx })
+            .collect();
+        self.paras.splice(at..at, block);
+        self.dirty = true;
+        (entry_indices, heading_indices)
+    }
+
+    /// Fills the page number of a generated TOC entry paragraph.
+    pub fn set_toc_page(&mut self, para_idx: usize, page: usize) {
+        let Some(p) = self.paras.get_mut(para_idx) else {
+            return;
+        };
+        if p.toc < 2 {
+            return;
+        }
+        let Some(tab) = p.chars.iter().rposition(|c| c.c == '\t') else {
+            return;
+        };
+        p.chars.truncate(tab + 1);
+        for c in page.to_string().chars() {
+            p.chars.push(Ch {
+                c,
+                style: Style::default(),
+            });
+        }
+    }
+
+    pub fn insert_column_break(&mut self) {
+        if self.block.is_some() {
+            self.delete_block();
+        }
+        if self.is_in_table() {
+            self.paras[self.cursor.p].column_break = true;
+        } else if self.cursor.c == 0 {
+            self.paras[self.cursor.p].column_break = true;
+        } else {
+            self.split_paragraph();
+            self.paras[self.cursor.p].column_break = true;
+        }
+        self.dirty = true;
     }
 
     pub fn apply_style(&mut self, name: &str) {
@@ -3993,13 +4280,19 @@ fn revert_style_boundary(chars: &mut [Ch], start: usize, from_style: Style, to_s
     false
 }
 
-fn parse_styled_line(line: &str, decode_newline: bool) -> (Vec<Ch>, Align, bool, u16, u16, u8, Option<String>) {
+fn parse_styled_line(
+    line: &str,
+    decode_newline: bool,
+) -> (Vec<Ch>, Align, bool, u16, u16, u8, Option<String>, u8, bool, u8) {
     let mut align = Align::Left;
     let mut page_break = false;
     let mut indent = 0u16;
     let mut hanging = 0u16;
     let mut space_after = 0u8;
     let mut style_name: Option<String> = None;
+    let mut outline = 0u8;
+    let mut column_break = false;
+    let mut toc = 0u8;
     let mut style = Style::default();
     let mut chars: Vec<Ch> = Vec::new();
     let mut it = line.chars().peekable();
@@ -4064,6 +4357,33 @@ fn parse_styled_line(line: &str, decode_newline: bool) -> (Vec<Ch>, Align, bool,
             Some('L') => align = Align::Left,
             Some('J') => align = Align::Full,
             Some('P') => page_break = true,
+            Some('Q') => column_break = true,
+            Some('O') => {
+                if it.peek() == Some(&'{') {
+                    it.next();
+                    let mut val = String::new();
+                    while let Some(ch) = it.next() {
+                        if ch == '}' {
+                            break;
+                        }
+                        val.push(ch);
+                    }
+                    outline = val.parse::<u8>().unwrap_or(0).min(3);
+                }
+            }
+            Some('Z') => {
+                if it.peek() == Some(&'{') {
+                    it.next();
+                    let mut val = String::new();
+                    while let Some(ch) = it.next() {
+                        if ch == '}' {
+                            break;
+                        }
+                        val.push(ch);
+                    }
+                    toc = val.parse::<u8>().unwrap_or(0).min(4);
+                }
+            }
             Some('N') if decode_newline => chars.push(Ch { c: '\n', style }),
             Some('F') => {
                 if it.peek() == Some(&'{') {
@@ -4155,7 +4475,18 @@ fn parse_styled_line(line: &str, decode_newline: bool) -> (Vec<Ch>, Align, bool,
             None => chars.push(Ch { c: '\\', style }),
         }
     }
-    (chars, align, page_break, indent, hanging, space_after, style_name)
+    (
+        chars,
+        align,
+        page_break,
+        indent,
+        hanging,
+        space_after,
+        style_name,
+        outline,
+        column_break,
+        toc,
+    )
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -4168,10 +4499,22 @@ fn format_styled_line(
     space_after: u8,
     style_name: Option<&str>,
     encode_newline: bool,
+    outline: u8,
+    column_break: bool,
+    toc: u8,
 ) -> String {
     let mut line = String::new();
     if page_break {
         line.push_str("\\P");
+    }
+    if column_break {
+        line.push_str("\\Q");
+    }
+    if outline > 0 {
+        line.push_str(&format!("\\O{{{}}}", outline.min(3)));
+    }
+    if toc > 0 {
+        line.push_str(&format!("\\Z{{{}}}", toc.min(4)));
     }
     if let Some(name) = style_name {
         line.push_str(&format!("\\Y{{{}}}", name));
@@ -4751,5 +5094,123 @@ mod tests {
         d.apply_style("Chapter Head");
         assert!(d.delete_style("Chapter Head"));
         assert_eq!(d.paras[0].style_name, None);
+    }
+
+    #[test]
+    fn outline_numbering_renumbers_inherits_and_round_trips() {
+        let mut d = Doc::from_plain("OUT.WPD", "One\nSub\nSub two\nTwo\nNew sub\nDeep\n");
+        d.paras[0].outline = 1;
+        d.paras[1].outline = 2;
+        d.paras[2].outline = 2;
+        d.paras[3].outline = 1;
+        d.paras[4].outline = 2;
+        d.paras[5].outline = 3;
+        let labels = d.outline_labels();
+        let texts: Vec<_> = labels
+            .iter()
+            .map(|l| l.as_ref().map(|(_, s)| s.as_str()))
+            .collect();
+        assert_eq!(
+            texts,
+            vec![
+                Some("1."),
+                Some("a."),
+                Some("b."),
+                Some("2."),
+                Some("a."),
+                Some("i.")
+            ]
+        );
+        assert!(d.display_indent(0) > d.effective_indent(0));
+
+        d.columns = 2;
+        d.column_rule = true;
+        d.paras[3].column_break = true;
+        d.paras[1].toc = 2;
+        let saved = d.to_markup();
+        assert!(saved.contains("\\#COLUMNS 2 rule=1"), "{saved}");
+        assert!(saved.contains("\\O{1}"), "{saved}");
+        assert!(saved.contains("\\O{2}"), "{saved}");
+        assert!(saved.contains("\\O{3}"), "{saved}");
+        assert!(saved.contains("\\Q"), "{saved}");
+        assert!(saved.contains("\\Z{2}"), "{saved}");
+        let back = Doc::from_markup("OUT.WPD", &saved);
+        assert_eq!(back.columns, 2);
+        assert!(back.column_rule);
+        assert_eq!(back.paras[0].outline, 1);
+        assert_eq!(back.paras[5].outline, 3);
+        assert!(back.paras[3].column_break);
+        assert_eq!(back.paras[1].toc, 2);
+        assert_eq!(back.to_markup(), saved);
+    }
+
+    #[test]
+    fn outline_continues_on_enter_and_renumbers_after_insert() {
+        let mut d = Doc::from_plain("OUT.WPD", "First\nSecond\n");
+        d.paras[0].outline = 1;
+        d.paras[1].outline = 1;
+        d.cursor = Pos::new(0, d.paras[0].chars.len());
+        d.split_paragraph();
+        assert_eq!(d.paras[1].outline, 1, "Enter inherits outline level");
+        d.cursor = Pos::new(1, 0);
+        d.insert_text("Inserted", Style::default());
+        let labels: Vec<String> = d
+            .outline_labels()
+            .into_iter()
+            .flatten()
+            .map(|(_, s)| s)
+            .collect();
+        assert_eq!(labels, vec!["1.", "2.", "3."]);
+        d.cursor = Pos::new(1, 0);
+        d.insert_column_break();
+        assert!(d.paras[1].column_break);
+    }
+
+    #[test]
+    fn toc_insert_update_removes_entries_and_round_trips() {
+        let mut d = Doc::from_plain(
+            "TOC.ODT",
+            "Introduction\nBody text.\nDetails\nMore body.\n",
+        );
+        d.paras[0].style_name = Some("Heading 1".into());
+        d.paras[2].style_name = Some("Heading 2".into());
+        let headings = d.toc_headings();
+        assert_eq!(headings.len(), 2);
+        assert_eq!(headings[0].1, 1);
+        assert_eq!(headings[1].1, 2);
+        assert_eq!(headings[1].2, "Details");
+
+        d.ensure_toc_tab_stop();
+        assert!(d.tab_stops.iter().any(|t| {
+            (t.pos_in - 6.5).abs() < 0.02 && t.kind == TabKind::Right && t.leader == TabLeader::Dots
+        }));
+        let (entries, heading_indices) = d.insert_toc_block("Contents", &headings, 0);
+        assert_eq!(entries.len(), 2);
+        assert_eq!(d.paras[0].text(), "Contents");
+        assert_eq!(d.paras[0].toc, 1);
+        assert_eq!(d.paras[1].toc, 2);
+        assert_eq!(d.paras[2].toc, 3);
+        assert!(d.paras[1].text().contains('\t'));
+        assert!(d.paras[1].text().starts_with("Introduction\t"));
+        assert_eq!(heading_indices, vec![3, 5]);
+        d.set_toc_page(entries[0], 1);
+        d.set_toc_page(entries[1], 2);
+        assert!(d.paras[1].text().ends_with("\t1"));
+        assert!(d.paras[2].text().ends_with("\t2"));
+
+        let removed_at = d.remove_toc();
+        assert_eq!(removed_at, Some(0));
+        assert!(d.paras.iter().all(|p| p.toc == 0));
+        assert_eq!(d.toc_headings().len(), 2);
+
+        // Round-trip TOC paragraphs in the internal format.
+        let headings2 = d.toc_headings();
+        let (entries2, _) = d.insert_toc_block("Contents", &headings2, 0);
+        d.set_toc_page(entries2[0], 1);
+        let saved = d.to_markup();
+        let back = Doc::from_markup("TOC.ODT", &saved);
+        assert_eq!(back.paras[0].toc, 1);
+        assert_eq!(back.paras[1].toc, 2);
+        assert!(back.paras[1].text().ends_with("\t1"));
     }
 }

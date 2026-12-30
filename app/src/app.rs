@@ -3,6 +3,7 @@
 
 use crate::chrome;
 use crate::dict::{self, Dictionary, Miss};
+use crate::macros::{self, Macro, MacroEvent};
 use crate::model::{
     self, Align, Ch, Doc, DocStyle, FootnoteRule, HeaderFooterPages, PageNumPos, PageNumStyle,
     Pos, Style, TabKind, TabLeader, TabStop, Table,
@@ -95,6 +96,13 @@ pub enum Cmd {
     WordRight,
     TableCreate,
     TableEdit,
+    Outline(u8),
+    Columns,
+    ColumnBreak,
+    TableOfContents,
+    MacroRecord,
+    MacroStop,
+    MacroPlay,
 }
 
 struct MenuItem {
@@ -134,6 +142,32 @@ fn item(label: &'static str, hotkey: usize, shortcut: &'static str, cmd: Cmd) ->
         shortcut,
         cmd,
     })
+}
+
+fn find_command_title(menus: &[MenuDef], cmd: Cmd) -> Option<String> {
+    for menu in menus {
+        for row in &menu.rows {
+            if let Row::Item(it) = row {
+                if it.cmd == cmd {
+                    return Some(it.label.to_string());
+                }
+            }
+        }
+    }
+    None
+}
+
+fn find_cmd_by_title(menus: &[MenuDef], title: &str) -> Option<Cmd> {
+    for menu in menus {
+        for row in &menu.rows {
+            if let Row::Item(it) = row {
+                if it.label == title {
+                    return Some(it.cmd);
+                }
+            }
+        }
+    }
+    None
 }
 
 fn key_to_ascii_letter(key: Key) -> Option<char> {
@@ -249,6 +283,15 @@ fn menus() -> Vec<MenuDef> {
                 item("Flush Right", 0, "Alt+F6", Cmd::FlushRight),
                 item("Align Left", 0, "", Cmd::AlignLeft),
                 Row::Sep,
+                item("Outline 1", 3, "", Cmd::Outline(1)),
+                item("Outline 2", 8, "", Cmd::Outline(2)),
+                item("Outline 3", 8, "", Cmd::Outline(3)),
+                item("Outline Clear", 12, "", Cmd::Outline(0)),
+                Row::Sep,
+                item("Columns...", 4, "", Cmd::Columns),
+                item("Column Break", 11, "", Cmd::ColumnBreak),
+                item("Table of Contents...", 4, "", Cmd::TableOfContents),
+                Row::Sep,
                 item("Tab Set...", 0, "", Cmd::TabSet),
                 item("Headers / Footers...", 0, "", Cmd::HeaderFooter),
                 item("Page Numbering...", 0, "", Cmd::PageNumbering),
@@ -275,6 +318,10 @@ fn menus() -> Vec<MenuDef> {
                 item("Insert Date", 7, "Shift+F5", Cmd::Date),
                 item("Insert Time", 8, "", Cmd::Time),
                 item("Word Count", 5, "", Cmd::WordCount),
+                Row::Sep,
+                item("Record Macro...", 4, "Ctrl+F10", Cmd::MacroRecord),
+                item("Stop Recording", 3, "", Cmd::MacroStop),
+                item("Play Macro...", 1, "Ctrl+F11", Cmd::MacroPlay),
             ],
         },
         MenuDef {
@@ -343,6 +390,7 @@ enum PromptKind {
     PrintPdf,
     DocFolder,
     GoToPage,
+    MacroName,
 }
 
 #[derive(Clone)]
@@ -528,6 +576,16 @@ struct StylesState {
     mode: StylesMode,
 }
 
+struct TocState {
+    title: String,
+}
+
+struct MacroState {
+    names: Vec<String>,
+    sel: usize,
+    message: String,
+}
+
 enum Overlay {
     None,
     Splash,
@@ -552,6 +610,9 @@ enum Overlay {
     TabSet(TabSetState),
     Footnote(FootnoteState),
     Styles(StylesState),
+    Columns(usize),
+    TableOfContents(TocState),
+    Macros(MacroState),
     ConfirmExit(usize),
 }
 
@@ -581,6 +642,9 @@ enum UiMode {
     TabSet,
     Footnote,
     Styles,
+    Columns,
+    TableOfContents,
+    Macros,
     ConfirmExit,
 }
 
@@ -666,6 +730,7 @@ fn table_col_offsets(col_chars: &[usize]) -> Vec<(usize, usize, usize)> {
 
 fn layout_doc(doc: &Doc, cols: usize) -> Vec<VLine> {
     let mut out = Vec::new();
+    let outline_labels = doc.outline_labels();
     for (pi, p) in doc.paras.iter().enumerate() {
         if let Some(table) = &p.table {
             let col_chars = table_col_chars(table, cols);
@@ -706,7 +771,16 @@ fn layout_doc(doc: &Doc, cols: usize) -> Vec<VLine> {
                 kind: VLineKind::TableBottom,
             });
         } else {
-            let eff_indent = doc.effective_indent(pi);
+            let extra = outline_labels
+                .get(pi)
+                .and_then(|l| l.as_ref())
+                .map(|(lvl, lbl)| {
+                    ((lvl.saturating_sub(1)) as u16) * 2
+                        + lbl.chars().count() as u16
+                        + 1
+                })
+                .unwrap_or(0);
+            let eff_indent = doc.effective_indent(pi).saturating_add(extra);
             for (start, end) in crate::model::wrap_ranges_with_tabs(
                 &p.chars,
                 eff_indent,
@@ -1184,6 +1258,8 @@ pub struct App {
     goal_col: Option<usize>,
     sel_anchor: Option<Pos>,
     clipboard: String,
+    recording_macro: Option<Macro>,
+    in_key_dispatch: bool,
     last_autosave: Instant,
     pending_quit: bool,
     screenshot: Option<PathBuf>,
@@ -1337,6 +1413,8 @@ impl App {
             goal_col: None,
             sel_anchor: None,
             clipboard: String::new(),
+            recording_macro: None,
+            in_key_dispatch: false,
             last_autosave: Instant::now(),
             pending_quit: false,
             screenshot,
@@ -1550,6 +1628,9 @@ impl App {
             Overlay::TabSet(_) => UiMode::TabSet,
             Overlay::Footnote(_) => UiMode::Footnote,
             Overlay::Styles(_) => UiMode::Styles,
+            Overlay::Columns(_) => UiMode::Columns,
+            Overlay::TableOfContents(_) => UiMode::TableOfContents,
+            Overlay::Macros(_) => UiMode::Macros,
             Overlay::ConfirmExit(_) => UiMode::ConfirmExit,
         }
     }
@@ -1730,6 +1811,19 @@ impl App {
     // ----- commands ----------------------------------------------------
 
     fn exec(&mut self, cmd: Cmd, ctx: &egui::Context) {
+        if self.recording_macro.is_some()
+            && !self.in_key_dispatch
+            && !matches!(
+                cmd,
+                Cmd::MacroRecord | Cmd::MacroStop | Cmd::MacroPlay
+            )
+        {
+            if let Some(title) = find_command_title(&self.menus, cmd) {
+                if let Some(rec) = self.recording_macro.as_mut() {
+                    rec.events.push(MacroEvent::Command(title));
+                }
+            }
+        }
         self.menu = None;
         match cmd {
             Cmd::NewDoc => {
@@ -2056,7 +2150,150 @@ impl App {
                     self.flash("Place the cursor inside a table first");
                 }
             }
+            Cmd::Outline(level) => {
+                let level = level.min(3);
+                let doc = self.doc_mut();
+                doc.begin_action();
+                let (p0, p1) = if let Some((a, b)) = doc.selection() {
+                    (a.p, b.p.min(doc.paras.len().saturating_sub(1)))
+                } else {
+                    (doc.cursor.p, doc.cursor.p)
+                };
+                for p in p0..=p1 {
+                    if doc.paras[p].table.is_none() {
+                        doc.paras[p].outline = level;
+                    }
+                }
+                doc.dirty = true;
+                self.after_edit();
+                if level == 0 {
+                    self.flash("Outline numbering off");
+                } else {
+                    self.flash(format!("Outline level {}", level));
+                }
+            }
+            Cmd::Columns => {
+                self.doc_mut().begin_action();
+                self.overlay = Overlay::Columns(0);
+            }
+            Cmd::ColumnBreak => {
+                self.doc_mut().begin_action();
+                self.doc_mut().insert_column_break();
+                self.after_edit();
+                self.flash("Column break");
+            }
+            Cmd::TableOfContents => {
+                self.overlay = Overlay::TableOfContents(TocState {
+                    title: "Contents".to_string(),
+                });
+            }
+            Cmd::MacroRecord => {
+                if self.recording_macro.is_some() {
+                    self.stop_macro();
+                } else {
+                    self.prompt(PromptKind::MacroName, "Record macro as:", "");
+                }
+            }
+            Cmd::MacroStop => {
+                if self.recording_macro.is_some() {
+                    self.stop_macro();
+                } else {
+                    self.flash("No macro is being recorded");
+                }
+            }
+            Cmd::MacroPlay => self.open_macros(),
         }
+    }
+
+    fn stop_macro(&mut self) {
+        let Some(rec) = self.recording_macro.take() else {
+            return;
+        };
+        let count = rec.events.len();
+        match macros::save_macro(&self.cfg_dir, &rec) {
+            Ok(_) => self.flash(format!(
+                "Saved macro '{}' ({} steps)",
+                macros::sanitize_name(&rec.name).unwrap_or_else(|| rec.name.clone()),
+                count
+            )),
+            Err(e) => self.flash(e),
+        }
+    }
+
+    fn open_macros(&mut self) {
+        let names = macros::list_macros(&self.cfg_dir);
+        let message = if names.is_empty() {
+            "No saved macros yet - press R or Ctrl+F10 to record one".to_string()
+        } else {
+            format!("{} saved macro(s)", names.len())
+        };
+        self.overlay = Overlay::Macros(MacroState {
+            names,
+            sel: 0,
+            message,
+        });
+    }
+
+    fn play_macro(&mut self, ctx: &egui::Context, name: &str) {
+        let Some(record) = macros::load_macro(&self.cfg_dir, name) else {
+            self.flash(format!("Could not load macro '{}'", name));
+            return;
+        };
+        self.overlay = Overlay::None;
+        self.menu = None;
+        let mut ran = 0usize;
+        for event in record.events.iter().take(5000) {
+            if !matches!(self.overlay, Overlay::None) || self.menu.is_some() {
+                break;
+            }
+            match event {
+                MacroEvent::Text(t) => {
+                    let style = self.typing;
+                    self.doc_mut().begin_typing();
+                    if self.typeover {
+                        self.doc_mut().overwrite_text(t, style);
+                    } else {
+                        self.doc_mut().insert_text(t, style);
+                    }
+                    self.after_edit();
+                }
+                MacroEvent::Paste(t) => {
+                    self.paste_text(t, false);
+                }
+                MacroEvent::Key {
+                    key,
+                    ctrl,
+                    shift,
+                    alt,
+                } => {
+                    let Some(key) = macros::key_from_name(key) else {
+                        self.flash(format!("Unknown key in macro '{}'", name));
+                        return;
+                    };
+                    let mods = Modifiers {
+                        ctrl: *ctrl,
+                        command: *ctrl,
+                        shift: *shift,
+                        alt: *alt,
+                        ..Default::default()
+                    };
+                    self.handle_key(key, mods, false, ctx);
+                    if !matches!(self.overlay, Overlay::None) || self.menu.is_some() {
+                        break;
+                    }
+                }
+                MacroEvent::Command(title) => {
+                    if let Some(cmd) = find_cmd_by_title(&self.menus, title) {
+                        self.exec(cmd, ctx);
+                    }
+                    if !matches!(self.overlay, Overlay::None) || self.menu.is_some() {
+                        break;
+                    }
+                }
+            }
+            ran += 1;
+        }
+        self.flash(format!("Played macro '{}' ({} steps)", name, ran));
     }
 
     fn step_text_size(&mut self, larger: bool) {
@@ -3131,6 +3368,9 @@ impl App {
             UiMode::TabSet => self.handle_tab_set(&events),
             UiMode::Footnote => self.handle_footnote(&events),
             UiMode::Styles => self.handle_styles(&events),
+            UiMode::Columns => self.handle_columns(&events),
+            UiMode::TableOfContents => self.handle_toc(&events, ctx),
+            UiMode::Macros => self.handle_macros(&events, ctx),
             UiMode::ConfirmExit => self.handle_confirm(&events, ctx),
         }
     }
@@ -3217,6 +3457,11 @@ impl App {
             Cmd::Subscript => self.typing.subscript,
             Cmd::Strikeout => self.typing.strikeout,
             Cmd::SmallCaps => self.typing.small_caps,
+            Cmd::Outline(level) => doc
+                .paras
+                .get(doc.cursor.p)
+                .map(|p| p.outline == level)
+                .unwrap_or(false),
             _ => false,
         }
     }
@@ -3352,10 +3597,16 @@ impl App {
                         self.doc_mut().insert_text(t, style);
                     }
                     self.after_edit();
+                    if let Some(rec) = self.recording_macro.as_mut() {
+                        rec.events.push(MacroEvent::Text(t.clone()));
+                    }
                 }
                 egui::Event::Paste(t) => {
                     let plain = ctx.input(|i| i.modifiers.shift);
                     self.paste_text(t, plain);
+                    if let Some(rec) = self.recording_macro.as_mut() {
+                        rec.events.push(MacroEvent::Paste(t.clone()));
+                    }
                 }
                 egui::Event::Copy => self.copy_block(ctx),
                 egui::Event::Cut => {
@@ -3376,7 +3627,26 @@ impl App {
                     if has_paste_event && *key == Key::V && (modifiers.ctrl || modifiers.command) {
                         continue;
                     }
+                    let ctrl = modifiers.ctrl || modifiers.command;
+                    let plain_text_key =
+                        !ctrl && !modifiers.alt && macros::key_produces_text(*key);
+                    let recording = self.recording_macro.is_some()
+                        && !*repeat
+                        && !plain_text_key
+                        && !(ctrl && *key == Key::F10);
+                    if recording {
+                        if let Some(rec) = self.recording_macro.as_mut() {
+                            rec.events.push(MacroEvent::Key {
+                                key: macros::key_name(*key),
+                                ctrl,
+                                shift: modifiers.shift,
+                                alt: modifiers.alt,
+                            });
+                        }
+                    }
+                    self.in_key_dispatch = true;
                     self.handle_key(*key, *modifiers, *repeat, ctx);
+                    self.in_key_dispatch = false;
                     if self.menu.is_some() || !matches!(self.overlay, Overlay::None) {
                         break;
                     }
@@ -3516,10 +3786,22 @@ impl App {
                 return;
             }
             Key::F10 => {
-                if shift {
+                if ctrl || mods.command {
+                    if self.recording_macro.is_some() {
+                        self.stop_macro();
+                    } else {
+                        self.prompt(PromptKind::MacroName, "Record macro as:", "");
+                    }
+                } else if shift {
                     self.exec(Cmd::Open, ctx);
                 } else {
                     self.exec(Cmd::Save, ctx);
+                }
+                return;
+            }
+            Key::F11 => {
+                if ctrl || mods.command {
+                    self.exec(Cmd::MacroPlay, ctx);
                 }
                 return;
             }
@@ -3645,7 +3927,11 @@ impl App {
                     return;
                 }
                 Key::Enter => {
-                    self.exec(Cmd::PageBreak, ctx);
+                    if shift {
+                        self.exec(Cmd::ColumnBreak, ctx);
+                    } else {
+                        self.exec(Cmd::PageBreak, ctx);
+                    }
                     return;
                 }
                 _ => {}
@@ -3940,7 +4226,8 @@ impl App {
             VLineKind::Text { start, .. } => start,
             _ => 0,
         };
-        let screen_col = self.doc().paras[cur.p].line_indent(cur_start) as usize + col;
+        let cur_hang = if cur_start == 0 { 0 } else { self.doc().paras[cur.p].hanging };
+        let screen_col = self.doc().display_indent(cur.p) as usize + cur_hang as usize + col;
         let mut idx = target;
         while idx >= 0 && (idx as usize) < self.lines.len() {
             let candidate = self.lines[idx as usize];
@@ -3959,7 +4246,8 @@ impl App {
         let doc = self.doc();
         match l.kind {
             VLineKind::Text { start, end } => {
-                let indent = doc.paras[l.para].line_indent(start) as usize;
+                let hang = if start == 0 { 0 } else { doc.paras[l.para].hanging };
+                let indent = doc.display_indent(l.para).saturating_add(hang) as usize;
                 let rel = screen_col.saturating_sub(indent);
                 Some(Pos::new(l.para, (start + rel).min(end).max(start)))
             }
@@ -4154,6 +4442,20 @@ impl App {
                     self.flash("That folder does not exist");
                 }
             }
+            PromptKind::MacroName => {
+                if let Some(name) = macros::sanitize_name(&text) {
+                    self.recording_macro = Some(Macro {
+                        name: name.clone(),
+                        events: Vec::new(),
+                    });
+                    self.flash(format!(
+                        "Recording '{}' - Ctrl+F10 stops and saves",
+                        name
+                    ));
+                } else {
+                    self.flash("Enter a macro name");
+                }
+            }
             PromptKind::GoToPage => {
                 if let Ok(page) = text.parse::<usize>() {
                     let p = preview::build(ctx, self.doc(), &self.doc().name);
@@ -4170,6 +4472,210 @@ impl App {
                     self.flash(format!("Page {}", page));
                 }
             }
+        }
+    }
+
+    fn handle_columns(&mut self, events: &[egui::Event]) {
+        let mut close = false;
+        let mut delta = 0i32;
+        if let Overlay::Columns(sel) = &mut self.overlay {
+            for ev in events {
+                match ev {
+                    egui::Event::Key {
+                        key: Key::Escape | Key::Enter,
+                        pressed: true,
+                        ..
+                    } => close = true,
+                    egui::Event::Key {
+                        key: Key::ArrowUp,
+                        pressed: true,
+                        ..
+                    } => *sel = sel.saturating_sub(1),
+                    egui::Event::Key {
+                        key: Key::ArrowDown | Key::Tab,
+                        pressed: true,
+                        ..
+                    } => *sel = (*sel + 1).min(1),
+                    egui::Event::Key {
+                        key: Key::ArrowLeft | Key::Minus,
+                        pressed: true,
+                        ..
+                    } => delta = -1,
+                    egui::Event::Key {
+                        key: Key::ArrowRight | Key::Equals | Key::Plus | Key::Space,
+                        pressed: true,
+                        ..
+                    } => delta = 1,
+                    _ => {}
+                }
+            }
+            if delta != 0 {
+                let row = *sel;
+                if let Overlay::Columns(sel) = &mut self.overlay {
+                    *sel = row;
+                }
+                let doc = self.doc_mut();
+                match row {
+                    0 => {
+                        doc.columns = ((doc.columns as i32 + delta).clamp(1, 4)) as u8;
+                    }
+                    1 => doc.column_rule = !doc.column_rule,
+                    _ => {}
+                }
+                doc.dirty = true;
+            }
+        }
+        if close {
+            self.overlay = Overlay::None;
+        }
+    }
+
+    fn generate_toc(&mut self, ctx: &egui::Context, title: &str) {
+        match build_table_of_contents(self.doc_mut(), ctx, title) {
+            Ok((at, entries)) => {
+                self.set_cursor(Pos::new(at, 0), false);
+                self.after_edit();
+                self.flash(format!("Table of Contents: {} entries", entries));
+            }
+            Err(msg) => self.flash(msg),
+        }
+    }
+
+    fn handle_toc(&mut self, events: &[egui::Event], ctx: &egui::Context) {
+        let mut close = false;
+        let mut confirm = false;
+        if let Overlay::TableOfContents(st) = &mut self.overlay {
+            for ev in events {
+                match ev {
+                    egui::Event::Key {
+                        key: Key::Escape,
+                        pressed: true,
+                        ..
+                    } => close = true,
+                    egui::Event::Key {
+                        key: Key::Enter,
+                        pressed: true,
+                        ..
+                    } => confirm = true,
+                    egui::Event::Key {
+                        key: Key::Backspace,
+                        pressed: true,
+                        ..
+                    } => {
+                        if st.title.is_empty() {
+                            close = true;
+                        } else {
+                            st.title.pop();
+                        }
+                    }
+                    egui::Event::Text(t) => {
+                        for c in t.chars() {
+                            if !c.is_control() {
+                                st.title.push(c);
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+        if close {
+            self.overlay = Overlay::None;
+            return;
+        }
+        if confirm {
+            let title = match &self.overlay {
+                Overlay::TableOfContents(st) => st.title.clone(),
+                _ => "Contents".to_string(),
+            };
+            self.overlay = Overlay::None;
+            self.generate_toc(ctx, &title);
+        }
+    }
+
+    fn handle_macros(&mut self, events: &[egui::Event], ctx: &egui::Context) {
+        let mut close = false;
+        let mut play: Option<String> = None;
+        let mut record = false;
+        let mut delete = false;
+        if let Overlay::Macros(st) = &mut self.overlay {
+            for ev in events {
+                match ev {
+                    egui::Event::Key {
+                        key: Key::Escape,
+                        pressed: true,
+                        ..
+                    } => close = true,
+                    egui::Event::Key {
+                        key: Key::ArrowUp,
+                        pressed: true,
+                        ..
+                    } => st.sel = st.sel.saturating_sub(1),
+                    egui::Event::Key {
+                        key: Key::ArrowDown,
+                        pressed: true,
+                        ..
+                    } => {
+                        if !st.names.is_empty() {
+                            st.sel = (st.sel + 1).min(st.names.len() - 1);
+                        }
+                    }
+                    egui::Event::Key {
+                        key: Key::Enter,
+                        pressed: true,
+                        ..
+                    } => {
+                        play = st.names.get(st.sel).cloned();
+                    }
+                    egui::Event::Key {
+                        key: Key::Backspace | Key::Delete,
+                        pressed: true,
+                        ..
+                    } => delete = true,
+                    egui::Event::Text(t) => {
+                        let c = t.chars().next().unwrap_or(' ');
+                        if c.eq_ignore_ascii_case(&'r') {
+                            record = true;
+                        } else if c.eq_ignore_ascii_case(&'d') {
+                            delete = true;
+                        } else if c.eq_ignore_ascii_case(&'p') {
+                            play = st.names.get(st.sel).cloned();
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+        if delete {
+            let name = match &self.overlay {
+                Overlay::Macros(st) => st.names.get(st.sel).cloned(),
+                _ => None,
+            };
+            if let Some(name) = name {
+                macros::delete_macro(&self.cfg_dir, &name);
+                if let Overlay::Macros(st) = &mut self.overlay {
+                    st.names = macros::list_macros(&self.cfg_dir);
+                    st.sel = st.sel.min(st.names.len().saturating_sub(1));
+                    st.message = if st.names.is_empty() {
+                        "No saved macros yet - press R or Ctrl+F10 to record one".to_string()
+                    } else {
+                        format!("Deleted '{}'", name)
+                    };
+                }
+            }
+            return;
+        }
+        if record {
+            self.overlay = Overlay::None;
+            self.prompt(PromptKind::MacroName, "Record macro as:", "");
+            return;
+        }
+        if let Some(name) = play {
+            self.play_macro(ctx, &name);
+            return;
+        }
+        if close {
+            self.overlay = Overlay::None;
         }
     }
 
@@ -6576,6 +7082,9 @@ impl App {
                             | Overlay::TabSet(_)
                             | Overlay::Footnote(_)
                             | Overlay::Styles(_)
+                            | Overlay::Columns(_)
+                            | Overlay::TableOfContents(_)
+                            | Overlay::Macros(_)
                             | Overlay::ConfirmExit(_)
                     );
                     if !modal {
@@ -6729,6 +7238,36 @@ impl App {
                             &ui_pal,
                             st,
                             self.doc(),
+                            &mut acts,
+                        ),
+                        Overlay::Columns(sel) => draw_columns(
+                            ui,
+                            &painter,
+                            geo,
+                            m,
+                            &ui_pal,
+                            *sel,
+                            self.doc(),
+                            &mut acts,
+                        ),
+                        Overlay::TableOfContents(st) => draw_toc(
+                            ui,
+                            &painter,
+                            geo,
+                            m,
+                            &ui_pal,
+                            st,
+                            self.doc(),
+                            &mut acts,
+                        ),
+                        Overlay::Macros(st) => draw_macros(
+                            ui,
+                            &painter,
+                            geo,
+                            m,
+                            &ui_pal,
+                            st,
+                            self.recording_macro.as_ref(),
                             &mut acts,
                         ),
                         Overlay::ConfirmExit(_) => {
@@ -6933,7 +7472,7 @@ impl App {
 
     fn line_x(&self, para: usize, start: usize, end: usize, geo: &Geo, m: &Metrics, doc: &Doc) -> f32 {
         let p = &doc.paras[para];
-        let eff_ind = doc.effective_indent(para);
+        let eff_ind = doc.display_indent(para);
         let ind = if start == 0 {
             eff_ind
         } else {
@@ -7003,7 +7542,7 @@ impl App {
         let para_chars = &doc.paras[miss.p].chars;
         let has_tab = para_chars[start..end.min(para_chars.len())].iter().any(|c| c.c == '\t');
         let x = if has_tab {
-            let eff_ind = doc.effective_indent(miss.p);
+            let eff_ind = doc.display_indent(miss.p);
             let ind = if start == 0 {
                 eff_ind
             } else {
@@ -7270,11 +7809,43 @@ impl App {
                         );
                     }
 
+                if p.column_break && is_para_start {
+                    let ly = y + 1.0;
+                    let mut px = geo.text_x;
+                    let end = geo.text_x + geo.content_cols as f32 * m.char_w;
+                    while px < end {
+                        painter.line_segment(
+                            [Pos2::new(px, ly), Pos2::new((px + 2.0).min(end), ly)],
+                            Stroke::new(1.0_f32, pal.dim),
+                        );
+                        px += 5.0;
+                    }
+                    let cb_font = FontId::new(
+                        (m.size * 0.68).max(9.0),
+                        theme::mono_family(Style::default()),
+                    );
+                    let cb_sz = painter
+                        .layout_no_wrap(" Col Break ".to_owned(), cb_font.clone(), pal.dim)
+                        .size();
+                    let cb_rect = Rect::from_min_size(
+                        Pos2::new(end - cb_sz.x - 4.0, (ly - cb_sz.y * 0.5).max(top)),
+                        cb_sz,
+                    );
+                    painter.rect_filled(cb_rect, 0.0, pal.bg);
+                    painter.text(
+                        cb_rect.center(),
+                        Align2::CENTER_CENTER,
+                        " Col Break ",
+                        cb_font,
+                        pal.dim,
+                    );
+                }
+
                 match l.kind {
                     VLineKind::Text { start, end } => {
                         let x0 = self.line_x(l.para, start, end, geo, m, doc);
                         let para_base = doc.para_base_style(l.para);
-                        let eff_ind = doc.effective_indent(l.para);
+                        let eff_ind = doc.display_indent(l.para);
                         let line_ind = if start == 0 {
                             eff_ind
                         } else {
@@ -7289,6 +7860,19 @@ impl App {
                                 None
                             }
                         });
+                        if start == 0 {
+                            if let Some((_lvl, lbl)) = doc.outline_label_at(l.para) {
+                                let lbl_x =
+                                    x0 - (lbl.chars().count() as f32 + 1.0) * m.char_w;
+                                painter.text(
+                                    Pos2::new(lbl_x, y + m.text_dy),
+                                    Align2::LEFT_TOP,
+                                    lbl,
+                                    FontId::new(m.glyph, theme::mono_family(para_base)),
+                                    pal.fg,
+                                );
+                            }
+                        }
                         self.draw_styled_span(
                             painter,
                             &p.chars,
@@ -7705,7 +8289,7 @@ impl App {
                 let x0 = self.line_x(l.para, start, end, geo, m, doc);
                 let chars = &doc.paras[l.para].chars;
                 if chars[start..end.min(chars.len())].iter().any(|c| c.c == '\t') {
-                    let eff_ind = doc.effective_indent(l.para);
+                    let eff_ind = doc.display_indent(l.para);
                     let ind = if start == 0 {
                         eff_ind
                     } else {
@@ -7828,6 +8412,18 @@ impl App {
                 break_after: false,
             });
         }
+        if doc.columns != 1 || doc.column_rule {
+            chunks.push(CodeChunk {
+                text: format!(
+                    "[Cols:{}{}]",
+                    doc.columns.clamp(1, 4),
+                    if doc.column_rule { " Rule" } else { "" }
+                ),
+                kind: CodeKind::DocHeader,
+                pos: Pos::cell(usize::MAX, 0, 0, 0),
+                break_after: false,
+            });
+        }
         if let Some(last) = chunks.last_mut() {
             last.break_after = true;
         }
@@ -7893,6 +8489,34 @@ impl App {
                     break_after: true,
                 });
                 continue;
+            }
+            if p.column_break {
+                chunks.push(CodeChunk {
+                    text: "[Col Break]".to_string(),
+                    kind: CodeKind::Structural,
+                    pos: Pos::new(pi, 0),
+                    break_after: true,
+                });
+            }
+            if p.outline > 0 {
+                chunks.push(CodeChunk {
+                    text: format!("[Outline {}]", p.outline.min(3)),
+                    kind: CodeKind::Format,
+                    pos: Pos::new(pi, 0),
+                    break_after: false,
+                });
+            }
+            if p.toc > 0 {
+                chunks.push(CodeChunk {
+                    text: if p.toc == 1 {
+                        "[TOC Title]".to_string()
+                    } else {
+                        format!("[TOC Entry L{}]", (p.toc - 1).min(3))
+                    },
+                    kind: CodeKind::Structural,
+                    pos: Pos::new(pi, 0),
+                    break_after: false,
+                });
             }
             if let Some(sname) = &p.style_name {
                 chunks.push(CodeChunk {
@@ -8445,7 +9069,7 @@ impl App {
         let col = match line.kind {
             VLineKind::Text { start, end } => {
                 let p = &doc.paras[line.para];
-                let eff_ind = doc.effective_indent(line.para);
+                let eff_ind = doc.display_indent(line.para);
                 let ind = if start == 0 {
                     eff_ind
                 } else {
@@ -8578,6 +9202,22 @@ impl App {
         }
         if doc.has_block() {
             flags.push("Block".to_string());
+        }
+        if doc.columns > 1 {
+            flags.push(format!("Cols {}", doc.columns.clamp(1, 4)));
+        }
+        if doc
+            .paras
+            .get(doc.cursor.p)
+            .is_some_and(|p| p.outline > 0 && p.table.is_none())
+        {
+            flags.push(format!(
+                "Outline {}",
+                doc.paras[doc.cursor.p].outline.min(3)
+            ));
+        }
+        if self.recording_macro.is_some() {
+            flags.push("REC".to_string());
         }
         let (mut left, left_color) = if self.time < self.status_until && !self.status.is_empty() {
             (self.status.clone(), pal.ui_hotkey)
@@ -12008,6 +12648,308 @@ fn draw_styles(
     }
 }
 
+fn build_table_of_contents(
+    doc: &mut Doc,
+    ctx: &egui::Context,
+    title: &str,
+) -> Result<(usize, usize), &'static str> {
+    if doc.toc_headings().is_empty() {
+        return Err("No headings found - apply Heading 1/2/3 or Outline levels first");
+    }
+    let title_text = {
+        let t = title.trim();
+        if t.is_empty() {
+            "Contents".to_string()
+        } else {
+            t.to_string()
+        }
+    };
+    doc.begin_action();
+    let existing = doc.remove_toc();
+    let at = if let Some(idx) = existing {
+        idx
+    } else if doc.cursor.c > 0 && !doc.is_in_table() {
+        doc.split_paragraph();
+        doc.cursor.p
+    } else {
+        doc.cursor.p
+    };
+    let headings = doc.toc_headings();
+    doc.ensure_toc_tab_stop();
+    let (entries, heading_indices) = doc.insert_toc_block(&title_text, &headings, at);
+    let doc_name = doc.name.clone();
+    let preview = crate::preview::build(ctx, doc, &doc_name);
+    let pages: Vec<usize> = heading_indices
+        .iter()
+        .map(|&hi| preview.page_for_pos(Pos::new(hi, 0)) + 1)
+        .collect();
+    for (entry, page) in entries.iter().zip(pages.iter()) {
+        doc.set_toc_page(*entry, *page);
+    }
+    doc.dirty = true;
+    Ok((at, entries.len()))
+}
+
+fn draw_columns(
+    _ui: &mut egui::Ui,
+    painter: &egui::Painter,
+    geo: &Geo,
+    m: &Metrics,
+    pal: &Palette,
+    sel: usize,
+    doc: &Doc,
+    _acts: &mut Vec<Act>,
+) {
+    let (rect, inner) = panel(painter, geo.screen, m, pal, "Newspaper Columns", 640.0, 320.0);
+    let font = FontId::new((m.size * 0.92).min(20.0), theme::mono_family(Style::default()));
+    let rows = [
+        (
+            "Columns",
+            format!(
+                "< {} >",
+                doc.columns.clamp(1, 4)
+            ),
+        ),
+        (
+            "Vertical rule between columns",
+            format!("< {} >", if doc.column_rule { "On" } else { "Off" }),
+        ),
+    ];
+    let row_step = ((inner.height() - 60.0) / 2.0).clamp(m.line_h + 6.0, m.line_h * 2.0);
+    let row_h = (row_step - 6.0).max(m.line_h + 2.0);
+    let mut y = inner.top() + 6.0;
+    for (i, (label, val)) in rows.iter().enumerate() {
+        let r = Rect::from_min_size(
+            Pos2::new(inner.left() - 6.0, y - 2.0),
+            Vec2::new(inner.width() + 12.0, row_h),
+        );
+        let active = i == sel;
+        if active {
+            painter.rect_filled(r, 0.0, pal.sel_bg);
+        }
+        let color = if active { pal.sel_fg } else { pal.fg };
+        painter.text(
+            Pos2::new(r.left() + 10.0, r.center().y),
+            Align2::LEFT_CENTER,
+            *label,
+            font.clone(),
+            color,
+        );
+        painter.text(
+            Pos2::new(r.right() - 12.0, r.center().y),
+            Align2::RIGHT_CENTER,
+            val,
+            font.clone(),
+            color,
+        );
+        y += row_step;
+    }
+    let small = FontId::new(m.size * 0.78, theme::mono_family(Style::default()));
+    painter.text(
+        Pos2::new(inner.left(), rect.bottom() - 66.0),
+        Align2::LEFT_TOP,
+        "Columns flow top-to-bottom on each page in Print Preview and PDF export.",
+        small.clone(),
+        pal.dim,
+    );
+    painter.text(
+        Pos2::new(inner.left(), rect.bottom() - 48.0),
+        Align2::LEFT_TOP,
+        "Use Layout > Column Break (Ctrl+Shift+Enter) to start the next column.",
+        small,
+        pal.dim,
+    );
+    footer_hint(
+        painter,
+        rect,
+        m,
+        pal,
+        &[
+            ("Up / Down", "choose"),
+            ("Left / Right", "change"),
+            ("Enter / Esc", "close"),
+        ],
+    );
+}
+
+fn draw_toc(
+    _ui: &mut egui::Ui,
+    painter: &egui::Painter,
+    geo: &Geo,
+    m: &Metrics,
+    pal: &Palette,
+    st: &TocState,
+    doc: &Doc,
+    _acts: &mut Vec<Act>,
+) {
+    let (rect, inner) = panel(painter, geo.screen, m, pal, "Table of Contents", 720.0, 480.0);
+    let font = FontId::new((m.size * 0.86).min(19.0), theme::mono_family(Style::default()));
+    let small = FontId::new(m.size * 0.76, theme::mono_family(Style::default()));
+    painter.text(
+        Pos2::new(inner.left(), inner.top() + 2.0),
+        Align2::LEFT_TOP,
+        "Title:",
+        font.clone(),
+        pal.dim,
+    );
+    painter.text(
+        Pos2::new(inner.left() + 66.0, inner.top() + 2.0),
+        Align2::LEFT_TOP,
+        format!("{}_", st.title),
+        font.clone(),
+        pal.bright,
+    );
+    let headings = doc.toc_headings();
+    let mut y = inner.top() + font.size * 2.2;
+    if headings.is_empty() {
+        painter.text(
+            Pos2::new(inner.left(), y),
+            Align2::LEFT_TOP,
+            "No headings yet. Apply Heading 1 / 2 / 3 styles or",
+            small.clone(),
+            pal.fg,
+        );
+        painter.text(
+            Pos2::new(inner.left(), y + small.size * 1.6),
+            Align2::LEFT_TOP,
+            "Layout > Outline 1 / 2 / 3, then generate the table.",
+            small.clone(),
+            pal.fg,
+        );
+    } else {
+        let existing = doc.paras.iter().any(|p| p.toc != 0);
+        painter.text(
+            Pos2::new(inner.left(), y),
+            Align2::LEFT_TOP,
+            format!(
+                "{} heading(s) will be listed{}:",
+                headings.len(),
+                if existing { " (replacing the old table)" } else { "" }
+            ),
+            small.clone(),
+            pal.dim,
+        );
+        y += small.size * 1.9;
+        for (idx, (_, level, text)) in headings.iter().enumerate() {
+            if idx >= 14 || y + font.size > rect.bottom() - 64.0 {
+                painter.text(
+                    Pos2::new(inner.left(), y),
+                    Align2::LEFT_TOP,
+                    format!("... and {} more", headings.len().saturating_sub(idx)),
+                    small.clone(),
+                    pal.dim,
+                );
+                break;
+            }
+            let indent = (level.saturating_sub(1) as f32) * 18.0;
+            painter.text(
+                Pos2::new(inner.left() + indent, y),
+                Align2::LEFT_TOP,
+                text,
+                font.clone(),
+                pal.fg,
+            );
+            y += font.size * 1.45;
+        }
+    }
+    footer_hint(
+        painter,
+        rect,
+        m,
+        pal,
+        &[
+            ("Type", "title"),
+            ("Backspace", "edit"),
+            ("Enter", "insert / update"),
+            ("Esc", "cancel"),
+        ],
+    );
+}
+
+fn draw_macros(
+    _ui: &mut egui::Ui,
+    painter: &egui::Painter,
+    geo: &Geo,
+    m: &Metrics,
+    pal: &Palette,
+    st: &MacroState,
+    recording: Option<&Macro>,
+    _acts: &mut Vec<Act>,
+) {
+    let (rect, inner) = panel(painter, geo.screen, m, pal, "Macros", 680.0, 430.0);
+    let font = FontId::new((m.size * 0.84).min(19.0), theme::mono_family(Style::default()));
+    let small = FontId::new(m.size * 0.76, theme::mono_family(Style::default()));
+    let row_step = ((inner.height() - 86.0) / 9.0).clamp(18.0, m.line_h + 4.0);
+    let row_h = (row_step - 2.0).max(16.0);
+    if st.names.is_empty() {
+        painter.text(
+            Pos2::new(inner.left(), inner.top() + 6.0),
+            Align2::LEFT_TOP,
+            "No saved macros yet.",
+            font.clone(),
+            pal.fg,
+        );
+        painter.text(
+            Pos2::new(inner.left(), inner.top() + 6.0 + font.size * 1.7),
+            Align2::LEFT_TOP,
+            "Press R (or Ctrl+F10 while editing) to record a macro.",
+            small.clone(),
+            pal.dim,
+        );
+    } else {
+        let mut y = inner.top() + 2.0;
+        for (i, name) in st.names.iter().enumerate() {
+            if y + row_h > rect.bottom() - 68.0 {
+                break;
+            }
+            let r = Rect::from_min_size(Pos2::new(inner.left(), y), Vec2::new(inner.width(), row_h));
+            let active = i == st.sel;
+            if active {
+                painter.rect_filled(r, 0.0, pal.sel_bg);
+            }
+            let color = if active { pal.sel_fg } else { pal.fg };
+            let mark = if active { "> " } else { "  " };
+            painter.text(
+                Pos2::new(r.left() + 6.0, r.left_center().y),
+                Align2::LEFT_CENTER,
+                format!("{}{}", mark, name),
+                font.clone(),
+                color,
+            );
+            y += row_step;
+        }
+    }
+    if let Some(rec) = recording {
+        painter.text(
+            Pos2::new(inner.left(), rect.bottom() - 68.0),
+            Align2::LEFT_TOP,
+            format!("RECORDING: {} ({} steps) - Ctrl+F10 to stop", rec.name, rec.events.len()),
+            small.clone(),
+            pal.bright,
+        );
+    } else {
+        painter.text(
+            Pos2::new(inner.left(), rect.bottom() - 68.0),
+            Align2::LEFT_TOP,
+            &st.message,
+            small.clone(),
+            pal.dim,
+        );
+    }
+    footer_hint(
+        painter,
+        rect,
+        m,
+        pal,
+        &[
+            ("Enter", "play"),
+            ("R", "record"),
+            ("D", "delete"),
+            ("Esc", "close"),
+        ],
+    );
+}
+
 fn draw_page_setup(
     ui: &mut egui::Ui,
     painter: &egui::Painter,
@@ -13717,6 +14659,8 @@ mod tests {
                 mark_spelling: false,
                 ignored: std::collections::HashSet::new(),
                 pending_fix: false,
+                recording_macro: None,
+                in_key_dispatch: false,
                 status: String::new(),
                 status_until: 0.0,
                 time: 0.0,
@@ -13825,6 +14769,8 @@ mod tests {
                 mark_spelling: false,
                 ignored: std::collections::HashSet::new(),
                 pending_fix: false,
+                recording_macro: None,
+                in_key_dispatch: false,
                 status: String::new(),
                 status_until: 0.0,
                 time: 0.0,
@@ -13961,7 +14907,7 @@ mod tests {
                 }
             }
         }
-        assert_eq!(total_items, 74, "expected 74 unique menu commands");
+        assert_eq!(total_items, 84, "expected 84 unique menu commands");
     }
 
     #[test]
@@ -13990,6 +14936,8 @@ mod tests {
                 mark_spelling: false,
                 ignored: std::collections::HashSet::new(),
                 pending_fix: false,
+                recording_macro: None,
+                in_key_dispatch: false,
                 status: String::new(),
                 status_until: 0.0,
                 time: 0.0,
@@ -14037,5 +14985,45 @@ mod tests {
                 }
             }
         });
+    }
+
+    #[test]
+    fn table_of_contents_generation_fills_page_numbers_and_updates_in_place() {
+        let ctx = eframe::egui::Context::default();
+        theme::install_fonts(&ctx);
+        let mut d = Doc::from_plain(
+            "TOC.ODT",
+            "Introduction\nBody one.\nDetails\nBody two.\n",
+        );
+        d.paras[0].style_name = Some("Heading 1".into());
+        d.paras[2].style_name = Some("Heading 2".into());
+        let mut result = None;
+        let _ = ctx.run(Default::default(), |ctx| {
+            result = Some(build_table_of_contents(&mut d, ctx, "Contents"));
+        });
+        let (at, count) = result.unwrap().unwrap();
+        assert_eq!((at, count), (0, 2));
+        assert_eq!(d.paras[0].text(), "Contents");
+        assert_eq!(d.paras[0].toc, 1);
+        assert_eq!(d.paras[1].toc, 2);
+        assert_eq!(d.paras[2].toc, 3);
+        assert!(d.paras[1].text().starts_with("Introduction\t"));
+        assert!(d.paras[1].text().ends_with('1'));
+        assert!(d.paras[2].text().starts_with("   Details\t"));
+        assert!(d.paras[2].text().ends_with('1'));
+        assert!(d.tab_stops.iter().any(|t| {
+            t.kind == TabKind::Right && t.leader == TabLeader::Dots
+        }));
+        assert!(d.paras[0].style_name.as_deref() == Some("Heading 1"));
+
+        // Updating in place replaces the old block instead of duplicating it.
+        let mut result2 = None;
+        let _ = ctx.run(Default::default(), |ctx| {
+            result2 = Some(build_table_of_contents(&mut d, ctx, "Contents"));
+        });
+        let (at2, count2) = result2.unwrap().unwrap();
+        assert_eq!((at2, count2), (0, 2));
+        assert_eq!(d.paras.iter().filter(|p| p.toc == 1).count(), 1);
+        assert_eq!(d.paras.iter().filter(|p| p.toc >= 2).count(), 2);
     }
 }

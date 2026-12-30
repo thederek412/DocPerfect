@@ -59,8 +59,12 @@ what is built, what is not, and where to make changes.
   (Left, Center, Right, Decimal with dot/dash/underline leaders), headers and
   footers (A/B, odd/even, page 1 suppression), configurable page numbering
   (Arabic, Roman, Alpha, custom format, 9 positions), auto-numbered footnotes
-  (`Ctrl+Shift+F`), live-linked paragraph styles (`Alt+F8`), and simple tables
-  (`Alt+F7` / `Ctrl+F7`).
+  (`Ctrl+Shift+F`), live-linked paragraph styles (`Alt+F8`), simple tables
+  (`Alt+F7` / `Ctrl+F7`), automatic outline numbering (`Layout > Outline 1/2/3`),
+  generated tables of contents (`Layout > Table of Contents...`), newspaper
+  columns (`Layout > Columns...`, 1-4 columns with an optional vertical rule and
+  `Column Break`), and recordable/replayable keystroke macros (`Ctrl+F10` /
+  `Ctrl+F11`).
 - Block selection by word, sentence, paragraph or whole document, case
   conversion, copy/cut/paste, undo and redo.
 - Save and retrieve in a small readable text format; Text Out writes a clean
@@ -72,6 +76,10 @@ what is built, what is not, and where to make changes.
   dashed underline as you type, and a left click or Ctrl+F2 opens a numbered
   correction list that can be driven entirely from the keyboard. A small
   thesaurus is included too.
+- Outline numbering that renumbers automatically and continues on Enter, a
+  generated Table of Contents with dotted leaders and real page numbers,
+  multi-column newspaper layout for Print Preview/PDF, and keystroke macros
+  saved as `.mac` files in the settings folder.
 - Reveal Codes, document summary and a printed-page preview you can read at
   actual size, fit to the window or as a full page.
 - Up to four documents at once, switched with Shift+F3.
@@ -222,6 +230,12 @@ cargo run --release -- study.wpd
 | 1-6 in a correction list | replace the word with that suggestion |
 | I / A in a correction list | ignore the word for this session / add it to your dictionary |
 | Ctrl+F8 | choose the document's base font |
+| Layout > Outline 1/2/3/Clear | automatic outline numbering for paragraphs |
+| Layout > Columns... | newspaper columns (1-4) and optional vertical rule |
+| Ctrl+Shift+Enter / Layout > Column Break | start the next newspaper column |
+| Layout > Table of Contents... | insert or update a generated table of contents |
+| Ctrl+F10 | start / stop recording a keystroke macro |
+| Ctrl+F11 | play a saved macro |
 | Edit > Select Sentence / Select Paragraph | block a whole sentence or paragraph |
 | Edit > Convert Case | change the block or word to upper or lower case |
 | Search > Go to Page | jump to a numbered page |
@@ -265,7 +279,8 @@ OS readout) stays visible until clicked or dismissed with Enter/Space/Esc and
 can be toggled under File > Setup > Splash screen (or re-opened from Help >
 About DocPerfect).
 
-Settings, the personal dictionary and the crash-recovery copy live in:
+Settings, the personal dictionary, keystroke macros (`macros/*.mac`) and the
+crash-recovery copy live in:
 
 - Linux: `~/.config/docperfect/`
 - Windows: `%APPDATA%\docperfect\`
@@ -275,8 +290,8 @@ Set the document folder under File > Setup > Document folder.
 
 ## Limits of this edition
 
-Macros, mail merge, newspaper columns, and the equation and graphics editors
-are not included. Printing uses the operating system's own printer drivers; DocPerfect does not contain a driver of its own. Print
+Mail merge, parallel (side-by-side) columns, and the equation and graphics
+editors are not included. Printing uses the operating system's own printer drivers; DocPerfect does not contain a driver of its own. Print
 Preview (with Page Setup for paper size, orientation, and margins), direct
 printing and Export to PDF cover the usual printing needs.
 Spelling uses a general-purpose English word list; proper nouns and words in

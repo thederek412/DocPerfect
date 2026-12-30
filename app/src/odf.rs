@@ -704,6 +704,35 @@ xmlns:dc=\"http://purl.org/dc/elements/1.1/\" office:version=\"1.2\"><office:met
     if doc.tab_stops.is_empty() {
         out.push_str("<meta:user-defined meta:name=\"docperfect:tabs\">none</meta:user-defined>");
     }
+    if doc.columns != 1 || doc.column_rule {
+        out.push_str(&format!(
+            "<meta:user-defined meta:name=\"docperfect:columns\">{}|{}|{}</meta:user-defined>",
+            doc.columns,
+            if doc.column_rule { 1 } else { 0 },
+            0
+        ));
+    }
+    let para_meta: Vec<String> = doc
+        .paras
+        .iter()
+        .enumerate()
+        .filter(|(_, p)| p.outline > 0 || p.column_break || p.toc > 0)
+        .map(|(i, p)| {
+            format!(
+                "{}:{}:{}:{}",
+                i,
+                p.outline,
+                if p.column_break { 1 } else { 0 },
+                p.toc
+            )
+        })
+        .collect();
+    if !para_meta.is_empty() {
+        out.push_str(&format!(
+            "<meta:user-defined meta:name=\"docperfect:paras\">{}</meta:user-defined>",
+            para_meta.join(";")
+        ));
+    }
     out.push_str("</office:meta></office:document-meta>");
     out
 }
@@ -808,13 +837,28 @@ office:version=\"1.2\">",
         FootnoteRule::Full => ("100%", "solid"),
         FootnoteRule::None => ("0%", "none"),
     };
+    let cols_xml = if doc.columns > 1 {
+        let sep = if doc.column_rule {
+            "<style:column-sep style:width=\"0.5pt\" style:style=\"solid\" style:color=\"#000000\"/>"
+        } else {
+            ""
+        };
+        format!(
+            "<style:columns fo:column-count=\"{}\" fo:column-gap=\"0.25in\">{}{}</style:columns>",
+            doc.columns.clamp(1, 4),
+            sep,
+            ""
+        )
+    } else {
+        String::new()
+    };
     out.push_str(&format!(
         "<style:page-layout style:name=\"pm1\">\
 <style:page-layout-properties fo:page-width=\"{:.3}in\" fo:page-height=\"{:.3}in\" style:print-orientation=\"{orient}\" \
 fo:margin-top=\"{:.3}in\" fo:margin-bottom=\"{:.3}in\" fo:margin-left=\"{:.3}in\" fo:margin-right=\"{:.3}in\" \
 style:num-format=\"{pn_fmt}\">\
 <style:footnote-sep style:width=\"0.007in\" style:rel-width=\"{sep_rel}\" style:line-style=\"{sep_line}\" style:color=\"#000000\" style:adjustment=\"left\"/>\
-</style:page-layout-properties>\
+{cols_xml}</style:page-layout-properties>\
 <style:header-style><style:header-footer-properties fo:min-height=\"0.25in\" fo:margin-bottom=\"0.12in\"/></style:header-style>\
 <style:footer-style><style:header-footer-properties fo:min-height=\"0.25in\" fo:margin-top=\"0.12in\"/></style:footer-style>\
 </style:page-layout>",
@@ -1209,11 +1253,15 @@ fn build_content_xml(doc: &Doc, fonts: &[usize]) -> String {
             parent
         };
 
-        let heading_lvl = match p.style_name.as_deref() {
-            Some("Heading 1") => Some(1u8),
-            Some("Heading 2") => Some(2u8),
-            Some("Heading 3") => Some(3u8),
-            _ => None,
+        let heading_lvl = if (1..=3).contains(&p.outline) {
+            Some(p.outline)
+        } else {
+            match p.style_name.as_deref() {
+                Some("Heading 1") => Some(1u8),
+                Some("Heading 2") => Some(2u8),
+                Some("Heading 3") => Some(3u8),
+                _ => None,
+            }
         };
         if let Some(lvl) = heading_lvl {
             body.push_str(&format!(
@@ -1528,6 +1576,8 @@ struct ParsedStyles {
     margins: Option<Margins>,
     pn_style: Option<PageNumStyle>,
     fn_opts: FootnoteOptions,
+    columns: Option<u8>,
+    column_rule: bool,
     has_first_mp: bool,
     hdr_odd_text: Vec<(String, Align, bool)>,
     hdr_even_text: Vec<(String, Align, bool)>,
@@ -1674,12 +1724,23 @@ fn parse_styles_into(xml: &str, out: &mut ParsedStyles) {
                         }
                     }
                     "style:columns" => {
-                        if attrs
+                        if let Some(n) = attrs
                             .get("fo:column-count")
                             .and_then(|v| v.parse::<u32>().ok())
-                            .is_some_and(|n| n > 1)
                         {
-                            push_warning(&mut out.warnings, "multi-column sections");
+                            if n > 1 {
+                                out.columns = Some(n.clamp(1, 4) as u8);
+                            }
+                        }
+                    }
+                    "style:column-sep" => {
+                        if let Some(w) = attrs
+                            .get("style:width")
+                            .and_then(|v| parse_length_pt(v))
+                        {
+                            if w > 0.05 {
+                                out.column_rule = true;
+                            }
                         }
                     }
                     "style:master-page" => {
@@ -1858,12 +1919,23 @@ fn parse_styles_into(xml: &str, out: &mut ParsedStyles) {
                         };
                     }
                     "style:columns" => {
-                        if attrs
+                        if let Some(n) = attrs
                             .get("fo:column-count")
                             .and_then(|v| v.parse::<u32>().ok())
-                            .is_some_and(|n| n > 1)
                         {
-                            push_warning(&mut out.warnings, "multi-column sections");
+                            if n > 1 {
+                                out.columns = Some(n.clamp(1, 4) as u8);
+                            }
+                        }
+                    }
+                    "style:column-sep" => {
+                        if let Some(w) = attrs
+                            .get("style:width")
+                            .and_then(|v| parse_length_pt(v))
+                        {
+                            if w > 0.05 {
+                                out.column_rule = true;
+                            }
                         }
                     }
                     "text:notes-configuration" => {
@@ -2314,6 +2386,15 @@ pub fn import_odt(name: &str, bytes: &[u8]) -> Result<OdtImport, String> {
         }
     }
 
+    if doc.columns == 1 {
+        if let Some(n) = st.columns {
+            doc.columns = n.clamp(1, 4);
+        }
+    }
+    if st.column_rule {
+        doc.column_rule = true;
+    }
+
     // Restore exact DocPerfect metadata if written by DocPerfect itself.
     if is_docperfect {
         if let Some(pgn) = meta.dp_meta.get("docperfect:pgnum") {
@@ -2354,6 +2435,15 @@ pub fn import_odt(name: &str, bytes: &[u8]) -> Result<OdtImport, String> {
         }
         if meta.dp_meta.get("docperfect:tabs").map(|s| s.as_str()) == Some("none") {
             doc.tab_stops.clear();
+        }
+        if let Some(c) = meta.dp_meta.get("docperfect:columns") {
+            let mut parts = c.split('|');
+            if let Some(n) = parts.next().and_then(|v| v.parse::<u8>().ok()) {
+                doc.columns = n.clamp(1, 4);
+            }
+            if let Some(r) = parts.next() {
+                doc.column_rule = r == "1";
+            }
         }
     }
 
@@ -2892,6 +2982,28 @@ pub fn import_odt(name: &str, bytes: &[u8]) -> Result<OdtImport, String> {
         }
     }
 
+    if is_docperfect {
+        if let Some(pm) = meta.dp_meta.get("docperfect:paras") {
+            for entry in pm.split(';') {
+                let mut parts = entry.split(':');
+                let Some(idx) = parts.next().and_then(|v| v.parse::<usize>().ok()) else {
+                    continue;
+                };
+                let Some(p) = doc.paras.get_mut(idx) else {
+                    continue;
+                };
+                if let Some(o) = parts.next().and_then(|v| v.parse::<u8>().ok()) {
+                    p.outline = o.min(3);
+                }
+                if let Some(cb) = parts.next() {
+                    p.column_break = cb == "1";
+                }
+                if let Some(t) = parts.next().and_then(|v| v.parse::<u8>().ok()) {
+                    p.toc = t.min(4);
+                }
+            }
+        }
+    }
     if doc.paras.is_empty() {
         doc.paras.push(Para::default());
     }
@@ -3073,5 +3185,32 @@ mod tests {
         assert!(imp.warnings.iter().any(|w| w.contains("images")));
         assert!(imp.warnings.iter().any(|w| w.contains("comments")));
         assert!(imp.warnings.iter().any(|w| w.contains("merged")));
+    }
+
+    #[test]
+    fn odt_round_trip_preserves_columns_outline_and_toc_metadata() {
+        let mut d = Doc::from_plain("NEW.ODT", "Introduction\nBody\nDetails\n");
+        d.paras[0].style_name = Some("Heading 1".into());
+        d.paras[0].outline = 1;
+        d.paras[1].column_break = true;
+        d.paras[1].toc = 2;
+        d.paras[1].outline = 2;
+        d.columns = 3;
+        d.column_rule = true;
+        let bytes = export_odt(&d).expect("export odt");
+        let imp = import_odt("NEW.ODT", &bytes).expect("import odt");
+        assert_eq!(imp.doc.columns, 3);
+        assert!(imp.doc.column_rule);
+        assert_eq!(imp.doc.paras[0].outline, 1);
+        assert_eq!(imp.doc.paras[1].outline, 2);
+        assert!(imp.doc.paras[1].column_break);
+        assert_eq!(imp.doc.paras[1].toc, 2);
+        assert_eq!(imp.doc.paras[0].text(), "Introduction");
+        // Export writes semantic heading level for outline paragraphs.
+        let xml = build_content_xml(&d, &[d.base_font]);
+        assert!(xml.contains("text:outline-level=\"1\""), "missing outline level");
+        // Page-layout columns are written for external ODF readers.
+        let styles = build_styles_xml(&d, &[d.base_font]);
+        assert!(styles.contains("fo:column-count=\"3\""), "missing columns in styles.xml");
     }
 }

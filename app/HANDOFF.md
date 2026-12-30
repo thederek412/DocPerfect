@@ -9,12 +9,33 @@ clean-room rebuild: it contains no code or data from the original.
 checking spelling, saving, page setup, print previewing, printing to a printer,
 and exporting to PDF. The window starts on the classic empty dark screen shown
 in `shots/now.png` with a default document font of **Times Roman 12pt**. The
-release build passes with zero warnings, all 45 unit tests pass, and the
+release build passes with zero warnings, all 99 unit tests pass, and the
 startup, table, table preview, table Reveal Codes, Create Table, Table Edit,
 spelling correction list, Reveal Codes, Font chooser, Print Preview, Print,
-About, and Page Setup screens have been visually verified.
+About, Page Setup, outline/column/macro dialogs have been visually verified.
 
-**New in this round: Simple Table Editor.**
+**New in this round: Outline numbering, Table of Contents, Newspaper columns, and Keystroke macros.**
+
+- **Outline numbering** (`Layout > Outline 1/2/3/Clear`): paragraph-level
+  auto-numbering (`1.`, `a.`, `i.`) with automatic renumbering, Enter
+  continuation, Reveal Codes `[Outline N]`, editor/Preview/PDF labels, and
+  exact metadata round-tripping in `.wpd` and `.odt`.
+- **Table of Contents** (`Layout > Table of Contents...`): generated from
+  Heading 1-3 and outline paragraphs with a right-margin dotted tab stop and
+  page numbers taken from the measured Preview layout; re-running updates the
+  existing entries in place and entries remain editable text.
+- **Newspaper columns** (`Layout > Columns...`, 1-4 columns, optional vertical
+  rule; `Layout > Column Break` / `Ctrl+Shift+Enter`): column flow in Print
+  Preview and PDF export (including tables inside columns), Reveal Codes
+  `[Cols:N]`/`[Col Break]`, `.wpd` `\#COLUMNS`, and ODF `style:columns`
+  export plus metadata round-trip.
+- **Macros** (`Ctrl+F10` record/stop, `Ctrl+F11` play, Tools menu):
+  plain-text `.mac` files in `macros/` under the settings folder storing typed
+  text, pasted text, keys, and menu commands; replay drives the same keyboard
+  and command paths as live input. Implemented in `src/macros.rs` with unit
+  tests for format round-trip, name validation, key mapping, and disk storage.
+
+**Previous round: Simple Table Editor.**
 
 - **Creating and navigating tables.** **Layout > Create Table...** (`Alt+F7`
   or `Ctrl+F7` outside a table) opens a dialog to choose columns (`1`–`10`),
@@ -298,8 +319,7 @@ conversion, and `Text Out` writes a clean plain-text copy.
 These were named by the public documentation of the original but are outside
 this edition. Nothing here is hidden in the program:
 
-- Macros and mail merge.
-- Multi-column newspaper/parallel layouts, footnotes and styles.
+- Mail merge and parallel (side-by-side) columns.
 - The equation and graphics editors.
 - A printer driver of its own. DocPerfect uses the printers and drivers
   already installed on the computer; Windows direct printing needs a PDF
@@ -321,7 +341,8 @@ The code lives in `src/`:
 | `preview.rs` | screen-matched line breaks, font measurement, 1.2× leading, page layout, zoomed preview drawing |
 | `pdf.rs` | pure-Rust PDF generator (`printpdf`) matching preview layout & fonts |
 | `printing.rs` | system printer list, page-range parsing, and the CUPS/Windows print commands |
-| `theme.rs` | the 35 URW faces, colour palettes, and Terminus character-cell look |
+| `macros.rs` | keystroke macro storage, parsing, and key-name mapping |
+| `theme.rs` | the 35 URW faces, colour palettes, and Adwaita Mono character-cell look |
 | `chrome.rs` | the painted title bar and window border |
 | `dict.rs` | spelling and thesaurus data |
 
@@ -329,7 +350,7 @@ Useful commands, run from `app/`:
 
 ```sh
 cargo build --release                                      # build
-cargo test --release                                       # run all 45 tests
+cargo test --release                                       # run all 99 tests
 cargo run --release                                        # start GUI
 cargo run -- --export-pdf=out.pdf                          # headless PDF export
 xvfb-run -a -s "-screen 0 1280x800x24" cargo run -- --screenshot=shots/now.png

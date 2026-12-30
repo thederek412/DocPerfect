@@ -72,6 +72,24 @@ each computer, what is built, what is not, and where to make changes.
   each page with a Short (2"), Full, or None separator rule and optional per-page
   renumbering; plus live-linked **Styles** (`Alt+F8`) with 7 built-in styles and
   custom create/edit/rename/delete.
+- **Outline & Paragraph Numbering** (`Layout > Outline 1 / 2 / 3 / Clear`):
+  auto-numbered hierarchical outlines (`1.`, `a.`, `i.`) that renumber as
+  paragraphs are added, removed, or split; pressing `Enter` on a numbered
+  paragraph continues the sequence, and labels appear in the editor, Reveal
+  Codes (`[Outline 1]`), Print Preview, PDF export, and `.odt` heading levels.
+- **Table of Contents** (`Layout > Table of Contents...`): builds a dotted-leader
+  contents list from Heading 1-3 and outline paragraphs, with right-aligned page
+  numbers measured from the actual printed layout. Running it again updates the
+  existing table in place, and entries stay ordinary editable paragraphs.
+- **Newspaper Columns** (`Layout > Columns...`): 1-4 equal-width columns with an
+  optional vertical rule, flowing top-to-bottom and left-to-right on each page
+  in Print Preview and PDF export, plus `Layout > Column Break`
+  (`Ctrl+Shift+Enter`) to start the next column. Columns are preserved in `.wpd`
+  and `.odt` files.
+- **Keystroke Macros** (`Ctrl+F10` record/stop, `Ctrl+F11` play, or
+  `Tools > Record Macro... / Stop Recording / Play Macro...`): records typing,
+  pasted text, editing keys, and menu commands; saves named `.mac` files under
+  the settings folder; and replays them in order with status feedback.
 - **Simple Table Editor (`Alt+F7` / `Ctrl+F7`)**: grid tables inside text
   documents with column resizing/equalizing, row and column insert/delete,
   per-cell Left / Center / Right / Full alignment, and Grid + Header / Grid /
@@ -166,6 +184,12 @@ cargo run --release -- study.wpd
 | `Ctrl+F2` | fix marked word at cursor; elsewhere, check document |
 | Left-click dashed word | open numbered spelling suggestions |
 | `Ctrl+F8` | choose base font |
+| `Layout > Outline 1 / 2 / 3 / Clear` | apply or clear automatic outline numbering |
+| `Layout > Columns...` | set newspaper column count (1-4) and vertical rule |
+| `Ctrl+Shift+Enter` | insert a column break (also `Layout > Column Break`) |
+| `Layout > Table of Contents...` | insert or update a generated table of contents |
+| `Ctrl+F10` | record a macro / stop and save the current recording |
+| `Ctrl+F11` | play a saved macro (also selectable in `Tools > Play Macro...`) |
 | `Layout > Tab Set...` | configure Left/Center/Right/Decimal tabs & leaders |
 | `Layout > Headers / Footers...` | Header/Footer A & B, odd/even, suppress P1 |
 | `Layout > Page Numbering...` | position, Roman/Alpha/Arabic, start #, format |
@@ -200,8 +224,8 @@ Settings, personal dictionary, and crash recovery files live in:
 
 ## Limits & Licenses
 
-Macros, mail merge, newspaper columns, and the equation and graphics editors
-are not included.
+Mail merge, parallel (side-by-side) columns, and the equation and graphics
+editors are not included.
 
 The terminal screen uses Adwaita Mono (SIL Open Font License 1.1;
 `app/assets/fonts/ADWAITA-MONO-LICENSE.txt`). Printable base fonts use the bundled

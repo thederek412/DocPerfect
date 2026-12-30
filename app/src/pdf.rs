@@ -436,7 +436,6 @@ pub fn export_pdf_selection(
 
     let mut fonts = PdfFonts::new();
 
-    let usable = (preview.paper_w - preview.margin_left - preview.margin_right).max(preview.size * 6.0);
     let line_h = preview.line_height();
 
     for (out_idx, &p_idx) in indices.iter().enumerate() {
@@ -472,8 +471,8 @@ pub fn export_pdf_selection(
                         let leader_ref = fonts.pick(&doc, Style::default(), leader_font)?;
                         for seg in segs {
                             if seg.leader != TabLeader::None && seg.leader_x1 > seg.leader_x0 {
-                                let lx0 = preview.margin_left + seg.leader_x0;
-                                let lx1 = preview.margin_left + seg.leader_x1;
+                                let lx0 = preview.margin_left + line.x + seg.leader_x0;
+                                let lx1 = preview.margin_left + line.x + seg.leader_x1;
                                 match seg.leader {
                                     TabLeader::Dots => {
                                         // Grid-aligned open dot leaders (Bringhurst §2.1.10).
@@ -524,7 +523,7 @@ pub fn export_pdf_selection(
                                     &mut fonts,
                                     preview,
                                     &seg.runs,
-                                    preview.margin_left + seg.x,
+                                    preview.margin_left + line.x + seg.x,
                                     baseline_y,
                                 )?;
                             }
@@ -532,14 +531,14 @@ pub fn export_pdf_selection(
                     } else {
                         let align_offset = match line.align {
                             Align::Left | Align::Full => 0.0,
-                            Align::Center => ((usable - line.indent - line.width) * 0.5).max(0.0),
-                            Align::Right => (usable - line.indent - line.width).max(0.0),
+                            Align::Center => ((line.flow_w - line.indent - line.width) * 0.5).max(0.0),
+                            Align::Right => (line.flow_w - line.indent - line.width).max(0.0),
                         };
 
-                        let x = preview.margin_left + line.indent + align_offset;
+                        let x = preview.margin_left + line.x + line.indent + align_offset;
                         if line.justify {
                             if let Some(parts) = line.justify_parts.as_ref().filter(|p| !p.gaps.is_empty()) {
-                                let target_w = (usable - line.indent).max(0.0);
+                                let target_w = (line.flow_w - line.indent).max(0.0);
                                 draw_justified_runs(
                                     &doc,
                                     &current_layer,
@@ -590,7 +589,7 @@ pub fn export_pdf_selection(
                                 Align::Center => ((inner_w - cl.width) * 0.5).max(0.0),
                                 Align::Right => (inner_w - cl.width).max(0.0),
                             };
-                            let cx = preview.margin_left + cell.x + tr.pad_x + align_off;
+                            let cx = preview.margin_left + tr.x_offset + cell.x + tr.pad_x + align_off;
                             if cl.justify {
                                 if let Some(parts) = cl.justify_parts.as_ref().filter(|p| !p.gaps.is_empty()) {
                                     draw_justified_runs(
@@ -630,11 +629,11 @@ pub fn export_pdf_selection(
                     if tr.borders {
                         let y_top_pdf = preview.paper_h - row_top;
                         let y_bot_pdf = preview.paper_h - row_bot;
-                        let x_start = preview.margin_left;
+                        let x_start = preview.margin_left + tr.x_offset;
                         let x_end = tr
                             .cells
                             .last()
-                            .map(|c| preview.margin_left + c.x + c.w)
+                            .map(|c| preview.margin_left + tr.x_offset + c.x + c.w)
                             .unwrap_or(x_start);
                         if tr.top_border {
                             draw_pdf_line(&current_layer, x_start, y_top_pdf, x_end, y_top_pdf, 0.5);
@@ -653,7 +652,7 @@ pub fn export_pdf_selection(
                             );
                         }
                         for cell in &tr.cells {
-                            let vx = preview.margin_left + cell.x;
+                            let vx = preview.margin_left + tr.x_offset + cell.x;
                             draw_pdf_line(&current_layer, vx, y_top_pdf, vx, y_bot_pdf, 0.5);
                         }
                         draw_pdf_line(&current_layer, x_end, y_top_pdf, x_end, y_bot_pdf, 0.5);
@@ -662,6 +661,21 @@ pub fn export_pdf_selection(
             }
         }
 
+        if preview.columns > 1 && preview.column_rule {
+            let n = preview.columns as usize;
+            let gap = preview.column_gap;
+            let col_w = ((preview.paper_w - preview.margin_left - preview.margin_right)
+                - gap * (n as f32 - 1.0))
+                / n as f32;
+            let y_top_pdf = preview.paper_h - preview.margin_top;
+            let y_bot_pdf = preview.margin_bottom + 34.0;
+            current_layer.set_outline_color(Color::Rgb(Rgb::new(0.55, 0.55, 0.58, None)));
+            for k in 1..n {
+                let rx = preview.margin_left + k as f32 * (col_w + gap) - gap * 0.5;
+                draw_pdf_line(&current_layer, rx, y_top_pdf, rx, y_bot_pdf, 0.5);
+            }
+            current_layer.set_outline_color(Color::Rgb(Rgb::new(0.12, 0.12, 0.15, None)));
+        }
         let margin_font = if theme::URW_FACES
             [preview.base_font.min(theme::URW_FACES.len() - 1)]
         .is_ttf
@@ -1407,5 +1421,34 @@ Left cell\n\
             font_file2_count, 1,
             "expected only 1 embedded FontFile2 (NimbusRoman-Regular), found {font_file2_count}"
         );
+    }
+
+    #[test]
+    fn test_export_pdf_columns_outline_and_toc() {
+        let mut d = Doc::from_plain(
+            "NEW.ODT",
+            "Introduction\nBody of the introduction.\nDetails\nBody of details.\n",
+        );
+        d.paras[0].style_name = Some("Heading 1".into());
+        d.paras[2].style_name = Some("Heading 2".into());
+        let headings = d.toc_headings();
+        d.ensure_toc_tab_stop();
+        let (entries, heading_idx) = d.insert_toc_block("Contents", &headings, 0);
+        d.set_toc_page(entries[0], 1);
+        d.set_toc_page(entries[1], 1);
+        d.paras[heading_idx[0]].outline = 1;
+        d.paras[heading_idx[1]].outline = 2;
+        d.columns = 2;
+        d.column_rule = true;
+        let preview = crate::preview::build_for_test(&d);
+        let bytes = export_pdf(&preview).expect("pdf export columns/toc");
+        let parsed = lopdf::Document::load_mem(&bytes).expect("valid PDF");
+        let extracted = extract_cid_text_page1(&parsed);
+        let compact = extracted.replace('\n', "");
+        assert!(compact.contains("Contents"), "missing TOC title: {extracted:?}");
+        assert!(compact.contains("Introduction"), "missing TOC heading: {extracted:?}");
+        assert!(compact.contains("1. Introduction"), "missing outline prefix: {extracted:?}");
+        assert!(compact.contains("a. Details"), "missing nested outline prefix: {extracted:?}");
+        assert!(compact.contains("Body of details."), "missing body text: {extracted:?}");
     }
 }

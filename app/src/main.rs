@@ -1,6 +1,7 @@
 mod app;
 mod chrome;
 mod dict;
+mod macros;
 mod markdown;
 mod model;
 mod odf;
