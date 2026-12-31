@@ -43,6 +43,7 @@ pub struct Printer {
     pub capabilities: PrinterCapabilities,
 }
 
+#[allow(dead_code)]
 fn friendly_duplex_label(raw: &str) -> String {
     match raw.trim().to_ascii_lowercase().as_str() {
         "none" | "one-sided" | "onesided" | "simplex" | "off" | "false" => "One-sided".to_string(),
@@ -56,6 +57,7 @@ fn friendly_duplex_label(raw: &str) -> String {
     }
 }
 
+#[allow(dead_code)]
 fn friendly_source_label(raw: &str) -> String {
     let lower = raw.trim().to_ascii_lowercase();
     if lower == "auto" {
@@ -74,6 +76,7 @@ fn friendly_source_label(raw: &str) -> String {
 }
 
 /// Parse `lpoptions -l` output into duplex and paper-source choices.
+#[allow(dead_code)]
 pub fn parse_lpoptions(text: &str) -> PrinterCapabilities {
     const DUPLEX_KEYS: &[&str] = &[
         "Duplex",
@@ -439,7 +442,7 @@ mod unix {
 
 #[cfg(windows)]
 mod windows {
-    use super::Printer;
+    use super::{Printer, PrinterCapabilities};
     use std::os::windows::process::CommandExt;
     use std::path::Path;
     use std::process::Command;
