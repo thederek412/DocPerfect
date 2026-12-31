@@ -219,6 +219,38 @@ pub struct Style {
 impl Style {
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum StyleAttr {
+    FontAndSize,
+    Bold,
+    Underline,
+    DoubleUnderline,
+    Italic,
+    Superscript,
+    Subscript,
+    Strikeout,
+    SmallCaps,
+    Redline,
+    Color,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum ParaCodeKind {
+    PageBreak,
+    ColBreak,
+    Section,
+    CenterPage,
+    KeepTogether,
+    KeepWithNext,
+    Outline,
+    StyleName,
+    Align,
+    Indent,
+    RightIndent,
+    DoubleIndent,
+    Hanging,
+}
+
 pub fn merge_style(base: Style, ch: Style) -> Style {
     Style {
         bold: base.bold || ch.bold,
@@ -4551,22 +4583,60 @@ impl Doc {
         None
     }
 
-    pub fn style_at_cursor(&self) -> Style {
-        let chars = self.chars_at(self.cursor);
-        if self.cursor.c > 0 {
-            chars
-                .get(self.cursor.c - 1)
-                .map(|c| c.style)
-                .unwrap_or_default()
-        } else {
-            chars.first().map(|c| c.style).unwrap_or_default()
+    pub fn style_at_pos(&self, pos: Pos) -> Style {
+        let chars = self.chars_at(pos);
+        if chars.is_empty() {
+            return Style::default();
         }
+        let c = pos.c.min(chars.len());
+        if c == 0 || chars[c - 1].c == '\n' {
+            if let Some(ch) = chars.get(c) {
+                if ch.c != '\n' {
+                    return ch.style;
+                }
+            }
+            if c > 0 {
+                return Style::default();
+            }
+            return chars[0].style;
+        }
+        chars[c - 1].style
     }
 
+    pub fn style_at_cursor(&self) -> Style {
+        self.style_at_pos(self.cursor)
+    }
+
+    pub fn selection_style(&self) -> Style {
+        if let Some((a, b)) = self.selection() {
+            if a < b {
+                return self
+                    .chars_at(a)
+                    .get(a.c)
+                    .map(|ch| ch.style)
+                    .unwrap_or_else(|| self.style_at_cursor());
+            }
+        }
+        self.style_at_cursor()
+    }
+
+    pub fn is_empty_line_at_cursor(&self) -> bool {
+        let chars = self.chars_at(self.cursor);
+        if chars.is_empty() {
+            return true;
+        }
+        let c = self.cursor.c.min(chars.len());
+        let at_start = c == 0 || chars[c - 1].c == '\n';
+        let at_end = c >= chars.len() || chars[c].c == '\n';
+        at_start && at_end
+    }
+
+    #[allow(dead_code)]
     pub fn font_at_cursor(&self) -> usize {
         self.style_at_cursor().font.unwrap_or(self.base_font)
     }
 
+    #[allow(dead_code)]
     pub fn size_at_cursor(&self) -> u8 {
         self.style_at_cursor().size.unwrap_or(self.base_size)
     }
@@ -4593,6 +4663,7 @@ impl Doc {
         }
     }
 
+    #[allow(dead_code)]
     pub fn set_font_from_cursor(&mut self, font: Option<usize>) {
         if self.cursor == Pos::default() && self.paras[0].table.is_none() {
             if let Some(f) = font {
@@ -4608,6 +4679,7 @@ impl Doc {
         self.dirty = true;
     }
 
+    #[allow(dead_code)]
     pub fn set_size_from_cursor(&mut self, size: Option<u8>) {
         if self.cursor == Pos::default() && self.paras[0].table.is_none() {
             if let Some(s) = size {
@@ -4623,8 +4695,152 @@ impl Doc {
         self.dirty = true;
     }
 
+    /// Deletes a specific inline formatting code at `pos`.
+    /// For paired attributes (e.g. Bold), deleting either `[... On]` or `[... Off]`
+    /// removes that attribute across the whole run (classic WordPerfect behavior).
+    pub fn delete_inline_attr_code(&mut self, pos: Pos, attr: StyleAttr, is_on: bool) -> bool {
+        if pos.p >= self.paras.len() {
+            return false;
+        }
+        let chars = self.chars_at_mut(pos);
+        if chars.is_empty() {
+            return false;
+        }
+        let idx = pos.c.min(chars.len());
+        let mut changed = false;
+
+        let flag_get = |s: Style, a: StyleAttr| -> bool {
+            match a {
+                StyleAttr::Bold => s.bold,
+                StyleAttr::Underline => s.underline,
+                StyleAttr::DoubleUnderline => s.double_underline,
+                StyleAttr::Italic => s.italic,
+                StyleAttr::Superscript => s.superscript,
+                StyleAttr::Subscript => s.subscript,
+                StyleAttr::Strikeout => s.strikeout,
+                StyleAttr::SmallCaps => s.small_caps,
+                StyleAttr::Redline => s.redline,
+                StyleAttr::FontAndSize | StyleAttr::Color => false,
+            }
+        };
+        let flag_clear = |s: &mut Style, a: StyleAttr| match a {
+            StyleAttr::Bold => s.bold = false,
+            StyleAttr::Underline => s.underline = false,
+            StyleAttr::DoubleUnderline => s.double_underline = false,
+            StyleAttr::Italic => s.italic = false,
+            StyleAttr::Superscript => s.superscript = false,
+            StyleAttr::Subscript => s.subscript = false,
+            StyleAttr::Strikeout => s.strikeout = false,
+            StyleAttr::SmallCaps => s.small_caps = false,
+            StyleAttr::Redline => s.redline = false,
+            StyleAttr::FontAndSize | StyleAttr::Color => {}
+        };
+
+        match attr {
+            StyleAttr::FontAndSize => {
+                if idx < chars.len() {
+                    let (prev_font, prev_size) = idx
+                        .checked_sub(1)
+                        .and_then(|i| chars.get(i))
+                        .map(|ch| (ch.style.font, ch.style.size))
+                        .unwrap_or((None, None));
+                    let (start_font, start_size) = (chars[idx].style.font, chars[idx].style.size);
+                    if start_font != prev_font || start_size != prev_size {
+                        for ch in &mut chars[idx..] {
+                            if ch.style.font == start_font && ch.style.size == start_size {
+                                ch.style.font = prev_font;
+                                ch.style.size = prev_size;
+                                changed = true;
+                            } else {
+                                break;
+                            }
+                        }
+                    }
+                }
+            }
+            StyleAttr::Color => {
+                if idx < chars.len() {
+                    let prev_color = idx
+                        .checked_sub(1)
+                        .and_then(|i| chars.get(i))
+                        .map(|ch| ch.style.color)
+                        .unwrap_or(PrintColor::Default);
+                    let start_color = chars[idx].style.color;
+                    if start_color != prev_color {
+                        for ch in &mut chars[idx..] {
+                            if ch.style.color == start_color {
+                                ch.style.color = prev_color;
+                                changed = true;
+                            } else {
+                                break;
+                            }
+                        }
+                    }
+                }
+            }
+            other => {
+                if is_on {
+                    for ch in &mut chars[idx..] {
+                        if flag_get(ch.style, other) {
+                            flag_clear(&mut ch.style, other);
+                            changed = true;
+                        } else {
+                            break;
+                        }
+                    }
+                } else {
+                    let mut k = idx;
+                    while k > 0 {
+                        k -= 1;
+                        if flag_get(chars[k].style, other) {
+                            flag_clear(&mut chars[k].style, other);
+                            changed = true;
+                        } else {
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+        if changed {
+            self.dirty = true;
+        }
+        changed
+    }
+
+    pub fn delete_para_code(&mut self, para_idx: usize, code: ParaCodeKind) -> bool {
+        let Some(p) = self.paras.get_mut(para_idx) else {
+            return false;
+        };
+        let changed = match code {
+            ParaCodeKind::PageBreak => std::mem::replace(&mut p.page_break, false),
+            ParaCodeKind::ColBreak => std::mem::replace(&mut p.column_break, false),
+            ParaCodeKind::Section => p.section.take().is_some(),
+            ParaCodeKind::CenterPage => std::mem::replace(&mut p.center_page, false),
+            ParaCodeKind::KeepTogether => std::mem::replace(&mut p.keep_together, false),
+            ParaCodeKind::KeepWithNext => std::mem::replace(&mut p.keep_with_next, false),
+            ParaCodeKind::Outline => std::mem::replace(&mut p.outline, 0) != 0,
+            ParaCodeKind::StyleName => p.style_name.take().is_some(),
+            ParaCodeKind::Align => std::mem::replace(&mut p.align, Align::Left) != Align::Left,
+            ParaCodeKind::Indent => std::mem::replace(&mut p.indent, 0) != 0,
+            ParaCodeKind::RightIndent => std::mem::replace(&mut p.right_indent, 0) != 0,
+            ParaCodeKind::DoubleIndent => {
+                let c = p.indent != 0 || p.right_indent != 0;
+                p.indent = 0;
+                p.right_indent = 0;
+                c
+            }
+            ParaCodeKind::Hanging => std::mem::replace(&mut p.hanging, 0) != 0,
+        };
+        if changed {
+            self.dirty = true;
+        }
+        changed
+    }
+
     /// Checks if a formatting code exists immediately to the left of the cursor,
     /// and if so, deletes it and returns true.
+    #[allow(dead_code)]
     pub fn delete_code_back(&mut self) -> bool {
         let cur = self.cursor;
         if cur.p >= self.paras.len() {
@@ -4689,6 +4905,7 @@ impl Doc {
 
     /// Checks if a formatting code exists immediately to the right of the cursor,
     /// and if so, deletes it and returns true.
+    #[allow(dead_code)]
     pub fn delete_code_forward(&mut self) -> bool {
         let cur = self.cursor;
         if cur.p >= self.paras.len() {
@@ -5096,6 +5313,7 @@ impl Doc {
     }
 }
 
+#[allow(dead_code)]
 fn revert_style_boundary(chars: &mut [Ch], start: usize, from_style: Style, to_style: Style) -> bool {
     if from_style.font != to_style.font {
         for ch in &mut chars[start..] {
@@ -6417,5 +6635,90 @@ mod tests {
         d.block = Some((Pos::new(0, 0), Pos::new(1, 0)));
         assert!(d.toggle_block_protect());
         assert!(d.paras[0].keep_together && d.paras[0].keep_with_next && d.paras[1].keep_together);
+    }
+
+    #[test]
+    fn style_at_pos_handles_normal_para_start_table_cell_and_empty_lines() {
+        let mut d = Doc::new("S.WPD");
+        let bold = Style {
+            bold: true,
+            ..Style::default()
+        };
+        let ital = Style {
+            italic: true,
+            ..Style::default()
+        };
+        d.insert_text("Hi", bold);
+        d.insert_text(" ", Style::default());
+        d.insert_text("yo", ital);
+
+        // Start of paragraph reads first char's style.
+        assert!(d.style_at_pos(Pos::new(0, 0)).bold);
+        // Inside/end of bold reads preceding bold char.
+        assert!(d.style_at_pos(Pos::new(0, 2)).bold);
+        // Right after space reads plain.
+        assert_eq!(d.style_at_pos(Pos::new(0, 3)), Style::default());
+        // After italic reads italic.
+        assert!(d.style_at_pos(Pos::new(0, 5)).italic);
+
+        // Multi-line table cell: line 2 starts bold after '\n'.
+        d.paras.push(Para {
+            table: Some(Table::new(1, 1, true, false)),
+            ..Para::default()
+        });
+        d.cursor = Pos::cell(1, 0, 0, 0);
+        d.insert_text("Top", Style::default());
+        d.insert_text("\n", Style::default());
+        d.insert_text("Bot", bold);
+        d.insert_text("\n", Style::default());
+
+        assert_eq!(d.style_at_pos(Pos::cell(1, 0, 0, 4)), bold);
+        assert_eq!(d.style_at_pos(Pos::cell(1, 0, 0, 8)), Style::default());
+        d.cursor = Pos::cell(1, 0, 0, 8);
+        assert!(d.is_empty_line_at_cursor());
+        d.cursor = Pos::cell(1, 0, 0, 5);
+        assert!(!d.is_empty_line_at_cursor());
+    }
+
+    #[test]
+    fn delete_inline_attr_code_handles_paired_font_and_color_codes() {
+        let mut d = Doc::new("DEL.WPD");
+        let helv = crate::theme::urw_index("Helvetica").unwrap();
+        let both = Style {
+            bold: true,
+            italic: true,
+            font: Some(helv),
+            size: Some(18),
+            color: PrintColor::Red,
+            ..Style::default()
+        };
+        d.insert_text("ab", Style::default());
+        d.insert_text("cd", both);
+        d.insert_text("ef", Style::default());
+
+        // Delete [Bold On] at pos 2 removes bold only, keeping italic/font/size/color.
+        assert!(d.delete_inline_attr_code(Pos::new(0, 2), StyleAttr::Bold, true));
+        assert!(!d.paras[0].chars[2].style.bold);
+        assert!(!d.paras[0].chars[3].style.bold);
+        assert!(d.paras[0].chars[2].style.italic);
+        assert_eq!(d.paras[0].chars[2].style.font, Some(helv));
+        assert_eq!(d.paras[0].chars[2].style.color, PrintColor::Red);
+
+        // Delete [Ital Off] at pos 4 walks backward and removes italic across run.
+        assert!(d.delete_inline_attr_code(Pos::new(0, 4), StyleAttr::Italic, false));
+        assert!(!d.paras[0].chars[2].style.italic);
+        assert!(!d.paras[0].chars[3].style.italic);
+        assert_eq!(d.paras[0].chars[2].style.size, Some(18));
+
+        // Delete [Font:...] at pos 2 reverts font and size to preceding char (None, None).
+        assert!(d.delete_inline_attr_code(Pos::new(0, 2), StyleAttr::FontAndSize, true));
+        assert_eq!(d.paras[0].chars[2].style.font, None);
+        assert_eq!(d.paras[0].chars[3].style.size, None);
+        assert_eq!(d.paras[0].chars[2].style.color, PrintColor::Red);
+
+        // Delete [Color:Red] at pos 2 reverts color to preceding char (Default).
+        assert!(d.delete_inline_attr_code(Pos::new(0, 2), StyleAttr::Color, true));
+        assert_eq!(d.paras[0].chars[2].style.color, PrintColor::Default);
+        assert_eq!(d.paras[0].chars[3].style.color, PrintColor::Default);
     }
 }

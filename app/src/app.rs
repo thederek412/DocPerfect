@@ -1250,6 +1250,8 @@ enum Act {
     MenuSubSel(usize),
     Pointer(Pos, bool),
     DragStart(Pos),
+    CodeClick(usize),
+    CodeDoubleClick(usize),
     /// Right-clicking a marked word opens its correction list.
     FixAt(Pos),
     Scroll(i32),
@@ -1570,18 +1572,121 @@ enum CodeKind {
     Structural,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum CodeAction {
+    None,
+    Char,
+    HardReturn,
+    CellEnd,
+    InlineAttr { attr: model::StyleAttr, is_on: bool },
+    PendingAttr { attr: model::StyleAttr, is_on: bool },
+    ParaPageBreak,
+    ParaColBreak,
+    ParaSection,
+    ParaCenterPage,
+    ParaKeepTogether,
+    ParaKeepWithNext,
+    ParaOutline,
+    ParaStyle,
+    ParaAlign,
+    ParaIndent,
+    ParaRightIndent,
+    ParaDoubleIndent,
+    ParaHanging,
+    DocBaseFont,
+    DocHeaderFooter(u8),
+    DocPageNum,
+    DocTabs,
+    DocColumns,
+    DocHyphenation,
+    Footnote(u32),
+    Endnote(u32),
+}
+
 struct CodeChunk {
     text: String,
     kind: CodeKind,
     pos: Pos,
     break_after: bool,
+    style_before: Style,
+    action: CodeAction,
+    /// Index in `collect_base_code_chunks()`, or `None` for synthesized pending codes.
+    base_idx: Option<usize>,
 }
 
 impl CodeChunk {
     fn is_code(&self) -> bool {
         self.kind != CodeKind::Text
     }
+
+    fn is_nav_stop(&self) -> bool {
+        self.kind != CodeKind::DocHeader && self.action != CodeAction::None
+    }
 }
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum RevealDelResult {
+    NotCode,
+    Deleted,
+    Blocked,
+}
+
+fn effective_style_eq(a: Style, b: Style, base_font: usize, base_size: u8) -> bool {
+    a.bold == b.bold
+        && a.underline == b.underline
+        && a.double_underline == b.double_underline
+        && a.italic == b.italic
+        && a.superscript == b.superscript
+        && a.subscript == b.subscript
+        && a.strikeout == b.strikeout
+        && a.small_caps == b.small_caps
+        && a.redline == b.redline
+        && a.color == b.color
+        && a.font.unwrap_or(base_font) == b.font.unwrap_or(base_font)
+        && a.size.unwrap_or(base_size) == b.size.unwrap_or(base_size)
+}
+
+fn style_flag_get(s: Style, attr: model::StyleAttr) -> bool {
+    match attr {
+        model::StyleAttr::Bold => s.bold,
+        model::StyleAttr::Underline => s.underline,
+        model::StyleAttr::DoubleUnderline => s.double_underline,
+        model::StyleAttr::Italic => s.italic,
+        model::StyleAttr::Superscript => s.superscript,
+        model::StyleAttr::Subscript => s.subscript,
+        model::StyleAttr::Strikeout => s.strikeout,
+        model::StyleAttr::SmallCaps => s.small_caps,
+        model::StyleAttr::Redline => s.redline,
+        model::StyleAttr::FontAndSize | model::StyleAttr::Color => false,
+    }
+}
+
+fn style_flag_set(s: &mut Style, attr: model::StyleAttr, val: bool) {
+    match attr {
+        model::StyleAttr::Bold => s.bold = val,
+        model::StyleAttr::Underline => s.underline = val,
+        model::StyleAttr::DoubleUnderline => s.double_underline = val,
+        model::StyleAttr::Italic => s.italic = val,
+        model::StyleAttr::Superscript => s.superscript = val,
+        model::StyleAttr::Subscript => s.subscript = val,
+        model::StyleAttr::Strikeout => s.strikeout = val,
+        model::StyleAttr::SmallCaps => s.small_caps = val,
+        model::StyleAttr::Redline => s.redline = val,
+        model::StyleAttr::FontAndSize | model::StyleAttr::Color => {}
+    }
+}
+
+const PAIRED_ATTRS_OPEN: [(model::StyleAttr, &str, &str); 9] = [
+    (model::StyleAttr::Bold, "[Bold On]", "[Bold Off]"),
+    (model::StyleAttr::Underline, "[Und On]", "[Und Off]"),
+    (model::StyleAttr::DoubleUnderline, "[Dbl Und On]", "[Dbl Und Off]"),
+    (model::StyleAttr::Italic, "[Ital On]", "[Ital Off]"),
+    (model::StyleAttr::Superscript, "[Suprscpt On]", "[Suprscpt Off]"),
+    (model::StyleAttr::Subscript, "[Subscpt On]", "[Subscpt Off]"),
+    (model::StyleAttr::Strikeout, "[StkOut On]", "[StkOut Off]"),
+    (model::StyleAttr::SmallCaps, "[Sm Cap On]", "[Sm Cap Off]"),
+    (model::StyleAttr::Redline, "[Redln On]", "[Redln Off]"),
+];
 
 struct CodesLayout {
     pane: Rect,
@@ -1606,6 +1711,8 @@ pub struct App {
     menu_sub: Option<usize>,
     menu_sub_sel: usize,
     typing: Style,
+    typing_override: bool,
+    code_cursor: Option<usize>,
     typeover: bool,
     theme_idx: usize,
     font_size: f32,
@@ -1774,6 +1881,8 @@ impl App {
             menu_sub: None,
             menu_sub_sel: 0,
             typing: Style::default(),
+            typing_override: false,
+            code_cursor: None,
             typeover: false,
             theme_idx,
             font_size,
@@ -1974,6 +2083,7 @@ impl App {
         // Start with a clean view of the top of the document.  In the
         // welcome note, put the cursor in the first ordinary paragraph.
         app.docs[app.active].scroll = 0;
+        app.sync_typing();
         if recovered {
             app.flash("Recovered your last session - use Save As to keep it");
         } else if app.screenshot.is_none() {
@@ -2244,9 +2354,9 @@ impl App {
                     d.base_font = self.default_font;
                     self.docs.push(d);
                     self.active = self.docs.len() - 1;
-                    self.typing = Style::default();
                     self.show_codes = false;
                     self.doc_mut().scroll = 0;
+                    self.sync_typing();
                 }
             }
             Cmd::Open => self.open_files(FileMode::Open),
@@ -2273,6 +2383,7 @@ impl App {
             Cmd::Exit => self.request_exit(ctx),
             Cmd::Undo => {
                 if self.doc_mut().undo() {
+                    self.sync_typing();
                     self.flash("Undo");
                 } else {
                     self.flash("Nothing to undo");
@@ -2280,6 +2391,7 @@ impl App {
             }
             Cmd::Redo => {
                 if self.doc_mut().redo() {
+                    self.sync_typing();
                     self.flash("Redo");
                 } else {
                     self.flash("Nothing to redo");
@@ -2289,12 +2401,14 @@ impl App {
             Cmd::SelectAll => {
                 self.doc_mut().select_all();
                 self.sel_anchor = Some(Pos::default());
+                self.sync_typing();
             }
             Cmd::SelectSentence => {
                 self.doc_mut().select_sentence();
                 if let Some((a, _)) = self.doc().selection() {
                     self.sel_anchor = Some(a);
                 }
+                self.sync_typing();
                 self.flash("Sentence blocked");
             }
             Cmd::SelectParagraph => {
@@ -2302,6 +2416,7 @@ impl App {
                 if let Some((a, _)) = self.doc().selection() {
                     self.sel_anchor = Some(a);
                 }
+                self.sync_typing();
                 self.flash("Paragraph blocked");
             }
             Cmd::UpperCase => {
@@ -2316,8 +2431,11 @@ impl App {
             Cmd::Cut => {
                 self.copy_block(ctx);
                 if self.doc().has_block() {
+                    let kept = self.doc().selection_style();
                     self.doc_mut().begin_action();
                     self.doc_mut().delete_block();
+                    self.typing = kept;
+                    self.after_typing_style_changed();
                 }
             }
             Cmd::Paste => {
@@ -2330,19 +2448,31 @@ impl App {
             }
             Cmd::EraseBlock => {
                 if self.doc().has_block() {
+                    let kept = self.doc().selection_style();
                     self.doc_mut().begin_action();
                     self.doc_mut().delete_block();
+                    self.typing = kept;
+                    self.after_typing_style_changed();
                 } else {
                     self.flash("No block selected");
                 }
             }
             Cmd::Reveal => {
                 self.show_codes = !self.show_codes;
-                self.flash(if self.show_codes {
-                    "Reveal codes on"
+                if self.show_codes {
+                    if !self.typing_override {
+                        self.code_cursor =
+                            self.find_code_cursor_for_style(self.doc().cursor, self.typing);
+                    }
+                    self.flash("Reveal codes on");
                 } else {
-                    "Reveal codes off"
-                });
+                    self.code_cursor = None;
+                    let bf = self.doc().base_font;
+                    let bs = self.doc().base_size;
+                    self.typing_override =
+                        !effective_style_eq(self.typing, self.doc().style_at_cursor(), bf, bs);
+                    self.flash("Reveal codes off");
+                }
             }
             Cmd::Find => {
                 let last = self.last_search.clone();
@@ -2395,12 +2525,14 @@ impl App {
                 let style = self.typing;
                 self.doc_mut().begin_typing();
                 self.doc_mut().insert_text(&d, style);
+                self.after_text_insert();
             }
             Cmd::Time => {
                 let t = time_string();
                 let style = self.typing;
                 self.doc_mut().begin_typing();
                 self.doc_mut().insert_text(&t, style);
+                self.after_text_insert();
             }
             Cmd::WordCount => {
                 let words = self.doc().word_count();
@@ -2431,8 +2563,8 @@ impl App {
             Cmd::SwitchDoc => {
                 if self.docs.len() > 1 {
                     self.active = (self.active + 1) % self.docs.len();
-                    self.typing = self.doc().style_at_cursor();
                     self.show_codes = false;
+                    self.sync_typing();
                     self.flash(format!("Doc {}", self.active + 1));
                 } else {
                     self.flash("Only one document is open");
@@ -2456,10 +2588,13 @@ impl App {
                 self.overlay = Overlay::PrintColor(sel);
             }
             Cmd::Normal => {
-                self.typing = Style::default();
                 if self.doc().has_block() {
                     self.doc_mut().begin_action();
                     self.doc_mut().set_style_on_block(Style::default());
+                    self.sync_typing();
+                } else {
+                    self.typing = Style::default();
+                    self.after_typing_style_changed();
                 }
                 self.flash("Normal text");
             }
@@ -2587,7 +2722,7 @@ impl App {
                 }
                 self.docs[self.active].cursor = Pos::default();
                 self.docs[self.active].scroll = 0;
-                self.typing = Style::default();
+                self.sync_typing();
                 self.flash("Welcome note - press Esc, = for the menu");
             }
             Cmd::About => self.overlay = Overlay::About,
@@ -2711,14 +2846,14 @@ impl App {
                 let style = self.typing;
                 self.doc_mut().begin_typing();
                 self.doc_mut().insert_text("\u{00A0}", style);
-                self.after_edit();
+                self.after_text_insert();
                 self.flash("Inserted non-breaking space");
             }
             Cmd::InsertSoftHyphen => {
                 let style = self.typing;
                 self.doc_mut().begin_typing();
                 self.doc_mut().insert_text("\u{00AD}", style);
-                self.after_edit();
+                self.after_text_insert();
                 self.flash("Inserted soft hyphen");
             }
         }
@@ -2783,7 +2918,7 @@ impl App {
                     } else {
                         self.doc_mut().insert_text(t, style);
                     }
-                    self.after_edit();
+                    self.after_text_insert();
                 }
                 MacroEvent::Paste(t) => {
                     self.paste_text(t, false);
@@ -2825,7 +2960,7 @@ impl App {
     }
 
     fn step_text_size(&mut self, larger: bool) {
-        let cur_size = self.doc().size_at_cursor();
+        let cur_size = self.typing.size.unwrap_or(self.doc().base_size);
         let new_size = if larger {
             match cur_size {
                 0..=7 => 8,
@@ -2855,18 +2990,26 @@ impl App {
             }
         };
 
-        let doc = self.doc_mut();
-        doc.begin_action();
-        if doc.has_block() {
+        let has_block = self.doc().has_block();
+        if has_block {
+            let doc = self.doc_mut();
+            doc.begin_action();
             doc.set_size_on_block(Some(new_size));
             doc.block = None;
-        } else if doc.cursor == Pos::default() {
-            doc.base_size = new_size;
-            doc.set_size_from_cursor(Some(new_size));
+            self.typing.size = Some(new_size);
+            self.sync_typing();
         } else {
-            doc.set_size_from_cursor(Some(new_size));
+            let doc = self.doc_mut();
+            if doc.cursor == Pos::default() && doc.char_count() == 0 {
+                doc.begin_action();
+                doc.base_size = new_size;
+                doc.dirty = true;
+                self.typing.size = None;
+            } else {
+                self.typing.size = Some(new_size);
+            }
+            self.after_typing_style_changed();
         }
-        self.typing.size = Some(new_size);
         self.flash(format!("Text size: {}pt", new_size));
         self.after_edit();
     }
@@ -2937,6 +3080,8 @@ impl App {
                     }
                 });
             }
+            self.typing = self.doc().selection_style();
+            self.typing_override = false;
         } else {
             match which {
                 0 => self.typing.bold = !self.typing.bold,
@@ -2959,6 +3104,7 @@ impl App {
                 7 => self.typing.double_underline = !self.typing.double_underline,
                 _ => self.typing.redline = !self.typing.redline,
             }
+            self.after_typing_style_changed();
             let (name, on) = match which {
                 0 => ("Bold", self.typing.bold),
                 1 => ("Underline", self.typing.underline),
@@ -3090,11 +3236,12 @@ impl App {
             let next_fn_id = self.doc().next_footnote_id;
             let parsed = crate::markdown::parse_markdown_doc(text, style, base_size, next_fn_id);
             self.doc_mut().insert_markdown(parsed);
+            self.sync_typing();
             self.after_edit();
             self.flash("Pasted formatted Markdown");
         } else {
             self.doc_mut().insert_text(text, style);
-            self.after_edit();
+            self.after_text_insert();
         }
     }
 
@@ -3109,6 +3256,97 @@ impl App {
             self.doc_mut().block = Some((c, c));
             self.flash("Block on: move the cursor, then copy, cut or erase");
         }
+    }
+
+    fn sync_typing(&mut self) {
+        self.typing = if self.doc().has_block() {
+            self.doc().selection_style()
+        } else {
+            self.doc().style_at_cursor()
+        };
+        self.typing_override = false;
+        self.code_cursor = if self.show_codes {
+            self.find_code_cursor_for_style(self.doc().cursor, self.typing)
+        } else {
+            None
+        };
+    }
+
+    fn find_code_cursor_for_style(&self, pos: Pos, target: Style) -> Option<usize> {
+        let base = self.collect_base_code_chunks();
+        let bf = self.doc().base_font;
+        let bs = self.doc().base_size;
+        base.iter()
+            .position(|c| {
+                c.pos == pos
+                    && c.kind == CodeKind::Text
+                    && effective_style_eq(c.style_before, target, bf, bs)
+            })
+            .or_else(|| {
+                base.iter().position(|c| {
+                    c.pos == pos
+                        && (c.action == CodeAction::HardReturn || c.action == CodeAction::CellEnd)
+                        && effective_style_eq(c.style_before, target, bf, bs)
+                })
+            })
+            .or_else(|| {
+                base.iter().position(|c| {
+                    c.pos == pos
+                        && c.is_nav_stop()
+                        && effective_style_eq(c.style_before, target, bf, bs)
+                })
+            })
+            .or_else(|| reveal_cursor_chunk(&base, pos))
+    }
+
+    fn after_typing_style_changed(&mut self) {
+        let pos = self.doc().cursor;
+        let target = self.typing;
+        let base = self.collect_base_code_chunks();
+        let bf = self.doc().base_font;
+        let bs = self.doc().base_size;
+        let exact = base
+            .iter()
+            .position(|c| {
+                c.pos == pos
+                    && c.kind == CodeKind::Text
+                    && effective_style_eq(c.style_before, target, bf, bs)
+            })
+            .or_else(|| {
+                base.iter().position(|c| {
+                    c.pos == pos
+                        && (c.action == CodeAction::HardReturn || c.action == CodeAction::CellEnd)
+                        && effective_style_eq(c.style_before, target, bf, bs)
+                })
+            })
+            .or_else(|| {
+                base.iter().position(|c| {
+                    c.pos == pos
+                        && c.is_nav_stop()
+                        && effective_style_eq(c.style_before, target, bf, bs)
+                })
+            });
+        if let Some(idx) = exact {
+            self.code_cursor = Some(idx);
+            self.typing_override = false;
+        } else {
+            let keep = self.code_cursor.filter(|&ci| {
+                base.get(ci)
+                    .is_some_and(|c| c.pos == pos && c.kind != CodeKind::DocHeader)
+            });
+            self.code_cursor = keep.or_else(|| reveal_cursor_chunk(&base, pos));
+            self.typing_override = true;
+        }
+    }
+
+    fn after_text_insert(&mut self) {
+        self.typing_override = false;
+        self.code_cursor = if self.show_codes {
+            self.find_code_cursor_for_style(self.doc().cursor, self.typing)
+        } else {
+            None
+        };
+        self.after_edit();
     }
 
     fn set_cursor(&mut self, pos: Pos, extend: bool) {
@@ -3126,6 +3364,7 @@ impl App {
             d.block = None;
         }
         self.goal_col = None;
+        self.sync_typing();
     }
 
     fn save_active(&mut self, ctx: &egui::Context) {
@@ -3205,9 +3444,9 @@ impl App {
                 } else {
                     self.docs[self.active] = d;
                 }
-                self.typing = Style::default();
                 self.show_codes = false;
                 self.overlay = Overlay::None;
+                self.sync_typing();
                 if warnings.is_empty() {
                     self.flash(format!("Opened {}", name));
                 } else {
@@ -3514,8 +3753,12 @@ impl App {
     }
 
     fn open_fonts(&mut self) {
-        let sel = self.doc().font_at_cursor().min(theme::URW_FACES.len() - 1);
-        let size = self.doc().size_at_cursor();
+        let sel = self
+            .typing
+            .font
+            .unwrap_or(self.doc().base_font)
+            .min(theme::URW_FACES.len() - 1);
+        let size = self.typing.size.unwrap_or(self.doc().base_size);
         self.overlay = Overlay::Fonts(FontState {
             sel,
             scroll: 0,
@@ -3534,34 +3777,53 @@ impl App {
             ),
             _ => return,
         };
-        let doc = self.doc_mut();
-        doc.begin_action();
-        if doc.has_block() {
+        let has_block = self.doc().has_block();
+        if has_block {
+            let doc = self.doc_mut();
+            doc.begin_action();
             doc.set_font_on_block(Some(index));
             if size_changed {
                 doc.set_size_on_block(Some(size));
+            }
+            self.typing.font = Some(index);
+            if size_changed {
+                self.typing.size = Some(size);
             }
             // Keep the block alive while the chooser stays open, so a face
             // click followed by a size click formats the same block.  Closing
             // the chooser ends the block as Apply used to.
             if close {
-                doc.block = None;
+                self.doc_mut().block = None;
+                self.sync_typing();
             }
-        } else if doc.cursor == Pos::default() {
-            doc.base_font = index;
-            if size_changed {
-                doc.base_size = size;
-                doc.set_size_from_cursor(Some(size));
-            }
-            doc.set_font_from_cursor(Some(index));
         } else {
-            doc.set_font_from_cursor(Some(index));
-            if size_changed {
-                doc.set_size_from_cursor(Some(size));
+            let at_start = self.doc().cursor == Pos::default() && self.doc().paras[0].table.is_none();
+            let char_font_none = self
+                .doc()
+                .chars_at(self.doc().cursor)
+                .get(self.doc().cursor.c)
+                .map(|ch| ch.style.font.is_none())
+                .unwrap_or(true);
+            if at_start {
+                let doc = self.doc_mut();
+                doc.begin_action();
+                doc.base_font = index;
+                if size_changed {
+                    doc.base_size = size;
+                }
+                doc.dirty = true;
+                self.typing.font = if char_font_none { None } else { Some(index) };
+                if size_changed {
+                    self.typing.size = Some(size);
+                }
+            } else {
+                self.typing.font = Some(index);
+                if size_changed {
+                    self.typing.size = Some(size);
+                }
             }
+            self.after_typing_style_changed();
         }
-        self.typing.font = Some(index);
-        self.typing.size = Some(size);
         if close {
             self.overlay = Overlay::None;
         } else if let Overlay::Fonts(f) = &mut self.overlay {
@@ -3699,6 +3961,7 @@ impl App {
             self.doc_mut().cursor = b;
             self.sel_anchor = Some(a);
             self.goal_col = None;
+            self.sync_typing();
             self.flash("Found");
         } else {
             self.flash(format!("'{}' not found", needle));
@@ -3725,6 +3988,7 @@ impl App {
             d.delete_block();
             d.cursor = a;
             d.insert_text(&repl, style);
+            self.sync_typing();
             if let Overlay::Replace(r) = &mut self.overlay {
                 r.message = "Replaced 1".to_string();
             }
@@ -3762,6 +4026,9 @@ impl App {
             if count > 1000 {
                 break;
             }
+        }
+        if count > 0 {
+            self.sync_typing();
         }
         if let Overlay::Replace(r) = &mut self.overlay {
             r.message = format!("Replaced {}", count);
@@ -3828,6 +4095,7 @@ impl App {
         d.delete_block();
         d.cursor = start_pos;
         d.insert_text(replacement, style);
+        self.sync_typing();
     }
 
     fn fix_change(&mut self, pick: Option<usize>) {
@@ -3919,6 +4187,7 @@ impl App {
         d.delete_block();
         d.cursor = start_pos;
         d.insert_text(&replacement, style);
+        self.sync_typing();
         self.overlay = Overlay::None;
         self.flash(format!("Replaced with '{}'", replacement));
     }
@@ -4297,7 +4566,7 @@ impl App {
                     } else {
                         self.doc_mut().insert_text(t, style);
                     }
-                    self.after_edit();
+                    self.after_text_insert();
                     if let Some(rec) = self.recording_macro.as_mut() {
                         rec.events.push(MacroEvent::Text(t.clone()));
                     }
@@ -4313,8 +4582,11 @@ impl App {
                 egui::Event::Cut => {
                     self.copy_block(ctx);
                     if self.doc().has_block() {
+                        let kept = self.doc().selection_style();
                         self.doc_mut().begin_action();
                         self.doc_mut().delete_block();
+                        self.typing = kept;
+                        self.after_typing_style_changed();
                         self.after_edit();
                     }
                 }
@@ -4642,14 +4914,64 @@ impl App {
                     return;
                 }
                 Key::Backspace => {
-                    self.doc_mut().begin_action();
-                    self.doc_mut().delete_word_back();
+                    if self.doc().has_block() {
+                        let kept = self.doc().selection_style();
+                        self.doc_mut().begin_action();
+                        self.doc_mut().delete_word_back();
+                        self.typing = kept;
+                        self.after_typing_style_changed();
+                    } else {
+                        let del_style = {
+                            let d = self.doc();
+                            let chars = d.chars_at(d.cursor);
+                            if d.cursor.c > 0 {
+                                chars.get(d.cursor.c - 1).map(|c| c.style)
+                            } else {
+                                None
+                            }
+                        };
+                        self.doc_mut().begin_action();
+                        self.doc_mut().delete_word_back();
+                        if self.doc().is_empty_line_at_cursor() {
+                            if let Some(st) = del_style {
+                                self.typing = st;
+                                self.after_typing_style_changed();
+                            } else {
+                                self.sync_typing();
+                            }
+                        } else {
+                            self.sync_typing();
+                        }
+                    }
                     self.after_edit();
                     return;
                 }
                 Key::Delete => {
-                    self.doc_mut().begin_action();
-                    self.doc_mut().delete_word_forward();
+                    if self.doc().has_block() {
+                        let kept = self.doc().selection_style();
+                        self.doc_mut().begin_action();
+                        self.doc_mut().delete_word_forward();
+                        self.typing = kept;
+                        self.after_typing_style_changed();
+                    } else {
+                        let del_style = {
+                            let d = self.doc();
+                            let chars = d.chars_at(d.cursor);
+                            chars.get(d.cursor.c).map(|c| c.style)
+                        };
+                        self.doc_mut().begin_action();
+                        self.doc_mut().delete_word_forward();
+                        if self.doc().is_empty_line_at_cursor() {
+                            if let Some(st) = del_style {
+                                self.typing = st;
+                                self.after_typing_style_changed();
+                            } else {
+                                self.sync_typing();
+                            }
+                        } else {
+                            self.sync_typing();
+                        }
+                    }
                     self.after_edit();
                     return;
                 }
@@ -4715,12 +5037,32 @@ impl App {
                 if !alt && self.auto_fractions && !self.typeover {
                     self.doc_mut().try_auto_fraction_at_cursor();
                 }
-                let style = self.typing;
                 self.doc_mut().begin_typing();
                 if alt {
                     self.doc_mut().insert_page_break();
+                    self.sync_typing();
+                } else if self.doc().is_in_table() {
+                    let saved = self.typing;
+                    self.doc_mut().insert_text("\n", Style::default());
+                    self.typing = saved;
+                    let bf = self.doc().base_font;
+                    let bs = self.doc().base_size;
+                    self.typing_override =
+                        !effective_style_eq(self.typing, self.doc().style_at_cursor(), bf, bs);
+                    self.code_cursor = None;
                 } else {
-                    self.doc_mut().insert_text("\n", style);
+                    let saved = self.typing;
+                    self.doc_mut().insert_text("\n", saved);
+                    if self.doc().is_empty_line_at_cursor() {
+                        self.typing = saved;
+                        let bf = self.doc().base_font;
+                        let bs = self.doc().base_size;
+                        self.typing_override =
+                            !effective_style_eq(self.typing, self.doc().style_at_cursor(), bf, bs);
+                        self.code_cursor = None;
+                    } else {
+                        self.sync_typing();
+                    }
                 }
                 self.after_edit();
                 return;
@@ -4748,6 +5090,7 @@ impl App {
                         }
                         self.sel_anchor = None;
                     }
+                    self.sync_typing();
                     self.after_edit();
                     return;
                 }
@@ -4764,33 +5107,99 @@ impl App {
                 let style = self.typing;
                 self.doc_mut().begin_typing();
                 self.doc_mut().insert_text("\t", style);
-                self.after_edit();
+                self.after_text_insert();
                 return;
             }
             Key::Backspace => {
-                if self.show_codes && self.doc_mut().delete_code_back() {
-                    self.flash("Code deleted");
-                    self.after_edit();
-                    return;
+                if self.show_codes && !self.doc().has_block() {
+                    match self.delete_reveal_code(false) {
+                        RevealDelResult::Deleted => {
+                            self.flash("Code deleted");
+                            self.after_edit();
+                            return;
+                        }
+                        RevealDelResult::Blocked => return,
+                        RevealDelResult::NotCode => {}
+                    }
                 }
-                self.begin_delete();
-                self.doc_mut().backspace();
+                if self.doc().has_block() {
+                    let kept = self.doc().selection_style();
+                    self.begin_delete();
+                    self.doc_mut().backspace();
+                    self.typing = kept;
+                    self.after_typing_style_changed();
+                } else {
+                    let del_style = {
+                        let d = self.doc();
+                        let chars = d.chars_at(d.cursor);
+                        if d.cursor.c > 0 {
+                            chars.get(d.cursor.c - 1).map(|c| c.style)
+                        } else {
+                            None
+                        }
+                    };
+                    self.begin_delete();
+                    self.doc_mut().backspace();
+                    if self.doc().is_empty_line_at_cursor() {
+                        if let Some(st) = del_style {
+                            self.typing = st;
+                            self.after_typing_style_changed();
+                        } else {
+                            self.sync_typing();
+                        }
+                    } else {
+                        self.sync_typing();
+                    }
+                }
                 self.after_edit();
                 return;
             }
             Key::Delete => {
-                if self.show_codes && self.doc_mut().delete_code_forward() {
-                    self.flash("Code deleted");
-                    self.after_edit();
-                    return;
+                if self.show_codes && !self.doc().has_block() {
+                    match self.delete_reveal_code(true) {
+                        RevealDelResult::Deleted => {
+                            self.flash("Code deleted");
+                            self.after_edit();
+                            return;
+                        }
+                        RevealDelResult::Blocked => return,
+                        RevealDelResult::NotCode => {}
+                    }
                 }
-                self.begin_delete();
-                self.doc_mut().delete_forward();
+                if self.doc().has_block() {
+                    let kept = self.doc().selection_style();
+                    self.begin_delete();
+                    self.doc_mut().delete_forward();
+                    self.typing = kept;
+                    self.after_typing_style_changed();
+                } else {
+                    let del_style = {
+                        let d = self.doc();
+                        let chars = d.chars_at(d.cursor);
+                        chars.get(d.cursor.c).map(|c| c.style)
+                    };
+                    self.begin_delete();
+                    self.doc_mut().delete_forward();
+                    if self.doc().is_empty_line_at_cursor() {
+                        if let Some(st) = del_style {
+                            self.typing = st;
+                            self.after_typing_style_changed();
+                        } else {
+                            self.sync_typing();
+                        }
+                    } else {
+                        self.sync_typing();
+                    }
+                }
                 self.after_edit();
                 return;
             }
             Key::ArrowLeft => {
                 let extend = shift || self.doc().has_block();
+                if self.show_codes && !extend {
+                    self.step_reveal_cursor(-1);
+                    return;
+                }
                 let mut d = self.docs[self.active].clone_for_move();
                 d.left();
                 let p = d.cursor;
@@ -4799,6 +5208,10 @@ impl App {
             }
             Key::ArrowRight => {
                 let extend = shift || self.doc().has_block();
+                if self.show_codes && !extend {
+                    self.step_reveal_cursor(1);
+                    return;
+                }
                 let mut d = self.docs[self.active].clone_for_move();
                 d.right();
                 let p = d.cursor;
@@ -5512,13 +5925,16 @@ impl App {
 
     fn insert_dingbat_char(&mut self, ch: char) {
         self.overlay = Overlay::None;
+        let saved_typing = self.typing;
         let style = Style {
             font: Some(theme::ZAPF_DINGBATS),
-            size: self.typing.size,
+            size: saved_typing.size,
             ..Style::default()
         };
         self.doc_mut().begin_action();
         self.doc_mut().insert_text(&ch.to_string(), style);
+        self.typing = saved_typing;
+        self.after_typing_style_changed();
         self.after_edit();
         self.flash(format!("Inserted Zapf Dingbats U+{:04X}", ch as u32));
     }
@@ -5528,7 +5944,7 @@ impl App {
         let style = self.typing;
         self.doc_mut().begin_action();
         self.doc_mut().insert_text(&ch.to_string(), style);
-        self.after_edit();
+        self.after_text_insert();
         self.flash(format!("Inserted U+{:04X}", ch as u32));
     }
 
@@ -5544,8 +5960,11 @@ impl App {
                 });
             }
             doc.dirty = true;
+            self.typing = self.doc().selection_style();
+            self.typing_override = false;
         } else {
             self.typing.color = color;
+            self.after_typing_style_changed();
         }
         self.flash(format!("Print color: {}", color.name()));
     }
@@ -7230,11 +7649,13 @@ impl App {
         } else if let Some(name) = apply_name {
             self.doc_mut().begin_action();
             self.doc_mut().apply_style(&name);
+            self.sync_typing();
             self.overlay = Overlay::None;
             self.flash(format!("Style: {}", name));
         } else if clear {
             self.doc_mut().begin_action();
             self.doc_mut().clear_style();
+            self.sync_typing();
             self.overlay = Overlay::None;
             self.flash("Style cleared");
         } else if let Some(name) = delete_name {
@@ -7398,6 +7819,7 @@ impl App {
         self.doc_mut().begin_action();
         if self.doc_mut().insert_table(st.cols, st.rows, st.borders, st.header_rule) {
             self.sel_anchor = None;
+            self.sync_typing();
             self.after_edit();
             self.flash(format!("Created {}x{} table", st.rows, st.cols));
         } else {
@@ -7988,15 +8410,24 @@ impl App {
                         d.cursor = pos;
                         d.block = None;
                     }
+                    self.sync_typing();
                 }
                 Act::DragStart(pos) => {
                     self.sel_anchor = Some(pos);
                     let d = self.doc_mut();
                     d.cursor = pos;
                     d.block = None;
+                    self.sync_typing();
+                }
+                Act::CodeClick(idx) => {
+                    self.apply_code_click(idx);
+                }
+                Act::CodeDoubleClick(idx) => {
+                    self.apply_code_double_click(idx, ctx);
                 }
                 Act::FixAt(pos) => {
                     self.doc_mut().cursor = pos;
+                    self.sync_typing();
                     self.open_fix_at(pos);
                 }
                 Act::Scroll(steps) => {
@@ -8278,12 +8709,14 @@ impl App {
                 Act::StyleApply(name) => {
                     self.doc_mut().begin_action();
                     self.doc_mut().apply_style(&name);
+                    self.sync_typing();
                     self.overlay = Overlay::None;
                     self.flash(format!("Style: {}", name));
                 }
                 Act::StyleClear => {
                     self.doc_mut().begin_action();
                     self.doc_mut().clear_style();
+                    self.sync_typing();
                     self.overlay = Overlay::None;
                     self.flash("Style cleared");
                 }
@@ -9838,49 +10271,72 @@ impl App {
             self.draw_codes(painter, geo, m, pal);
         }
 
+        let in_codes = |p: Pos2| -> bool {
+            self.show_codes && p.y >= geo.text.bottom() - self.codes_height(geo)
+        };
         if let Some(resp) = &text_resp {
-            if resp.clicked() {
+            if resp.double_clicked() {
                 if let Some(pos) = resp.interact_pointer_pos() {
-                    let p = self.pos_at(ui.ctx(), pos, geo, m);
-                    let (_, _, word) = current_word(doc, p);
-                    let trimmed = word.trim_matches('\'');
-                    if self.mark_spelling
-                        && !trimmed.is_empty()
-                        && !self.ignored.contains(&trimmed.to_lowercase())
-                        && dict::flags(&self.dict, trimmed)
-                    {
-                        // A plain left click on a marked word opens its
-                        // correction list; no right-click anywhere.
-                        acts.push(Act::FixAt(p));
+                    if in_codes(pos) {
+                        if let Some(idx) = self.code_chunk_at(ui.ctx(), pos, geo, m) {
+                            acts.push(Act::CodeDoubleClick(idx));
+                        }
+                    }
+                }
+            } else if resp.clicked() {
+                if let Some(pos) = resp.interact_pointer_pos() {
+                    if in_codes(pos) {
+                        if let Some(idx) = self.code_chunk_at(ui.ctx(), pos, geo, m) {
+                            acts.push(Act::CodeClick(idx));
+                        }
                     } else {
-                        acts.push(Act::Pointer(p, false));
+                        let p = self.pos_at(ui.ctx(), pos, geo, m);
+                        let (_, _, word) = current_word(doc, p);
+                        let trimmed = word.trim_matches('\'');
+                        if self.mark_spelling
+                            && !trimmed.is_empty()
+                            && !self.ignored.contains(&trimmed.to_lowercase())
+                            && dict::flags(&self.dict, trimmed)
+                        {
+                            // A plain left click on a marked word opens its
+                            // correction list; no right-click anywhere.
+                            acts.push(Act::FixAt(p));
+                        } else {
+                            acts.push(Act::Pointer(p, false));
+                        }
                     }
                 }
             } else if resp.drag_started() {
                 if let Some(pos) = resp.interact_pointer_pos() {
-                    let origin = ui
-                        .input(|i| i.pointer.press_origin())
-                        .unwrap_or(pos);
-                    let p = self.pos_at(ui.ctx(), origin, geo, m);
-                    acts.push(Act::DragStart(p));
+                    if !in_codes(pos) {
+                        let origin = ui
+                            .input(|i| i.pointer.press_origin())
+                            .unwrap_or(pos);
+                        let p = self.pos_at(ui.ctx(), origin, geo, m);
+                        acts.push(Act::DragStart(p));
+                    }
                 }
             } else if resp.dragged() {
                 if let Some(pos) = resp.interact_pointer_pos() {
-                    let p = self.pos_at(ui.ctx(), pos, geo, m);
-                    acts.push(Act::Pointer(p, true));
+                    if !in_codes(pos) {
+                        let p = self.pos_at(ui.ctx(), pos, geo, m);
+                        acts.push(Act::Pointer(p, true));
+                    }
                 }
             }
             if resp.secondary_clicked() {
                 if let Some(pos) = resp.interact_pointer_pos() {
-                    let p = self.pos_at(ui.ctx(), pos, geo, m);
-                    let (_, _, word) = current_word(doc, p);
-                    let trimmed = word.trim_matches('\'');
-                    if self.mark_spelling
-                        && !trimmed.is_empty()
-                        && !self.ignored.contains(&trimmed.to_lowercase())
-                        && dict::flags(&self.dict, trimmed)
-                    {
-                        acts.push(Act::FixAt(p));
+                    if !in_codes(pos) {
+                        let p = self.pos_at(ui.ctx(), pos, geo, m);
+                        let (_, _, word) = current_word(doc, p);
+                        let trimmed = word.trim_matches('\'');
+                        if self.mark_spelling
+                            && !trimmed.is_empty()
+                            && !self.ignored.contains(&trimmed.to_lowercase())
+                            && dict::flags(&self.dict, trimmed)
+                        {
+                            acts.push(Act::FixAt(p));
+                        }
                     }
                 }
             }
@@ -9964,14 +10420,8 @@ impl App {
         }
     }
 
-    fn pos_at(&self, ctx: &egui::Context, pos: Pos2, geo: &Geo, m: &Metrics) -> Pos {
+    fn pos_at(&self, _ctx: &egui::Context, pos: Pos2, geo: &Geo, m: &Metrics) -> Pos {
         let doc = self.doc();
-        let h = self.codes_height(geo);
-        if self.show_codes && pos.y >= geo.text.bottom() - h {
-            if let Some(target) = self.code_pos_at(ctx, pos, geo, m) {
-                return target;
-            }
-        }
         let row = ((pos.y - geo.text.top() - 2.0) / m.line_h).floor() as i32 + doc.scroll as i32;
         if row < 0 {
             return Pos::default();
@@ -10052,7 +10502,7 @@ impl App {
         }
     }
 
-    fn collect_code_chunks(&self) -> Vec<CodeChunk> {
+    fn collect_base_code_chunks(&self) -> Vec<CodeChunk> {
         let doc = self.doc();
         let fn_nums = doc.footnote_display_numbers();
         let mut chunks: Vec<CodeChunk> = Vec::new();
@@ -10064,13 +10514,19 @@ impl App {
             kind: CodeKind::DocHeader,
             pos: Pos::cell(usize::MAX, 0, 0, 0),
             break_after: false,
+            style_before: Style::default(),
+            action: CodeAction::DocBaseFont,
+            base_idx: None,
         });
-        for (label, hf) in [
+        for (slot, (label, hf)) in [
             ("Header A", &doc.header_a),
             ("Header B", &doc.header_b),
             ("Footer A", &doc.footer_a),
             ("Footer B", &doc.footer_b),
-        ] {
+        ]
+        .into_iter()
+        .enumerate()
+        {
             if !hf.is_empty() {
                 let snippet: String = hf.text.chars().take(24).collect();
                 chunks.push(CodeChunk {
@@ -10078,6 +10534,9 @@ impl App {
                     kind: CodeKind::DocHeader,
                     pos: Pos::cell(usize::MAX, 0, 0, 0),
                     break_after: false,
+                    style_before: Style::default(),
+                    action: CodeAction::DocHeaderFooter(slot as u8),
+                    base_idx: None,
                 });
             }
         }
@@ -10096,6 +10555,9 @@ impl App {
                 kind: CodeKind::DocHeader,
                 pos: Pos::cell(usize::MAX, 0, 0, 0),
                 break_after: false,
+                style_before: Style::default(),
+                action: CodeAction::DocPageNum,
+                base_idx: None,
             });
         }
         if !model::tabs_are_default(&doc.tab_stops) {
@@ -10104,6 +10566,9 @@ impl App {
                 kind: CodeKind::DocHeader,
                 pos: Pos::cell(usize::MAX, 0, 0, 0),
                 break_after: false,
+                style_before: Style::default(),
+                action: CodeAction::DocTabs,
+                base_idx: None,
             });
         }
         if doc.columns != 1 || doc.column_rule {
@@ -10116,6 +10581,9 @@ impl App {
                 kind: CodeKind::DocHeader,
                 pos: Pos::cell(usize::MAX, 0, 0, 0),
                 break_after: false,
+                style_before: Style::default(),
+                action: CodeAction::DocColumns,
+                base_idx: None,
             });
         }
         if doc.hyphenation {
@@ -10124,6 +10592,9 @@ impl App {
                 kind: CodeKind::DocHeader,
                 pos: Pos::cell(usize::MAX, 0, 0, 0),
                 break_after: false,
+                style_before: Style::default(),
+                action: CodeAction::DocHyphenation,
+                base_idx: None,
             });
         }
         if let Some(last) = chunks.last_mut() {
@@ -10136,6 +10607,9 @@ impl App {
                     kind: CodeKind::Structural,
                     pos: Pos::new(pi, 0),
                     break_after: true,
+                    style_before: Style::default(),
+                    action: CodeAction::ParaPageBreak,
+                    base_idx: None,
                 });
             }
             if let Some(table) = &p.table {
@@ -10144,6 +10618,9 @@ impl App {
                     kind: CodeKind::Structural,
                     pos: Pos::cell(pi, 0, 0, 0),
                     break_after: true,
+                    style_before: Style::default(),
+                    action: CodeAction::None,
+                    base_idx: None,
                 });
                 for (ri, r) in table.rows.iter().enumerate() {
                     chunks.push(CodeChunk {
@@ -10151,6 +10628,9 @@ impl App {
                         kind: CodeKind::Structural,
                         pos: Pos::cell(pi, ri, 0, 0),
                         break_after: false,
+                        style_before: Style::default(),
+                        action: CodeAction::None,
+                        base_idx: None,
                     });
                     for (ci, cell) in r.iter().enumerate() {
                         chunks.push(CodeChunk {
@@ -10158,9 +10638,12 @@ impl App {
                             kind: CodeKind::Structural,
                             pos: Pos::cell(pi, ri, ci, 0),
                             break_after: false,
+                            style_before: Style::default(),
+                            action: CodeAction::None,
+                            base_idx: None,
                         });
-                        let mut cur_font = None;
-                        let mut cur_size = None;
+                        let mut cur_font = doc.base_font;
+                        let mut cur_size = doc.base_size;
                         let mut cur_style = Style::default();
                         push_char_code_chunks(
                             &cell.chars,
@@ -10176,9 +10659,18 @@ impl App {
                         );
                         close_inline_code_chunks(
                             Pos::cell(pi, ri, ci, cell.chars.len()),
-                            cur_style,
+                            &mut cur_style,
                             &mut chunks,
                         );
+                        chunks.push(CodeChunk {
+                            text: "[Cell End]".to_string(),
+                            kind: CodeKind::Structural,
+                            pos: Pos::cell(pi, ri, ci, cell.chars.len()),
+                            break_after: false,
+                            style_before: cur_style,
+                            action: CodeAction::CellEnd,
+                            base_idx: None,
+                        });
                     }
                     if let Some(last) = chunks.last_mut() {
                         last.break_after = true;
@@ -10189,6 +10681,9 @@ impl App {
                     kind: CodeKind::Structural,
                     pos: doc.para_end_pos(pi),
                     break_after: true,
+                    style_before: Style::default(),
+                    action: CodeAction::None,
+                    base_idx: None,
                 });
                 continue;
             }
@@ -10199,6 +10694,9 @@ impl App {
                         kind: CodeKind::Structural,
                         pos: Pos::new(pi, 0),
                         break_after: true,
+                        style_before: Style::default(),
+                        action: CodeAction::ParaSection,
+                        base_idx: None,
                     });
                 }
             }
@@ -10208,6 +10706,9 @@ impl App {
                     kind: CodeKind::Format,
                     pos: Pos::new(pi, 0),
                     break_after: false,
+                    style_before: Style::default(),
+                    action: CodeAction::ParaCenterPage,
+                    base_idx: None,
                 });
             }
             if p.keep_together {
@@ -10216,6 +10717,9 @@ impl App {
                     kind: CodeKind::Format,
                     pos: Pos::new(pi, 0),
                     break_after: false,
+                    style_before: Style::default(),
+                    action: CodeAction::ParaKeepTogether,
+                    base_idx: None,
                 });
             }
             if p.keep_with_next {
@@ -10224,6 +10728,9 @@ impl App {
                     kind: CodeKind::Format,
                     pos: Pos::new(pi, 0),
                     break_after: false,
+                    style_before: Style::default(),
+                    action: CodeAction::ParaKeepWithNext,
+                    base_idx: None,
                 });
             }
             if p.column_break {
@@ -10232,6 +10739,9 @@ impl App {
                     kind: CodeKind::Structural,
                     pos: Pos::new(pi, 0),
                     break_after: true,
+                    style_before: Style::default(),
+                    action: CodeAction::ParaColBreak,
+                    base_idx: None,
                 });
             }
             if p.outline > 0 {
@@ -10240,6 +10750,9 @@ impl App {
                     kind: CodeKind::Format,
                     pos: Pos::new(pi, 0),
                     break_after: false,
+                    style_before: Style::default(),
+                    action: CodeAction::ParaOutline,
+                    base_idx: None,
                 });
             }
             if p.toc > 0 {
@@ -10252,6 +10765,9 @@ impl App {
                     kind: CodeKind::Structural,
                     pos: Pos::new(pi, 0),
                     break_after: false,
+                    style_before: Style::default(),
+                    action: CodeAction::None,
+                    base_idx: None,
                 });
             }
             if let Some(sname) = &p.style_name {
@@ -10260,6 +10776,9 @@ impl App {
                     kind: CodeKind::Format,
                     pos: Pos::new(pi, 0),
                     break_after: false,
+                    style_before: Style::default(),
+                    action: CodeAction::ParaStyle,
+                    base_idx: None,
                 });
             }
             match p.align {
@@ -10268,18 +10787,27 @@ impl App {
                     kind: CodeKind::Format,
                     pos: Pos::new(pi, 0),
                     break_after: false,
+                    style_before: Style::default(),
+                    action: CodeAction::ParaAlign,
+                    base_idx: None,
                 }),
                 Align::Right => chunks.push(CodeChunk {
                     text: "[Right]".to_string(),
                     kind: CodeKind::Format,
                     pos: Pos::new(pi, 0),
                     break_after: false,
+                    style_before: Style::default(),
+                    action: CodeAction::ParaAlign,
+                    base_idx: None,
                 }),
                 Align::Full => chunks.push(CodeChunk {
                     text: "[Just:Full]".to_string(),
                     kind: CodeKind::Format,
                     pos: Pos::new(pi, 0),
                     break_after: false,
+                    style_before: Style::default(),
+                    action: CodeAction::ParaAlign,
+                    base_idx: None,
                 }),
                 Align::Left => {}
             }
@@ -10289,6 +10817,9 @@ impl App {
                     kind: CodeKind::Format,
                     pos: Pos::new(pi, 0),
                     break_after: false,
+                    style_before: Style::default(),
+                    action: CodeAction::ParaDoubleIndent,
+                    base_idx: None,
                 });
             } else {
                 if p.indent > 0 {
@@ -10297,6 +10828,9 @@ impl App {
                         kind: CodeKind::Format,
                         pos: Pos::new(pi, 0),
                         break_after: false,
+                        style_before: Style::default(),
+                        action: CodeAction::ParaIndent,
+                        base_idx: None,
                     });
                 }
                 if p.right_indent > 0 {
@@ -10305,6 +10839,9 @@ impl App {
                         kind: CodeKind::Format,
                         pos: Pos::new(pi, 0),
                         break_after: false,
+                        style_before: Style::default(),
+                        action: CodeAction::ParaRightIndent,
+                        base_idx: None,
                     });
                 }
             }
@@ -10314,10 +10851,13 @@ impl App {
                     kind: CodeKind::Format,
                     pos: Pos::new(pi, 0),
                     break_after: false,
+                    style_before: Style::default(),
+                    action: CodeAction::ParaHanging,
+                    base_idx: None,
                 });
             }
-            let mut cur_font = None;
-            let mut cur_size = None;
+            let mut cur_font = doc.base_font;
+            let mut cur_size = doc.base_size;
             let mut cur_style = Style::default();
             push_char_code_chunks(
                 &p.chars,
@@ -10331,13 +10871,20 @@ impl App {
                 &mut cur_style,
                 &mut chunks,
             );
-            close_inline_code_chunks(Pos::new(pi, p.chars.len()), cur_style, &mut chunks);
+            close_inline_code_chunks(
+                Pos::new(pi, p.chars.len()),
+                &mut cur_style,
+                &mut chunks,
+            );
             if p.style_name.is_some() {
                 chunks.push(CodeChunk {
                     text: "[Style Off]".to_string(),
                     kind: CodeKind::Format,
                     pos: Pos::new(pi, p.chars.len()),
                     break_after: false,
+                    style_before: cur_style,
+                    action: CodeAction::ParaStyle,
+                    base_idx: None,
                 });
             }
             chunks.push(CodeChunk {
@@ -10345,9 +10892,531 @@ impl App {
                 kind: CodeKind::Structural,
                 pos: Pos::new(pi, p.chars.len()),
                 break_after: true,
+                style_before: cur_style,
+                action: CodeAction::HardReturn,
+                base_idx: None,
             });
         }
+        for (i, c) in chunks.iter_mut().enumerate() {
+            c.base_idx = Some(i);
+        }
         chunks
+    }
+
+    fn build_reveal_chunks(&self) -> (Vec<CodeChunk>, Option<usize>) {
+        let doc = self.doc();
+        let bf = doc.base_font;
+        let bs = doc.base_size;
+        let mut chunks = self.collect_base_code_chunks();
+
+        let anchor_idx = if let Some(ci) = self.code_cursor {
+            if chunks
+                .get(ci)
+                .is_some_and(|c| c.pos == doc.cursor || c.kind == CodeKind::DocHeader)
+            {
+                Some(ci)
+            } else {
+                None
+            }
+        } else {
+            None
+        }
+        .or_else(|| {
+            let find_matching = || {
+                chunks
+                    .iter()
+                    .position(|c| {
+                        c.pos == doc.cursor
+                            && c.kind == CodeKind::Text
+                            && effective_style_eq(c.style_before, self.typing, bf, bs)
+                    })
+                    .or_else(|| {
+                        chunks.iter().position(|c| {
+                            c.pos == doc.cursor
+                                && (c.action == CodeAction::HardReturn
+                                    || c.action == CodeAction::CellEnd)
+                                && effective_style_eq(c.style_before, self.typing, bf, bs)
+                        })
+                    })
+                    .or_else(|| {
+                        chunks.iter().position(|c| {
+                            c.pos == doc.cursor
+                                && c.is_nav_stop()
+                                && effective_style_eq(c.style_before, self.typing, bf, bs)
+                        })
+                    })
+            };
+            find_matching().or_else(|| reveal_cursor_chunk(&chunks, doc.cursor))
+        });
+
+        let mut cursor_idx = anchor_idx;
+        if self.typing_override {
+            if let Some(ai) = anchor_idx {
+                if chunks[ai].kind != CodeKind::DocHeader
+                    && !effective_style_eq(chunks[ai].style_before, self.typing, bf, bs)
+                {
+                    let anchor_style = chunks[ai].style_before;
+                    let anchor_pos = chunks[ai].pos;
+                    let target = self.typing;
+                    let mut open_pending: Vec<CodeChunk> = Vec::new();
+                    let mut s = anchor_style;
+
+                    for &(attr, _, off_lbl) in PAIRED_ATTRS_OPEN.iter().rev() {
+                        if style_flag_get(s, attr) && !style_flag_get(target, attr) {
+                            open_pending.push(CodeChunk {
+                                text: off_lbl.to_string(),
+                                kind: CodeKind::Format,
+                                pos: anchor_pos,
+                                break_after: false,
+                                style_before: s,
+                                action: CodeAction::PendingAttr { attr, is_on: false },
+                                base_idx: None,
+                            });
+                            style_flag_set(&mut s, attr, false);
+                        }
+                    }
+                    let s_font = s.font.unwrap_or(bf);
+                    let s_size = s.size.unwrap_or(bs);
+                    let t_font = target.font.unwrap_or(bf);
+                    let t_size = target.size.unwrap_or(bs);
+                    if t_font != s_font || t_size != s_size {
+                        open_pending.push(CodeChunk {
+                            text: format!(
+                                "[Font:{} {}pt]",
+                                theme::URW_FACES[t_font.min(theme::URW_FACES.len() - 1)].wp_name,
+                                t_size
+                            ),
+                            kind: CodeKind::Format,
+                            pos: anchor_pos,
+                            break_after: false,
+                            style_before: s,
+                            action: CodeAction::PendingAttr {
+                                attr: model::StyleAttr::FontAndSize,
+                                is_on: true,
+                            },
+                            base_idx: None,
+                        });
+                        s.font = target.font;
+                        s.size = target.size;
+                    }
+                    if target.color != s.color {
+                        open_pending.push(CodeChunk {
+                            text: format!("[Color:{}]", target.color.name()),
+                            kind: CodeKind::Format,
+                            pos: anchor_pos,
+                            break_after: false,
+                            style_before: s,
+                            action: CodeAction::PendingAttr {
+                                attr: model::StyleAttr::Color,
+                                is_on: true,
+                            },
+                            base_idx: None,
+                        });
+                        s.color = target.color;
+                    }
+                    for &(attr, on_lbl, _) in PAIRED_ATTRS_OPEN.iter() {
+                        if !style_flag_get(s, attr) && style_flag_get(target, attr) {
+                            open_pending.push(CodeChunk {
+                                text: on_lbl.to_string(),
+                                kind: CodeKind::Format,
+                                pos: anchor_pos,
+                                break_after: false,
+                                style_before: s,
+                                action: CodeAction::PendingAttr { attr, is_on: true },
+                                base_idx: None,
+                            });
+                            style_flag_set(&mut s, attr, true);
+                        }
+                    }
+
+                    let mut close_pending: Vec<CodeChunk> = Vec::new();
+                    let mut c = target;
+                    for &(attr, _, off_lbl) in PAIRED_ATTRS_OPEN.iter().rev() {
+                        if style_flag_get(c, attr) && !style_flag_get(anchor_style, attr) {
+                            close_pending.push(CodeChunk {
+                                text: off_lbl.to_string(),
+                                kind: CodeKind::Format,
+                                pos: anchor_pos,
+                                break_after: false,
+                                style_before: c,
+                                action: CodeAction::PendingAttr { attr, is_on: false },
+                                base_idx: None,
+                            });
+                            style_flag_set(&mut c, attr, false);
+                        }
+                    }
+                    if close_pending.is_empty() && chunks[ai].kind == CodeKind::Text {
+                        let c_font = c.font.unwrap_or(bf);
+                        let c_size = c.size.unwrap_or(bs);
+                        let a_font = anchor_style.font.unwrap_or(bf);
+                        let a_size = anchor_style.size.unwrap_or(bs);
+                        if c_font != a_font || c_size != a_size {
+                            close_pending.push(CodeChunk {
+                                text: format!(
+                                    "[Font:{} {}pt]",
+                                    theme::URW_FACES[a_font.min(theme::URW_FACES.len() - 1)]
+                                        .wp_name,
+                                    a_size
+                                ),
+                                kind: CodeKind::Format,
+                                pos: anchor_pos,
+                                break_after: false,
+                                style_before: c,
+                                action: CodeAction::PendingAttr {
+                                    attr: model::StyleAttr::FontAndSize,
+                                    is_on: false,
+                                },
+                                base_idx: None,
+                            });
+                            c.font = anchor_style.font;
+                            c.size = anchor_style.size;
+                        }
+                        if c.color != anchor_style.color {
+                            close_pending.push(CodeChunk {
+                                text: format!("[Color:{}]", anchor_style.color.name()),
+                                kind: CodeKind::Format,
+                                pos: anchor_pos,
+                                break_after: false,
+                                style_before: c,
+                                action: CodeAction::PendingAttr {
+                                    attr: model::StyleAttr::Color,
+                                    is_on: false,
+                                },
+                                base_idx: None,
+                            });
+                        }
+                    }
+
+                    let open_len = open_pending.len();
+                    let mut splice = open_pending;
+                    splice.extend(close_pending);
+                    chunks.splice(ai..ai, splice);
+                    cursor_idx = Some(ai + open_len);
+                }
+            }
+        }
+        (chunks, cursor_idx)
+    }
+
+    #[cfg(test)]
+    fn collect_code_chunks(&self) -> Vec<CodeChunk> {
+        self.build_reveal_chunks().0
+    }
+
+    fn step_reveal_cursor(&mut self, dir: i32) {
+        let (chunks, cur_opt) = self.build_reveal_chunks();
+        let Some(cur) = cur_opt else {
+            return;
+        };
+        if dir > 0 {
+            if let Some(i) = (cur + 1..chunks.len()).find(|&idx| chunks[idx].is_nav_stop()) {
+                let target = &chunks[i];
+                let pos = target.pos;
+                let st = target.style_before;
+                let is_pending = matches!(target.action, CodeAction::PendingAttr { .. });
+                let bidx = target.base_idx;
+                let d = self.doc_mut();
+                d.cursor = pos;
+                d.block = None;
+                self.sel_anchor = None;
+                self.goal_col = None;
+                self.typing = st;
+                if is_pending {
+                    self.typing_override = true;
+                } else {
+                    self.typing_override = false;
+                    self.code_cursor = bidx;
+                }
+            }
+        } else if dir < 0 {
+            if self.typing_override {
+                // Cancel empty pending pair and step left from its base anchor.
+                let anchor_pos = chunks
+                    .get(cur)
+                    .map(|c| c.pos)
+                    .unwrap_or(self.doc().cursor);
+                let base_anchor = chunks[cur..]
+                    .iter()
+                    .find_map(|c| c.base_idx)
+                    .or_else(|| self.code_cursor);
+                self.typing_override = false;
+                let base = self.collect_base_code_chunks();
+                let start = base_anchor.unwrap_or_else(|| {
+                    reveal_cursor_chunk(&base, anchor_pos).unwrap_or(0)
+                });
+                if let Some(i) = (0..start).rev().find(|&idx| base[idx].is_nav_stop()) {
+                    let target = &base[i];
+                    let pos = target.pos;
+                    let st = target.style_before;
+                    let d = self.doc_mut();
+                    d.cursor = pos;
+                    d.block = None;
+                    self.sel_anchor = None;
+                    self.goal_col = None;
+                    self.typing = st;
+                    self.code_cursor = Some(i);
+                } else {
+                    self.sync_typing();
+                }
+            } else if let Some(i) = (0..cur).rev().find(|&idx| chunks[idx].is_nav_stop()) {
+                let target = &chunks[i];
+                let pos = target.pos;
+                let st = target.style_before;
+                let bidx = target.base_idx;
+                let d = self.doc_mut();
+                d.cursor = pos;
+                d.block = None;
+                self.sel_anchor = None;
+                self.goal_col = None;
+                self.typing = st;
+                self.typing_override = false;
+                self.code_cursor = bidx;
+            }
+        }
+    }
+
+    fn delete_reveal_code(&mut self, forward: bool) -> RevealDelResult {
+        let (chunks, cur_opt) = self.build_reveal_chunks();
+        let Some(cur) = cur_opt else {
+            return RevealDelResult::NotCode;
+        };
+        let Some(target_idx) = (if forward { Some(cur) } else { cur.checked_sub(1) }) else {
+            return RevealDelResult::Blocked;
+        };
+        let Some(chunk) = chunks.get(target_idx) else {
+            return RevealDelResult::NotCode;
+        };
+        let action = chunk.action;
+        let pos = chunk.pos;
+        match action {
+            CodeAction::PendingAttr { attr, .. } => {
+                let anchor_style = chunks[cur..]
+                    .iter()
+                    .find(|c| c.base_idx.is_some())
+                    .map(|c| c.style_before)
+                    .unwrap_or_else(|| self.doc().style_at_cursor());
+                match attr {
+                    model::StyleAttr::FontAndSize => {
+                        self.typing.font = anchor_style.font;
+                        self.typing.size = anchor_style.size;
+                    }
+                    model::StyleAttr::Color => {
+                        self.typing.color = anchor_style.color;
+                    }
+                    flag => {
+                        style_flag_set(&mut self.typing, flag, style_flag_get(anchor_style, flag));
+                    }
+                }
+                self.after_typing_style_changed();
+                RevealDelResult::Deleted
+            }
+            CodeAction::InlineAttr { attr, is_on } => {
+                self.doc_mut().begin_action();
+                if self.doc_mut().delete_inline_attr_code(pos, attr, is_on) {
+                    self.sync_typing();
+                    RevealDelResult::Deleted
+                } else {
+                    RevealDelResult::NotCode
+                }
+            }
+            CodeAction::ParaPageBreak
+            | CodeAction::ParaColBreak
+            | CodeAction::ParaSection
+            | CodeAction::ParaCenterPage
+            | CodeAction::ParaKeepTogether
+            | CodeAction::ParaKeepWithNext
+            | CodeAction::ParaOutline
+            | CodeAction::ParaStyle
+            | CodeAction::ParaAlign
+            | CodeAction::ParaIndent
+            | CodeAction::ParaRightIndent
+            | CodeAction::ParaDoubleIndent
+            | CodeAction::ParaHanging => {
+                let kind = match action {
+                    CodeAction::ParaPageBreak => model::ParaCodeKind::PageBreak,
+                    CodeAction::ParaColBreak => model::ParaCodeKind::ColBreak,
+                    CodeAction::ParaSection => model::ParaCodeKind::Section,
+                    CodeAction::ParaCenterPage => model::ParaCodeKind::CenterPage,
+                    CodeAction::ParaKeepTogether => model::ParaCodeKind::KeepTogether,
+                    CodeAction::ParaKeepWithNext => model::ParaCodeKind::KeepWithNext,
+                    CodeAction::ParaOutline => model::ParaCodeKind::Outline,
+                    CodeAction::ParaStyle => model::ParaCodeKind::StyleName,
+                    CodeAction::ParaAlign => model::ParaCodeKind::Align,
+                    CodeAction::ParaIndent => model::ParaCodeKind::Indent,
+                    CodeAction::ParaRightIndent => model::ParaCodeKind::RightIndent,
+                    CodeAction::ParaDoubleIndent => model::ParaCodeKind::DoubleIndent,
+                    CodeAction::ParaHanging => model::ParaCodeKind::Hanging,
+                    _ => unreachable!(),
+                };
+                self.doc_mut().begin_action();
+                if self.doc_mut().delete_para_code(pos.p, kind) {
+                    self.sync_typing();
+                    RevealDelResult::Deleted
+                } else {
+                    RevealDelResult::NotCode
+                }
+            }
+            CodeAction::DocBaseFont => {
+                let d = self.doc_mut();
+                if d.base_font != theme::DEFAULT_FONT || d.base_size != 12 {
+                    d.begin_action();
+                    d.base_font = theme::DEFAULT_FONT;
+                    d.base_size = 12;
+                    d.dirty = true;
+                    self.sync_typing();
+                    RevealDelResult::Deleted
+                } else {
+                    RevealDelResult::Blocked
+                }
+            }
+            CodeAction::DocHeaderFooter(slot) => {
+                let d = self.doc_mut();
+                d.begin_action();
+                match slot {
+                    0 => d.header_a = model::HeaderFooter::default(),
+                    1 => d.header_b = model::HeaderFooter::default(),
+                    2 => d.footer_a = model::HeaderFooter::default(),
+                    _ => d.footer_b = model::HeaderFooter::default(),
+                }
+                d.dirty = true;
+                self.sync_typing();
+                RevealDelResult::Deleted
+            }
+            CodeAction::DocPageNum => {
+                let d = self.doc_mut();
+                d.begin_action();
+                d.page_numbering = model::PageNumbering::default();
+                d.dirty = true;
+                self.sync_typing();
+                RevealDelResult::Deleted
+            }
+            CodeAction::DocTabs => {
+                let d = self.doc_mut();
+                d.begin_action();
+                d.tab_stops = model::default_tab_stops();
+                d.dirty = true;
+                self.sync_typing();
+                RevealDelResult::Deleted
+            }
+            CodeAction::DocColumns => {
+                let d = self.doc_mut();
+                d.begin_action();
+                d.columns = 1;
+                d.column_rule = false;
+                d.dirty = true;
+                self.sync_typing();
+                RevealDelResult::Deleted
+            }
+            CodeAction::DocHyphenation => {
+                let d = self.doc_mut();
+                d.begin_action();
+                d.hyphenation = false;
+                d.dirty = true;
+                self.sync_typing();
+                RevealDelResult::Deleted
+            }
+            CodeAction::CellEnd if forward => RevealDelResult::Blocked,
+            CodeAction::None if !forward => RevealDelResult::Blocked,
+            CodeAction::None => RevealDelResult::Blocked,
+            CodeAction::Char | CodeAction::HardReturn | CodeAction::CellEnd | CodeAction::Footnote(_) | CodeAction::Endnote(_) => {
+                RevealDelResult::NotCode
+            }
+        }
+    }
+
+    fn apply_code_click(&mut self, idx: usize) -> Option<CodeAction> {
+        let (chunks, _) = self.build_reveal_chunks();
+        let raw = chunks.get(idx)?;
+        if raw.kind == CodeKind::DocHeader {
+            self.code_cursor = raw.base_idx;
+            self.typing_override = false;
+            return Some(raw.action);
+        }
+        let target_idx = if raw.is_nav_stop() {
+            idx
+        } else {
+            (idx..chunks.len()).find(|&i| chunks[i].is_nav_stop())?
+        };
+        let chunk = &chunks[target_idx];
+        let action = chunk.action;
+        let pos = chunk.pos;
+        let st = chunk.style_before;
+        if matches!(action, CodeAction::PendingAttr { .. }) {
+            let anchor = chunks[target_idx..].iter().find(|c| c.base_idx.is_some());
+            let (anchor_style, anchor_bidx) = anchor
+                .map(|c| (c.style_before, c.base_idx))
+                .unwrap_or_else(|| (self.doc().style_at_pos(pos), None));
+            let bf = self.doc().base_font;
+            let bs = self.doc().base_size;
+            let d = self.doc_mut();
+            d.cursor = pos;
+            d.block = None;
+            self.sel_anchor = None;
+            self.goal_col = None;
+            self.typing = st;
+            self.code_cursor = anchor_bidx;
+            self.typing_override = !effective_style_eq(st, anchor_style, bf, bs);
+        } else {
+            let bidx = chunk.base_idx;
+            let d = self.doc_mut();
+            d.cursor = pos;
+            d.block = None;
+            self.sel_anchor = None;
+            self.goal_col = None;
+            self.typing = st;
+            self.typing_override = false;
+            self.code_cursor = bidx;
+        }
+        Some(action)
+    }
+
+    fn apply_code_double_click(&mut self, idx: usize, ctx: &egui::Context) {
+        let Some(action) = self.apply_code_click(idx) else {
+            return;
+        };
+        match action {
+            CodeAction::DocBaseFont
+            | CodeAction::InlineAttr {
+                attr: model::StyleAttr::FontAndSize,
+                ..
+            }
+            | CodeAction::PendingAttr {
+                attr: model::StyleAttr::FontAndSize,
+                ..
+            } => self.open_fonts(),
+            CodeAction::DocHeaderFooter(slot) => {
+                self.overlay = Overlay::HeaderFooter(HeaderFooterState {
+                    slot: slot as usize,
+                    sel: 0,
+                    snap_taken: false,
+                });
+            }
+            CodeAction::DocPageNum => self.exec(Cmd::PageNumbering, ctx),
+            CodeAction::DocTabs => self.exec(Cmd::TabSet, ctx),
+            CodeAction::DocColumns => self.exec(Cmd::Columns, ctx),
+            CodeAction::DocHyphenation => self.exec(Cmd::AutoHyphenation, ctx),
+            CodeAction::ParaStyle => self.exec(Cmd::Styles, ctx),
+            CodeAction::ParaSection => self.exec(Cmd::SectionLayout, ctx),
+            CodeAction::ParaAlign
+            | CodeAction::ParaIndent
+            | CodeAction::ParaRightIndent
+            | CodeAction::ParaDoubleIndent
+            | CodeAction::ParaHanging
+            | CodeAction::ParaKeepTogether
+            | CodeAction::ParaKeepWithNext
+            | CodeAction::ParaCenterPage => self.exec(Cmd::ParagraphFormat, ctx),
+            CodeAction::InlineAttr {
+                attr: model::StyleAttr::Color,
+                ..
+            }
+            | CodeAction::PendingAttr {
+                attr: model::StyleAttr::Color,
+                ..
+            } => self.exec(Cmd::PrintColor, ctx),
+            CodeAction::Footnote(fid) => self.open_footnote_edit(Some(fid)),
+            CodeAction::Endnote(eid) => self.open_endnote_edit(Some(eid)),
+            _ => {}
+        }
     }
 
     fn layout_code_chunks(
@@ -10356,6 +11425,7 @@ impl App {
         geo: &Geo,
         m: &Metrics,
         chunks: &[CodeChunk],
+        cursor_idx: Option<usize>,
     ) -> CodesLayout {
         let h = self.codes_height(geo);
         let ruler_h = (m.cell_h + 2.0).round();
@@ -10384,7 +11454,6 @@ impl App {
         let avail_w = right - left;
         let pill_pad = 5.0;
         let code_gap = 4.0;
-        let cursor_idx = reveal_cursor_chunk(chunks, self.doc().cursor);
 
         let mut widths = Vec::with_capacity(chunks.len());
         ctx.fonts(|f| {
@@ -10546,23 +11615,40 @@ impl App {
         }
     }
 
-    fn code_pos_at(&self, ctx: &egui::Context, pos: Pos2, geo: &Geo, m: &Metrics) -> Option<Pos> {
-        if self.codes_height(geo) <= 0.0 {
+    fn code_chunk_at(&self, ctx: &egui::Context, pos: Pos2, geo: &Geo, m: &Metrics) -> Option<usize> {
+        let h = self.codes_height(geo);
+        if h <= 0.0 {
             return None;
         }
-        let chunks = self.collect_code_chunks();
-        let layout = self.layout_code_chunks(ctx, geo, m, &chunks);
-        for (rect, idx) in layout.placed {
+        let (chunks, cursor_idx) = self.build_reveal_chunks();
+        let layout = self.layout_code_chunks(ctx, geo, m, &chunks, cursor_idx);
+        let body_top = layout.pane.top() + layout.ruler_h;
+        if pos.y < body_top {
+            return None;
+        }
+        for &(rect, idx) in &layout.placed {
             if rect.contains(pos) {
-                let chunk = &chunks[idx];
-                return if chunk.pos.p == usize::MAX {
-                    Some(Pos::default())
-                } else {
-                    Some(chunk.pos)
-                };
+                return Some(idx);
             }
         }
-        None
+        let mut row_first: Option<(f32, usize)> = None;
+        let mut row_last: Option<(f32, usize)> = None;
+        for &(rect, idx) in &layout.placed {
+            if pos.y >= rect.top() - 3.0 && pos.y <= rect.bottom() + 3.0 {
+                if row_first.map(|(x, _)| rect.left() < x).unwrap_or(true) {
+                    row_first = Some((rect.left(), idx));
+                }
+                if row_last.map(|(x, _)| rect.right() > x).unwrap_or(true) {
+                    row_last = Some((rect.right(), idx));
+                }
+            }
+        }
+        if let Some((x, idx)) = row_first {
+            if pos.x < x {
+                return Some(idx);
+            }
+        }
+        row_last.map(|(_, idx)| idx)
     }
 
     fn draw_codes(&self, painter: &egui::Painter, geo: &Geo, m: &Metrics, pal: &Palette) {
@@ -10570,8 +11656,8 @@ impl App {
         if self.codes_height(geo) <= 0.0 {
             return;
         }
-        let chunks = self.collect_code_chunks();
-        let layout = self.layout_code_chunks(painter.ctx(), geo, m, &chunks);
+        let (chunks, cursor_idx) = self.build_reveal_chunks();
+        let layout = self.layout_code_chunks(painter.ctx(), geo, m, &chunks, cursor_idx);
         let pane = layout.pane;
         let ruler = Rect::from_min_size(pane.min, Vec2::new(pane.width(), layout.ruler_h));
         let body = Rect::from_min_max(Pos2::new(pane.left(), ruler.bottom()), pane.max);
@@ -10717,6 +11803,13 @@ impl App {
             let chunk = &chunks[idx];
             if Some(idx) == layout.cursor_idx {
                 body_painter.rect_filled(rect, 1.0, pal.bright);
+                body_painter.line_segment(
+                    [
+                        Pos2::new(rect.left() - 1.0, rect.top() - 1.0),
+                        Pos2::new(rect.left() - 1.0, rect.bottom() + 1.0),
+                    ],
+                    Stroke::new(2.0_f32, pal.ui_hotkey),
+                );
                 body_painter.text(
                     rect.center(),
                     Align2::CENTER_CENTER,
@@ -10731,11 +11824,17 @@ impl App {
             } else {
                 match chunk.kind {
                     CodeKind::Format => {
-                        body_painter.rect_filled(rect, 2.0, pal.ui_bg);
+                        let is_pending = matches!(chunk.action, CodeAction::PendingAttr { .. });
+                        let (fill, border_col, txt_col) = if is_pending {
+                            (pal.ui_hi, pal.ui_hotkey, pal.ui_bright)
+                        } else {
+                            (pal.ui_bg, pal.ui_border, pal.ui_fg)
+                        };
+                        body_painter.rect_filled(rect, 2.0, fill);
                         body_painter.rect_stroke(
                             rect,
                             2.0,
-                            Stroke::new(1.0_f32, pal.ui_border),
+                            Stroke::new(1.0_f32, border_col),
                             egui::StrokeKind::Inside,
                         );
                         body_painter.text(
@@ -10743,7 +11842,7 @@ impl App {
                             Align2::CENTER_CENTER,
                             &chunk.text,
                             layout.code_font.clone(),
-                            pal.ui_fg,
+                            txt_col,
                         );
                     }
                     CodeKind::Structural => {
@@ -10916,6 +12015,18 @@ impl App {
         let mut flags: Vec<String> = Vec::new();
         if self.typeover {
             flags.push("Typeover".to_string());
+        }
+        let eff_font = self.typing.font.unwrap_or(doc.base_font);
+        if eff_font != doc.base_font {
+            flags.push(
+                theme::URW_FACES[eff_font.min(theme::URW_FACES.len() - 1)]
+                    .wp_name
+                    .to_string(),
+            );
+        }
+        let eff_size = self.typing.size.unwrap_or(doc.base_size);
+        if eff_size != doc.base_size {
+            flags.push(format!("{}pt", eff_size));
         }
         if self.typing.bold {
             flags.push("Bold".to_string());
@@ -11712,37 +12823,35 @@ fn reveal_cursor_chunk(chunks: &[CodeChunk], cursor: Pos) -> Option<usize> {
         .iter()
         .position(|c| c.pos == cursor && c.kind == CodeKind::Text)
         .or_else(|| {
-            chunks
-                .iter()
-                .position(|c| c.pos == cursor && (c.text == "[HRt]" || c.text == "[Tbl Off]"))
+            chunks.iter().position(|c| {
+                c.pos == cursor
+                    && (c.text == "[HRt]" || c.text == "[Cell End]" || c.text == "[Tbl Off]")
+            })
         })
         .or_else(|| chunks.iter().rposition(|c| c.pos == cursor))
 }
 
-fn close_inline_code_chunks(end_pos: Pos, cur_style: Style, chunks: &mut Vec<CodeChunk>) {
-    let flags = [
-        (cur_style.bold, "[Bold Off]"),
-        (cur_style.underline, "[Und Off]"),
-        (cur_style.double_underline, "[Dbl Und Off]"),
-        (cur_style.italic, "[Ital Off]"),
-        (cur_style.superscript, "[Suprscpt Off]"),
-        (cur_style.subscript, "[Subscpt Off]"),
-        (cur_style.strikeout, "[StkOut Off]"),
-        (cur_style.small_caps, "[Sm Cap Off]"),
-        (cur_style.redline, "[Redln Off]"),
-    ];
-    for (on, label) in flags {
-        if on {
+fn close_inline_code_chunks(end_pos: Pos, cur_style: &mut Style, chunks: &mut Vec<CodeChunk>) {
+    for &(attr, _, off_lbl) in PAIRED_ATTRS_OPEN.iter().rev() {
+        if style_flag_get(*cur_style, attr) {
             chunks.push(CodeChunk {
-                text: label.to_string(),
+                text: off_lbl.to_string(),
                 kind: CodeKind::Format,
                 pos: end_pos,
                 break_after: false,
+                style_before: *cur_style,
+                action: CodeAction::InlineAttr {
+                    attr,
+                    is_on: false,
+                },
+                base_idx: None,
             });
+            style_flag_set(cur_style, attr, false);
         }
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn push_char_code_chunks(
     chars: &[Ch],
     pi: usize,
@@ -11750,8 +12859,8 @@ fn push_char_code_chunks(
     col: usize,
     doc: &Doc,
     fn_nums: &std::collections::HashMap<u32, String>,
-    cur_font: &mut Option<usize>,
-    cur_size: &mut Option<u8>,
+    cur_font: &mut usize,
+    cur_size: &mut u8,
     cur_style: &mut Style,
     chunks: &mut Vec<CodeChunk>,
 ) {
@@ -11759,49 +12868,48 @@ fn push_char_code_chunks(
     let base_size = doc.base_size;
     for (ci, ch) in chars.iter().enumerate() {
         let pos = Pos::cell(pi, row, col, ci);
-        if ch.style.font != *cur_font || ch.style.size != *cur_size {
-            let f = ch.style.font.unwrap_or(base_font);
-            let s = ch.style.size.unwrap_or(base_size);
-            chunks.push(CodeChunk {
-                text: format!("[Font:{} {}pt]", theme::URW_FACES[f].wp_name, s),
-                kind: CodeKind::Format,
-                pos,
-                break_after: false,
-            });
-            *cur_font = ch.style.font;
-            *cur_size = ch.style.size;
+        // Phase 1: close paired attributes turning off (reverse nesting order).
+        for &(attr, _, off_lbl) in PAIRED_ATTRS_OPEN.iter().rev() {
+            if style_flag_get(*cur_style, attr) && !style_flag_get(ch.style, attr) {
+                chunks.push(CodeChunk {
+                    text: off_lbl.to_string(),
+                    kind: CodeKind::Format,
+                    pos,
+                    break_after: false,
+                    style_before: *cur_style,
+                    action: CodeAction::InlineAttr {
+                        attr,
+                        is_on: false,
+                    },
+                    base_idx: None,
+                });
+                style_flag_set(cur_style, attr, false);
+            }
         }
-        if ch.style.bold != cur_style.bold {
+        // Phase 2: open/change font, size, and color codes.
+        let ch_eff_font = ch.style.font.unwrap_or(base_font);
+        let ch_eff_size = ch.style.size.unwrap_or(base_size);
+        if ch_eff_font != *cur_font || ch_eff_size != *cur_size {
             chunks.push(CodeChunk {
-                text: if ch.style.bold { "[Bold On]".into() } else { "[Bold Off]".into() },
+                text: format!(
+                    "[Font:{} {}pt]",
+                    theme::URW_FACES[ch_eff_font.min(theme::URW_FACES.len() - 1)].wp_name,
+                    ch_eff_size
+                ),
                 kind: CodeKind::Format,
                 pos,
                 break_after: false,
+                style_before: *cur_style,
+                action: CodeAction::InlineAttr {
+                    attr: model::StyleAttr::FontAndSize,
+                    is_on: true,
+                },
+                base_idx: None,
             });
-        }
-        if ch.style.underline != cur_style.underline {
-            chunks.push(CodeChunk {
-                text: if ch.style.underline { "[Und On]".into() } else { "[Und Off]".into() },
-                kind: CodeKind::Format,
-                pos,
-                break_after: false,
-            });
-        }
-        if ch.style.double_underline != cur_style.double_underline {
-            chunks.push(CodeChunk {
-                text: if ch.style.double_underline { "[Dbl Und On]".into() } else { "[Dbl Und Off]".into() },
-                kind: CodeKind::Format,
-                pos,
-                break_after: false,
-            });
-        }
-        if ch.style.redline != cur_style.redline {
-            chunks.push(CodeChunk {
-                text: if ch.style.redline { "[Redln On]".into() } else { "[Redln Off]".into() },
-                kind: CodeKind::Format,
-                pos,
-                break_after: false,
-            });
+            *cur_font = ch_eff_font;
+            *cur_size = ch_eff_size;
+            cur_style.font = ch.style.font;
+            cur_style.size = ch.style.size;
         }
         if ch.style.color != cur_style.color {
             chunks.push(CodeChunk {
@@ -11809,49 +12917,31 @@ fn push_char_code_chunks(
                 kind: CodeKind::Format,
                 pos,
                 break_after: false,
+                style_before: *cur_style,
+                action: CodeAction::InlineAttr {
+                    attr: model::StyleAttr::Color,
+                    is_on: true,
+                },
+                base_idx: None,
             });
+            cur_style.color = ch.style.color;
         }
-        if ch.style.italic != cur_style.italic {
-            chunks.push(CodeChunk {
-                text: if ch.style.italic { "[Ital On]".into() } else { "[Ital Off]".into() },
-                kind: CodeKind::Format,
-                pos,
-                break_after: false,
-            });
+        // Phase 3: open paired attributes turning on (forward nesting order).
+        for &(attr, on_lbl, _) in PAIRED_ATTRS_OPEN.iter() {
+            if !style_flag_get(*cur_style, attr) && style_flag_get(ch.style, attr) {
+                chunks.push(CodeChunk {
+                    text: on_lbl.to_string(),
+                    kind: CodeKind::Format,
+                    pos,
+                    break_after: false,
+                    style_before: *cur_style,
+                    action: CodeAction::InlineAttr { attr, is_on: true },
+                    base_idx: None,
+                });
+                style_flag_set(cur_style, attr, true);
+            }
         }
-        if ch.style.superscript != cur_style.superscript {
-            chunks.push(CodeChunk {
-                text: if ch.style.superscript { "[Suprscpt On]".into() } else { "[Suprscpt Off]".into() },
-                kind: CodeKind::Format,
-                pos,
-                break_after: false,
-            });
-        }
-        if ch.style.subscript != cur_style.subscript {
-            chunks.push(CodeChunk {
-                text: if ch.style.subscript { "[Subscpt On]".into() } else { "[Subscpt Off]".into() },
-                kind: CodeKind::Format,
-                pos,
-                break_after: false,
-            });
-        }
-        if ch.style.strikeout != cur_style.strikeout {
-            chunks.push(CodeChunk {
-                text: if ch.style.strikeout { "[StkOut On]".into() } else { "[StkOut Off]".into() },
-                kind: CodeKind::Format,
-                pos,
-                break_after: false,
-            });
-        }
-        if ch.style.small_caps != cur_style.small_caps {
-            chunks.push(CodeChunk {
-                text: if ch.style.small_caps { "[Sm Cap On]".into() } else { "[Sm Cap Off]".into() },
-                kind: CodeKind::Format,
-                pos,
-                break_after: false,
-            });
-        }
-        *cur_style = ch.style;
+        // Phase 4: emit character / anchor chunk.
         if let Some(fid) = model::footnote_id_of(ch.c) {
             let lbl = fn_nums.get(&fid).map(|s| s.as_str()).unwrap_or("1");
             let snippet: String = doc
@@ -11863,6 +12953,9 @@ fn push_char_code_chunks(
                 kind: CodeKind::Format,
                 pos,
                 break_after: false,
+                style_before: *cur_style,
+                action: CodeAction::Footnote(fid),
+                base_idx: None,
             });
         } else if let Some(eid) = model::endnote_id_of(ch.c) {
             let en_nums = doc.endnote_display_numbers();
@@ -11876,6 +12969,9 @@ fn push_char_code_chunks(
                 kind: CodeKind::Format,
                 pos,
                 break_after: false,
+                style_before: *cur_style,
+                action: CodeAction::Endnote(eid),
+                base_idx: None,
             });
         } else if ch.c == '\u{00AD}' {
             chunks.push(CodeChunk {
@@ -11883,6 +12979,9 @@ fn push_char_code_chunks(
                 kind: CodeKind::Format,
                 pos,
                 break_after: false,
+                style_before: *cur_style,
+                action: CodeAction::Char,
+                base_idx: None,
             });
         } else if ch.c == '\u{00A0}' {
             chunks.push(CodeChunk {
@@ -11890,6 +12989,9 @@ fn push_char_code_chunks(
                 kind: CodeKind::Format,
                 pos,
                 break_after: false,
+                style_before: *cur_style,
+                action: CodeAction::Char,
+                base_idx: None,
             });
         } else if ch.c == '\t' {
             chunks.push(CodeChunk {
@@ -11897,6 +12999,9 @@ fn push_char_code_chunks(
                 kind: CodeKind::Structural,
                 pos,
                 break_after: false,
+                style_before: *cur_style,
+                action: CodeAction::Char,
+                base_idx: None,
             });
         } else if ch.c == '\n' {
             chunks.push(CodeChunk {
@@ -11904,6 +13009,9 @@ fn push_char_code_chunks(
                 kind: CodeKind::Structural,
                 pos,
                 break_after: true,
+                style_before: *cur_style,
+                action: CodeAction::HardReturn,
+                base_idx: None,
             });
         } else if ch.style.font.is_some_and(theme::is_dingbat_face) {
             chunks.push(CodeChunk {
@@ -11911,6 +13019,9 @@ fn push_char_code_chunks(
                 kind: CodeKind::Format,
                 pos,
                 break_after: false,
+                style_before: *cur_style,
+                action: CodeAction::Char,
+                base_idx: None,
             });
         } else {
             chunks.push(CodeChunk {
@@ -11918,6 +13029,9 @@ fn push_char_code_chunks(
                 kind: CodeKind::Text,
                 pos,
                 break_after: false,
+                style_before: *cur_style,
+                action: CodeAction::Char,
+                base_idx: None,
             });
         }
     }
@@ -17554,6 +18668,8 @@ mod tests {
                 menu_sub: None,
                 menu_sub_sel: 0,
                 typing: Style::default(),
+                typing_override: false,
+                code_cursor: None,
                 typeover: false,
                 theme_idx: 0,
                 font_size: 24.0,
@@ -17667,6 +18783,8 @@ mod tests {
                 menu_sub: None,
                 menu_sub_sel: 0,
                 typing: Style::default(),
+                typing_override: false,
+                code_cursor: None,
                 typeover: false,
                 theme_idx: 0,
                 font_size: 24.0,
@@ -17737,7 +18855,7 @@ mod tests {
             let win = Rect::from_min_size(Pos2::ZERO, Vec2::new(976.0, 588.0));
             let m = app.metrics(ctx);
             let geo = app.geometry(win, &m);
-            let lay = app.layout_code_chunks(ctx, &geo, &m, &chunks);
+            let lay = app.layout_code_chunks(ctx, &geo, &m, &chunks, reveal_cursor_chunk(&chunks, app.doc().cursor));
             assert!(lay.doc_header_divider_y.is_some());
             assert_eq!(lay.scroll_row, 0);
             // Every row's leading visible non-space Text chunk either starts a word
@@ -17760,7 +18878,7 @@ mod tests {
             // Moving cursor to paragraph 25 auto-scrolls Reveal Codes and keeps cursor placed.
             app.docs[0].cursor = Pos::new(25, 0);
             let chunks2 = app.collect_code_chunks();
-            let lay2 = app.layout_code_chunks(ctx, &geo, &m, &chunks2);
+            let lay2 = app.layout_code_chunks(ctx, &geo, &m, &chunks2, reveal_cursor_chunk(&chunks2, app.doc().cursor));
             assert!(lay2.scroll_row > 0, "expected auto-scroll for cursor on para 25");
             let c2 = lay2.cursor_idx.expect("cursor_idx must exist");
             assert!(
@@ -17907,6 +19025,8 @@ mod tests {
                 menu_sub: None,
                 menu_sub_sel: 0,
                 typing: Style::default(),
+                typing_override: false,
+                code_cursor: None,
                 typeover: false,
                 theme_idx: 0,
                 font_size: 24.0,
@@ -18065,6 +19185,8 @@ mod tests {
                 menu_sub: None,
                 menu_sub_sel: 0,
                 typing: Style::default(),
+                typing_override: false,
+                code_cursor: None,
                 typeover: false,
                 theme_idx: 0,
                 font_size: 24.0,
@@ -18123,5 +19245,293 @@ mod tests {
             "dingbat code chip missing"
         );
         assert!(chunks.iter().any(|c| c.text.contains("Zapf Dingbats")));
+    }
+
+    fn make_test_app(doc: Doc, show_codes: bool) -> App {
+        let cfg = config_dir();
+        let mut app = App {
+            docs: vec![doc],
+            active: 0,
+            overlay: Overlay::None,
+            menus: menus(),
+            menu: None,
+            menu_sel: 0,
+            menu_sub: None,
+            menu_sub_sel: 0,
+            typing: Style::default(),
+            typing_override: false,
+            code_cursor: None,
+            typeover: false,
+            theme_idx: 0,
+            font_size: 24.0,
+            default_font: theme::DEFAULT_FONT,
+            show_legend: false,
+            show_splash: false,
+            auto_fractions: true,
+            show_codes,
+            splash_tex: None,
+            icon_tex: None,
+            mark_spelling: false,
+            ignored: std::collections::HashSet::new(),
+            pending_fix: false,
+            recording_macro: None,
+            in_key_dispatch: false,
+            status: String::new(),
+            status_until: 0.0,
+            time: 0.0,
+            doc_dir: cfg.clone(),
+            cfg_dir: cfg,
+            last_title: String::new(),
+            dict: Dictionary::load(None),
+            preview: None,
+            pending_preview: false,
+            preview_zoom: 1,
+            preview_scroll: 0.0,
+            preview_scroll_max: 0.0,
+            pdf_from_preview: false,
+            pending_print: false,
+            print_probe: None,
+            last_printer: String::new(),
+            last_search: String::new(),
+            esc_at: None,
+            f3_at: -10.0,
+            f3_count: 0,
+            lines: Vec::new(),
+            content_cols: 78,
+            rows: 20,
+            goal_col: None,
+            sel_anchor: None,
+            clipboard: String::new(),
+            last_autosave: Instant::now(),
+            pending_quit: false,
+            screenshot: Some(PathBuf::from("test.png")),
+            shot_start: Instant::now(),
+            frame_no: 0,
+            shot_requested: false,
+            shot_taken: false,
+        };
+        app.sync_typing();
+        app
+    }
+
+    #[test]
+    fn typing_style_syncs_on_move_and_does_not_stick_globally() {
+        let mut d = Doc::new("SYNC.ODT");
+        let bold = Style {
+            bold: true,
+            ..Style::default()
+        };
+        d.insert_text("Hi ", Style::default());
+        d.insert_text("AI", bold);
+        d.insert_text(" end", Style::default());
+        let mut app = make_test_app(d, false);
+
+        // Turn bold on while on plain text, then move cursor onto plain text.
+        app.set_cursor(Pos::new(0, 0), false);
+        assert!(!app.typing.bold);
+        app.toggle_style(0);
+        assert!(app.typing.bold);
+        assert!(app.typing_override);
+
+        // Moving away clears sticky bold and follows surrounding text.
+        app.set_cursor(Pos::new(0, 8), false);
+        assert!(!app.typing.bold);
+        assert!(!app.typing_override);
+
+        // Moving onto bold picks up bold.
+        app.set_cursor(Pos::new(0, 4), false);
+        assert!(app.typing.bold);
+
+        // Turning size larger without a selection does not clobber existing chars.
+        app.step_text_size(true);
+        assert_eq!(app.typing.size, Some(14));
+        assert_eq!(app.doc().paras[0].chars[4].style.size, None);
+        assert_eq!(app.doc().paras[0].chars[6].style.size, None);
+    }
+
+    #[test]
+    fn emptying_formatted_line_or_block_preserves_style_until_move() {
+        let ctx = eframe::egui::Context::default();
+        let mut d = Doc::new("KEEP.ODT");
+        let bold = Style {
+            bold: true,
+            ..Style::default()
+        };
+        d.insert_text("X", bold);
+        let mut app = make_test_app(d, false);
+
+        // Delete single formatted char via Backspace; line is now empty so Bold stays.
+        app.set_cursor(Pos::new(0, 1), false);
+        app.handle_key(Key::Backspace, Modifiers::NONE, false, &ctx);
+        assert_eq!(app.doc().paras[0].text(), "");
+        assert!(app.typing.bold);
+
+        // Block delete of formatted text preserves style for immediate retype.
+        let mut d2 = Doc::new("BLK.ODT");
+        d2.insert_text("Hello ", Style::default());
+        d2.insert_text("Bold", bold);
+        d2.insert_text(" tail", Style::default());
+        let mut app2 = make_test_app(d2, false);
+        app2.doc_mut().block = Some((Pos::new(0, 6), Pos::new(0, 10)));
+        app2.exec(Cmd::EraseBlock, &ctx);
+        assert!(app2.typing.bold);
+        // Moving cursor drops the preserved bold style.
+        app2.set_cursor(Pos::new(0, 0), false);
+        assert!(!app2.typing.bold);
+    }
+
+    #[test]
+    fn reveal_codes_step_and_click_choose_before_inside_or_after_bold() {
+        let ctx = eframe::egui::Context::default();
+        let mut d = Doc::new("RC_NAV.ODT");
+        let bold = Style {
+            bold: true,
+            ..Style::default()
+        };
+        d.insert_text("Hi ", Style::default());
+        d.insert_text("AI", bold);
+        d.insert_text("!", Style::default());
+        let mut app = make_test_app(d, true);
+
+        let (chunks, _) = app.build_reveal_chunks();
+        let bold_on = chunks.iter().position(|c| c.text == "[Bold On]").unwrap();
+        let bold_off = chunks.iter().position(|c| c.text == "[Bold Off]").unwrap();
+        let bang = chunks.iter().position(|c| c.text == "!").unwrap();
+
+        // Click before [Bold On] -> plain.
+        app.apply_code_click(bold_on);
+        assert_eq!(app.doc().cursor, Pos::new(0, 3));
+        assert!(!app.typing.bold);
+
+        // Click [Bold Off] -> inside bold.
+        app.apply_code_click(bold_off);
+        assert_eq!(app.doc().cursor, Pos::new(0, 5));
+        assert!(app.typing.bold);
+
+        // Typing inserts bold inside [Bold On]...[Bold Off].
+        let st = app.typing;
+        app.doc_mut().insert_text("X", st);
+        app.after_text_insert();
+        assert!(app.doc().paras[0].chars[5].style.bold);
+        assert_eq!(app.doc().paras[0].chars[5].c, 'X');
+
+        // Re-click after [Bold Off] on '!' -> plain, then step left back inside bold.
+        let (chunks2, _) = app.build_reveal_chunks();
+        let bang2 = chunks2.iter().position(|c| c.text == "!").unwrap();
+        app.apply_code_click(bang2);
+        assert!(!app.typing.bold);
+        assert_eq!(app.doc().cursor, Pos::new(0, 6));
+        app.handle_key(Key::ArrowLeft, Modifiers::NONE, false, &ctx);
+        assert!(app.typing.bold);
+        let (_, cur) = app.build_reveal_chunks();
+        let (chunks3, _) = app.build_reveal_chunks();
+        assert_eq!(chunks3[cur.unwrap()].text, "[Bold Off]");
+
+        // Step right goes back outside bold onto '!'.
+        app.handle_key(Key::ArrowRight, Modifiers::NONE, false, &ctx);
+        assert!(!app.typing.bold);
+        assert!(bang < chunks.len());
+    }
+
+    #[test]
+    fn reveal_codes_pending_codes_emit_type_step_out_and_cancel() {
+        let ctx = eframe::egui::Context::default();
+        let mut d = Doc::new("PEND.ODT");
+        d.insert_text("ab", Style::default());
+        let mut app = make_test_app(d, true);
+        app.set_cursor(Pos::new(0, 2), false);
+
+        // Toggle Bold on -> live pending [Bold On] █ [Bold Off] before [HRt].
+        app.toggle_style(0);
+        let (chunks, cur) = app.build_reveal_chunks();
+        let ci = cur.unwrap();
+        assert_eq!(chunks[ci].text, "[Bold Off]");
+        assert_eq!(chunks[ci - 1].text, "[Bold On]");
+        assert!(matches!(chunks[ci - 1].action, CodeAction::PendingAttr { .. }));
+        assert!(matches!(chunks[ci].action, CodeAction::PendingAttr { .. }));
+
+        // Pressing Delete cancels the pending Bold pair.
+        app.handle_key(Key::Delete, Modifiers::NONE, false, &ctx);
+        assert!(!app.typing.bold);
+        assert!(!app.typing_override);
+
+        // Toggle Bold on again, then ArrowRight steps past [Bold Off] to [HRt].
+        app.toggle_style(0);
+        app.handle_key(Key::ArrowRight, Modifiers::NONE, false, &ctx);
+        assert!(!app.typing.bold);
+        assert!(!app.typing_override);
+
+        // Toggle Bold on again, then type -> real [Bold On]X[Bold Off] created.
+        app.toggle_style(0);
+        let st = app.typing;
+        app.doc_mut().insert_text("X", st);
+        app.after_text_insert();
+        assert!(app.doc().paras[0].chars[2].style.bold);
+        let (chunks2, cur2) = app.build_reveal_chunks();
+        assert_eq!(chunks2[cur2.unwrap()].text, "[Bold Off]");
+        assert!(matches!(chunks2[cur2.unwrap()].action, CodeAction::InlineAttr { .. }));
+    }
+
+    #[test]
+    fn reveal_codes_deletes_exact_code_under_or_left_of_cursor() {
+        let ctx = eframe::egui::Context::default();
+        let mut d = Doc::new("DELCODE.ODT");
+        let bold_ital = Style {
+            bold: true,
+            italic: true,
+            ..Style::default()
+        };
+        d.paras[0].align = Align::Center;
+        d.insert_text("Hi", bold_ital);
+        let mut app = make_test_app(d, true);
+
+        // Click [Center] and delete forward.
+        let (chunks, _) = app.build_reveal_chunks();
+        let ctr = chunks.iter().position(|c| c.text == "[Center]").unwrap();
+        app.apply_code_click(ctr);
+        app.handle_key(Key::Delete, Modifiers::NONE, false, &ctx);
+        assert_eq!(app.doc().paras[0].align, Align::Left);
+
+        // Click [Bold Off] and press Delete -> removes Bold only, keeps Italic.
+        let (chunks2, _) = app.build_reveal_chunks();
+        let bold_off = chunks2.iter().position(|c| c.text == "[Bold Off]").unwrap();
+        app.apply_code_click(bold_off);
+        app.handle_key(Key::Delete, Modifiers::NONE, false, &ctx);
+        assert!(!app.doc().paras[0].chars[0].style.bold);
+        assert!(app.doc().paras[0].chars[0].style.italic);
+
+        // Click [HRt] (immediately after [Ital Off]) and press Backspace -> removes Italic.
+        let (chunks3, _) = app.build_reveal_chunks();
+        let hrt = chunks3.iter().position(|c| c.text == "[HRt]").unwrap();
+        app.apply_code_click(hrt);
+        app.handle_key(Key::Backspace, Modifiers::NONE, false, &ctx);
+        assert!(!app.doc().paras[0].chars[0].style.italic);
+    }
+
+    #[test]
+    fn reveal_codes_table_cell_has_cell_end_stop() {
+        let ctx = eframe::egui::Context::default();
+        let mut d = Doc::new("TBLRC.ODT");
+        d.insert_table(1, 1, true, false);
+        let bold = Style {
+            bold: true,
+            ..Style::default()
+        };
+        d.insert_text("AI", bold);
+        let mut app = make_test_app(d, true);
+        app.set_cursor(Pos::cell(0, 0, 0, 2), false);
+
+        let (chunks, _) = app.build_reveal_chunks();
+        let bold_off = chunks.iter().position(|c| c.text == "[Bold Off]").unwrap();
+        let cell_end = chunks.iter().position(|c| c.text == "[Cell End]").unwrap();
+        assert_eq!(cell_end, bold_off + 1);
+
+        // Click [Bold Off] -> inside bold; ArrowRight -> [Cell End] -> plain!
+        app.apply_code_click(bold_off);
+        assert!(app.typing.bold);
+        app.handle_key(Key::ArrowRight, Modifiers::NONE, false, &ctx);
+        assert!(!app.typing.bold);
+        let (_, cur) = app.build_reveal_chunks();
+        assert_eq!(chunks[cur.unwrap()].text, "[Cell End]");
     }
 }
