@@ -783,10 +783,11 @@ xmlns:dc=\"http://purl.org/dc/elements/1.1/\" office:version=\"1.2\"><office:met
                 || p.keep_together
                 || p.keep_with_next
                 || p.right_indent > 0
+                || p.hrule
         })
         .map(|(i, p)| {
             format!(
-                "{}:{}:{}:{}:{}:{}:{}:{}",
+                "{}:{}:{}:{}:{}:{}:{}:{}:{}",
                 i,
                 p.outline,
                 if p.column_break { 1 } else { 0 },
@@ -795,6 +796,7 @@ xmlns:dc=\"http://purl.org/dc/elements/1.1/\" office:version=\"1.2\"><office:met
                 if p.keep_together { 1 } else { 0 },
                 if p.keep_with_next { 1 } else { 0 },
                 p.right_indent,
+                if p.hrule { 1 } else { 0 },
             )
         })
         .collect();
@@ -802,6 +804,47 @@ xmlns:dc=\"http://purl.org/dc/elements/1.1/\" office:version=\"1.2\"><office:met
         out.push_str(&format!(
             "<meta:user-defined meta:name=\"docperfect:paras\">{}</meta:user-defined>",
             para_meta.join(";")
+        ));
+    }
+    let table_meta: Vec<String> = doc
+        .paras
+        .iter()
+        .enumerate()
+        .filter_map(|(i, p)| {
+            let t = p.table.as_ref()?;
+            let mut flags = Vec::new();
+            for (ri, row) in t.rows.iter().enumerate() {
+                for (ci, cell) in row.iter().enumerate() {
+                    if cell.shade || cell.top_rule || cell.bottom_rule {
+                        let mut f = String::new();
+                        if cell.shade {
+                            f.push('s');
+                        }
+                        if cell.top_rule {
+                            f.push('t');
+                        }
+                        if cell.bottom_rule {
+                            f.push('b');
+                        }
+                        flags.push(format!("{ri}.{ci}={f}"));
+                    }
+                }
+            }
+            Some(format!(
+                "{}:{}:{}:{}:{}:{}",
+                i,
+                if t.borders { 1 } else { 0 },
+                if t.header_rule { 1 } else { 0 },
+                if t.horizontal_only { 1 } else { 0 },
+                if t.header_shade { 1 } else { 0 },
+                flags.join(","),
+            ))
+        })
+        .collect();
+    if !table_meta.is_empty() {
+        out.push_str(&format!(
+            "<meta:user-defined meta:name=\"docperfect:tables\">{}</meta:user-defined>",
+            table_meta.join(";")
         ));
     }
     out.push_str("</office:meta></office:document-meta>");
@@ -1299,6 +1342,7 @@ fn build_content_xml(doc: &Doc, fonts: &[usize]) -> String {
         || doc.page_numbering.suppress_first;
     let first_pn_start = (doc.page_numbering.start_num != 1).then_some(doc.page_numbering.start_num);
     let mut sec_mp_counter = 0usize;
+    let mut wrote_hrule_style = false;
 
     for (pi, p) in doc.paras.iter().enumerate() {
         let sec_mp_name = p.section.as_ref().and_then(|sec| {
@@ -1337,28 +1381,47 @@ fn build_content_xml(doc: &Doc, fonts: &[usize]) -> String {
                     "<style:style style:name=\"{tname}.C{ci}\" style:family=\"table-column\"><style:table-column-properties style:column-width=\"{col_in:.3}in\" style:rel-column-width=\"{wt}*\"/></style:style>"
                 ));
             }
-            let cell_base = format!("{tname}.Cell");
-            let cell_hdr = format!("{tname}.CellHdr");
-            if table.borders {
-                extra_auto_xml.push_str(&format!(
-                    "<style:style style:name=\"{cell_base}\" style:family=\"table-cell\"><style:table-cell-properties fo:padding=\"0.05in\" fo:border=\"0.5pt solid #000000\"/></style:style>"
-                ));
-                let bottom_border = if table.header_rule {
-                    "1.5pt double #000000"
-                } else {
+            let mut cell_style_map: HashMap<(bool, bool, bool, bool, bool), String> = HashMap::new();
+            let mut next_cell_sid = 0usize;
+            let mut get_cell_style = |is_hdr: bool, is_first_row: bool, shade: bool, top_rule: bool, bottom_rule: bool| -> String {
+                let use_hdr_bg = is_first_row && table.header_shade;
+                let use_body_bg = !use_hdr_bg && shade;
+                let key = (is_hdr, use_hdr_bg, use_body_bg, top_rule, bottom_rule);
+                if let Some(existing) = cell_style_map.get(&key) {
+                    return existing.clone();
+                }
+                let sname = format!("{tname}.CS{next_cell_sid}");
+                next_cell_sid += 1;
+                let top_b = if table.borders || top_rule {
                     "0.5pt solid #000000"
+                } else {
+                    "none"
+                };
+                let bot_b = if is_hdr && table.header_rule && table.borders {
+                    "1.5pt double #000000"
+                } else if table.borders || bottom_rule {
+                    "0.5pt solid #000000"
+                } else {
+                    "none"
+                };
+                let side_b = if table.borders && !table.horizontal_only {
+                    "0.5pt solid #000000"
+                } else {
+                    "none"
+                };
+                let bg_attr = if use_hdr_bg {
+                    " fo:background-color=\"#eae8e0\""
+                } else if use_body_bg {
+                    " fo:background-color=\"#f3f1ea\""
+                } else {
+                    ""
                 };
                 extra_auto_xml.push_str(&format!(
-                    "<style:style style:name=\"{cell_hdr}\" style:family=\"table-cell\"><style:table-cell-properties fo:padding=\"0.05in\" fo:border-top=\"0.5pt solid #000000\" fo:border-left=\"0.5pt solid #000000\" fo:border-right=\"0.5pt solid #000000\" fo:border-bottom=\"{bottom_border}\"/></style:style>"
+                    "<style:style style:name=\"{sname}\" style:family=\"table-cell\"><style:table-cell-properties fo:padding=\"0.05in\"{bg_attr} fo:border-top=\"{top_b}\" fo:border-bottom=\"{bot_b}\" fo:border-left=\"{side_b}\" fo:border-right=\"{side_b}\"/></style:style>"
                 ));
-            } else {
-                extra_auto_xml.push_str(&format!(
-                    "<style:style style:name=\"{cell_base}\" style:family=\"table-cell\"><style:table-cell-properties fo:padding=\"0.05in\" fo:border=\"none\"/></style:style>"
-                ));
-                extra_auto_xml.push_str(&format!(
-                    "<style:style style:name=\"{cell_hdr}\" style:family=\"table-cell\"><style:table-cell-properties fo:padding=\"0.05in\" fo:border=\"none\"/></style:style>"
-                ));
-            }
+                cell_style_map.insert(key, sname.clone());
+                sname
+            };
 
             body.push_str(&format!(
                 "<table:table table:name=\"{tname}\" table:style-name=\"{tname}\">"
@@ -1367,13 +1430,14 @@ fn build_content_xml(doc: &Doc, fonts: &[usize]) -> String {
                 body.push_str(&format!("<table:table-column table:style-name=\"{tname}.C{ci}\"/>"));
             }
             for (ri, row) in table.rows.iter().enumerate() {
-                let is_hdr = table.header_rule && ri == 0;
+                let is_first_row = ri == 0;
+                let is_hdr = table.header_rule && is_first_row;
                 if is_hdr {
                     body.push_str("<table:table-header-rows>");
                 }
                 body.push_str("<table:table-row>");
                 for cell in row {
-                    let cst = if is_hdr { &cell_hdr } else { &cell_base };
+                    let cst = get_cell_style(is_hdr, is_first_row, cell.shade, cell.top_rule, cell.bottom_rule);
                     body.push_str(&format!(
                         "<table:table-cell table:style-name=\"{cst}\" office:value-type=\"string\">"
                     ));
@@ -1425,6 +1489,16 @@ fn build_content_xml(doc: &Doc, fonts: &[usize]) -> String {
                 }
             }
             body.push_str("</table:table>");
+            continue;
+        }
+        if p.hrule && p.chars.is_empty() {
+            if !wrote_hrule_style {
+                extra_auto_xml.push_str(
+                    "<style:style style:name=\"P_HRule\" style:family=\"paragraph\" style:parent-style-name=\"Standard\"><style:paragraph-properties fo:border-bottom=\"0.75pt solid #000000\" fo:margin-top=\"4pt\" fo:margin-bottom=\"6pt\"/></style:style>",
+                );
+                wrote_hrule_style = true;
+            }
+            body.push_str("<text:p text:style-name=\"P_HRule\"/>");
             continue;
         }
 
@@ -1639,6 +1713,7 @@ struct RawParaProps {
     master_page_name: Option<String>,
     page_number_start: Option<u32>,
     tab_stops: Option<Vec<TabStop>>,
+    border_bottom_solid: bool,
 }
 
 #[derive(Clone, Default)]
@@ -1655,6 +1730,11 @@ struct RawStyleDef {
 struct RawCellStyle {
     has_border: Option<bool>,
     double_bottom: bool,
+    bg_color: Option<String>,
+    border_top: Option<bool>,
+    border_bottom: Option<bool>,
+    border_left: Option<bool>,
+    border_right: Option<bool>,
 }
 
 #[derive(Default)]
@@ -1777,6 +1857,12 @@ fn apply_para_attrs(props: &mut RawParaProps, attrs: &HashMap<String, String>) {
     }
     if let Some(pn) = attrs.get("style:page-number").and_then(|v| v.parse::<u32>().ok()) {
         props.page_number_start = Some(pn.clamp(1, 9999));
+    }
+    if let Some(bb) = attrs.get("fo:border-bottom") {
+        let bl = bb.trim().to_ascii_lowercase();
+        if !bl.is_empty() && bl != "none" && bl.contains("solid") {
+            props.border_bottom_solid = true;
+        }
     }
 }
 
@@ -1956,15 +2042,27 @@ fn parse_styles_into(xml: &str, out: &mut ParsedStyles) {
                     "style:table-cell-properties" => {
                         if let Some(cs) = &cur_cell_style {
                             if let Some(st) = out.cell_styles.get_mut(cs) {
+                                if let Some(bg) = attrs.get("fo:background-color") {
+                                    st.bg_color = Some(bg.clone());
+                                }
                                 if let Some(b) = attrs.get("fo:border") {
                                     st.has_border = Some(!b.eq_ignore_ascii_case("none"));
+                                }
+                                if let Some(bt) = attrs.get("fo:border-top") {
+                                    st.border_top = Some(!bt.eq_ignore_ascii_case("none"));
+                                }
+                                if let Some(bl) = attrs.get("fo:border-left") {
+                                    st.border_left = Some(!bl.eq_ignore_ascii_case("none"));
+                                }
+                                if let Some(br) = attrs.get("fo:border-right") {
+                                    st.border_right = Some(!br.eq_ignore_ascii_case("none"));
                                 }
                                 if let Some(bb) = attrs.get("fo:border-bottom") {
                                     if bb.to_ascii_lowercase().contains("double") {
                                         st.double_bottom = true;
-                                        st.has_border = Some(true);
-                                    } else if !bb.eq_ignore_ascii_case("none") {
-                                        st.has_border = Some(true);
+                                        st.border_bottom = Some(true);
+                                    } else {
+                                        st.border_bottom = Some(!bb.eq_ignore_ascii_case("none"));
                                     }
                                 }
                             }
@@ -2185,15 +2283,27 @@ fn parse_styles_into(xml: &str, out: &mut ParsedStyles) {
                     "style:table-cell-properties" => {
                         if let Some(cs) = &cur_cell_style {
                             if let Some(st) = out.cell_styles.get_mut(cs) {
+                                if let Some(bg) = attrs.get("fo:background-color") {
+                                    st.bg_color = Some(bg.clone());
+                                }
                                 if let Some(b) = attrs.get("fo:border") {
                                     st.has_border = Some(!b.eq_ignore_ascii_case("none"));
+                                }
+                                if let Some(bt) = attrs.get("fo:border-top") {
+                                    st.border_top = Some(!bt.eq_ignore_ascii_case("none"));
+                                }
+                                if let Some(bl) = attrs.get("fo:border-left") {
+                                    st.border_left = Some(!bl.eq_ignore_ascii_case("none"));
+                                }
+                                if let Some(br) = attrs.get("fo:border-right") {
+                                    st.border_right = Some(!br.eq_ignore_ascii_case("none"));
                                 }
                                 if let Some(bb) = attrs.get("fo:border-bottom") {
                                     if bb.to_ascii_lowercase().contains("double") {
                                         st.double_bottom = true;
-                                        st.has_border = Some(true);
-                                    } else if !bb.eq_ignore_ascii_case("none") {
-                                        st.has_border = Some(true);
+                                        st.border_bottom = Some(true);
+                                    } else {
+                                        st.border_bottom = Some(!bb.eq_ignore_ascii_case("none"));
                                     }
                                 }
                             }
@@ -2502,6 +2612,9 @@ fn resolve_style_chain(
         }
         if def.para.page_number_start.is_some() {
             pp.page_number_start = def.para.page_number_start;
+        }
+        if def.para.border_bottom_solid {
+            pp.border_bottom_solid = true;
         }
     }
 
@@ -2878,6 +2991,9 @@ pub fn import_odt(name: &str, bytes: &[u8]) -> Result<OdtImport, String> {
         rows: Vec<Vec<TableCell>>,
         borders: bool,
         header_rule: bool,
+        header_shade: bool,
+        saw_any_border: bool,
+        saw_any_side_border: bool,
         in_header_rows: bool,
         cur_row: Option<Vec<TableCell>>,
         cur_cell: Option<TableCell>,
@@ -2943,6 +3059,9 @@ pub fn import_odt(name: &str, bytes: &[u8]) -> Result<OdtImport, String> {
                             rows: Vec::new(),
                             borders,
                             header_rule: false,
+                            header_shade: false,
+                            saw_any_border: false,
+                            saw_any_side_border: false,
                             in_header_rows: false,
                             cur_row: None,
                             cur_cell: None,
@@ -2993,15 +3112,43 @@ pub fn import_odt(name: &str, bytes: &[u8]) -> Result<OdtImport, String> {
                                 push_warning(&mut st.warnings, "merged table cells");
                             }
                             let cstyle = attrs.get("table:style-name").cloned().unwrap_or_default();
+                            let mut cell = TableCell::default();
                             if let Some(cs) = st.cell_styles.get(&cstyle) {
-                                if let Some(b) = cs.has_border {
-                                    tb.borders = b;
+                                let has_any = cs.has_border == Some(true)
+                                    || cs.border_top == Some(true)
+                                    || cs.border_bottom == Some(true)
+                                    || cs.border_left == Some(true)
+                                    || cs.border_right == Some(true);
+                                if has_any {
+                                    tb.saw_any_border = true;
+                                }
+                                if cs.border_left == Some(true)
+                                    || cs.border_right == Some(true)
+                                    || cs.has_border == Some(true)
+                                {
+                                    tb.saw_any_side_border = true;
                                 }
                                 if cs.double_bottom {
                                     tb.header_rule = true;
                                 }
+                                if cs.border_top == Some(true) {
+                                    cell.top_rule = true;
+                                }
+                                if cs.border_bottom == Some(true) {
+                                    cell.bottom_rule = true;
+                                }
+                                if let Some(bg) = cs.bg_color.as_deref() {
+                                    let bgl = bg.trim().to_ascii_lowercase();
+                                    if !bgl.is_empty() && bgl != "transparent" && bgl != "#ffffff" {
+                                        if tb.in_header_rows || tb.rows.is_empty() {
+                                            tb.header_shade = true;
+                                        } else {
+                                            cell.shade = true;
+                                        }
+                                    }
+                                }
                             }
-                            tb.cur_cell = Some(TableCell::default());
+                            tb.cur_cell = Some(cell);
                             tb.cur_cell_first_p = true;
                             tb.cur_cell_style = cstyle;
                         }
@@ -3136,6 +3283,9 @@ pub fn import_odt(name: &str, bytes: &[u8]) -> Result<OdtImport, String> {
                                     p.page_break = true;
                                 }
                             }
+                            if sn == "P_HRule" || pp.border_bottom_solid {
+                                p.hrule = true;
+                            }
                             let _ = p_style;
                         }
                         if list_depth > 0 {
@@ -3253,7 +3403,23 @@ pub fn import_odt(name: &str, bytes: &[u8]) -> Result<OdtImport, String> {
                     }
                     "text:p" | "text:h" => {
                         if !in_note_body && tbl_stack.is_none() {
-                            doc.paras.push(Para::default());
+                            let mut p = Para::default();
+                            if let Some(sn) = attrs.get("text:style-name") {
+                                let (_, pp, _) = resolve_style_chain(
+                                    sn,
+                                    &st.styles,
+                                    &st.fonts,
+                                    &RawTextProps::default(),
+                                    &RawParaProps::default(),
+                                );
+                                if sn == "P_HRule" || pp.border_bottom_solid {
+                                    p.hrule = true;
+                                }
+                                if pp.break_before_page == Some(true) {
+                                    p.page_break = true;
+                                }
+                            }
+                            doc.paras.push(p);
                         }
                     }
                     "table:table-column" => {
@@ -3368,7 +3534,10 @@ pub fn import_odt(name: &str, bytes: &[u8]) -> Result<OdtImport, String> {
                             continue;
                         }
                         style_stack.clear();
-                        if let Some(p) = cur_para.take() {
+                        if let Some(mut p) = cur_para.take() {
+                            if !p.chars.is_empty() && !is_docperfect {
+                                p.hrule = false;
+                            }
                             doc.paras.push(p);
                         }
                     }
@@ -3417,13 +3586,37 @@ pub fn import_odt(name: &str, bytes: &[u8]) -> Result<OdtImport, String> {
                                 r.resize_with(cols, TableCell::default);
                                 r.truncate(cols);
                             }
+                            let all_rows_bordered = !tb.rows.is_empty()
+                                && tb.rows.iter().all(|r| {
+                                    !r.is_empty() && r.iter().all(|c| c.top_rule || c.bottom_rule)
+                                });
+                            let eff_borders = if tb.saw_any_side_border {
+                                tb.borders
+                            } else if tb.saw_any_border && all_rows_bordered {
+                                tb.borders
+                            } else {
+                                false
+                            };
+                            let horiz_only = eff_borders && !tb.saw_any_side_border;
+                            if eff_borders {
+                                for (ri, row) in tb.rows.iter_mut().enumerate() {
+                                    for cell in row.iter_mut() {
+                                        if ri == 0 || !is_docperfect {
+                                            cell.top_rule = false;
+                                            cell.bottom_rule = false;
+                                        }
+                                    }
+                                }
+                            }
                             doc.paras.push(Para {
                                 table: Some(Table {
                                     cols,
                                     col_widths: tb.col_widths,
                                     rows: tb.rows,
-                                    borders: tb.borders,
+                                    borders: eff_borders,
                                     header_rule: tb.header_rule,
+                                    horizontal_only: horiz_only,
+                                    header_shade: tb.header_shade,
                                 }),
                                 ..Para::default()
                             });
@@ -3467,6 +3660,55 @@ pub fn import_odt(name: &str, bytes: &[u8]) -> Result<OdtImport, String> {
                 }
                 if let Some(ri) = parts.next().and_then(|v| v.parse::<u16>().ok()) {
                     p.right_indent = ri;
+                }
+                if let Some(hr) = parts.next() {
+                    p.hrule = hr == "1";
+                }
+            }
+        }
+        if let Some(tm) = meta.dp_meta.get("docperfect:tables") {
+            for entry in tm.split(';') {
+                let mut parts = entry.split(':');
+                let Some(idx) = parts.next().and_then(|v| v.parse::<usize>().ok()) else {
+                    continue;
+                };
+                let Some(t) = doc.paras.get_mut(idx).and_then(|p| p.table.as_mut()) else {
+                    continue;
+                };
+                let rest: Vec<&str> = parts.collect();
+                if rest.len() >= 4 {
+                    t.borders = rest[0] == "1";
+                    t.header_rule = rest[1] == "1";
+                    t.horizontal_only = rest[2] == "1";
+                    t.header_shade = rest[3] == "1";
+                    for row in &mut t.rows {
+                        for cell in row {
+                            cell.shade = false;
+                            cell.top_rule = false;
+                            cell.bottom_rule = false;
+                        }
+                    }
+                    if let Some(flags) = rest.get(4) {
+                        for tok in flags.split(',').filter(|s| !s.is_empty()) {
+                            let Some((rc, fs)) = tok.split_once('=') else {
+                                continue;
+                            };
+                            let Some((rs, cs)) = rc.split_once('.') else {
+                                continue;
+                            };
+                            let (Ok(r), Ok(c)) = (rs.parse::<usize>(), cs.parse::<usize>()) else {
+                                continue;
+                            };
+                            if let Some(cell) = t.rows.get_mut(r).and_then(|row| row.get_mut(c)) {
+                                cell.shade = fs.contains('s');
+                                cell.top_rule = fs.contains('t');
+                                cell.bottom_rule = fs.contains('b');
+                            }
+                        }
+                    }
+                } else if rest.len() >= 2 {
+                    t.horizontal_only = rest[0] == "1";
+                    t.header_shade = rest[1] == "1";
                 }
             }
         }
@@ -3829,5 +4071,65 @@ mod tests {
         assert!(imp.doc.paras[0].keep_with_next);
         assert!(imp.doc.paras[0].center_page);
         assert_eq!(imp.doc.paras[1].section, d.paras[1].section);
+    }
+
+    #[test]
+    fn odt_round_trip_preserves_hrule_and_table_styles() {
+        let mut d = Doc::new("TBLHR.ODT");
+        d.insert_text("Title", Style::default());
+        assert!(d.insert_horizontal_rule());
+
+        // Horizontal-only shaded-header table with row shade & top rule on row 1.
+        d.insert_table(3, 2, true, true);
+        d.table_set_border_style(true, true, true);
+        assert!(d.table_toggle_header_shade());
+        d.cursor = crate::model::Pos::cell(d.cursor.p, 1, 0, 0);
+        assert!(d.table_toggle_row_shade());
+        d.table_cycle_row_rules(1); // Top rule on row 1
+
+        // Borderless table with top rule only on totals row.
+        let last_p = d.paras.len();
+        d.paras.push(Para::default());
+        d.cursor = crate::model::Pos::new(last_p, 0);
+        d.insert_table(2, 2, false, false);
+        d.table_set_border_style(false, false, false);
+        d.cursor = crate::model::Pos::cell(d.cursor.p, 1, 0, 0);
+        d.table_cycle_row_rules(1); // Top rule on row 1
+
+        let bytes = export_odt(&d).expect("export odt");
+        let imp = import_odt("TBLHR.ODT", &bytes).expect("import odt");
+        assert!(imp.doc.paras[1].hrule);
+
+        let t1 = imp.doc.paras.iter().filter_map(|p| p.table.as_ref()).next().unwrap();
+        assert!(t1.borders && t1.header_rule && t1.horizontal_only && t1.header_shade);
+        assert!(t1.rows[1][0].shade && t1.rows[1][0].top_rule && !t1.rows[1][0].bottom_rule);
+
+        let t2 = imp.doc.paras.iter().filter_map(|p| p.table.as_ref()).nth(1).unwrap();
+        assert!(!t2.borders && !t2.header_rule && !t2.horizontal_only && !t2.header_shade);
+        assert!(!t2.rows[0][0].top_rule && t2.rows[1][0].top_rule);
+    }
+
+    #[test]
+    fn foreign_odt_self_closing_border_bottom_imports_as_hrule() {
+        let content = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\
+<office:document-content xmlns:office=\"urn:oasis:names:tc:opendocument:xmlns:office:1.0\" \
+xmlns:style=\"urn:oasis:names:tc:opendocument:xmlns:style:1.0\" \
+xmlns:text=\"urn:oasis:names:tc:opendocument:xmlns:text:1.0\" \
+xmlns:fo=\"urn:oasis:names:tc:opendocument:xmlns:xsl-fo-compatible:1.0\" office:version=\"1.2\">\
+<office:automatic-styles>\
+<style:style style:name=\"RuleP\" style:family=\"paragraph\"><style:paragraph-properties fo:border-bottom=\"0.75pt solid #000000\"/></style:style>\
+</office:automatic-styles>\
+<office:body><office:text><text:p text:style-name=\"Standard\">Top</text:p><text:p text:style-name=\"RuleP\"/></office:text></office:body>\
+</office:document-content>";
+        let manifest = "<?xml version=\"1.0\" encoding=\"UTF-8\"?><manifest:manifest xmlns:manifest=\"urn:oasis:names:tc:opendocument:xmlns:manifest:1.0\"><manifest:file-entry manifest:full-path=\"/\" manifest:media-type=\"application/vnd.oasis.opendocument.text\"/><manifest:file-entry manifest:full-path=\"content.xml\" manifest:media-type=\"text/xml\"/></manifest:manifest>";
+        let bytes = write_zip(&[
+            ("mimetype", b"application/vnd.oasis.opendocument.text".as_slice(), false),
+            ("content.xml", content.as_bytes(), true),
+            ("META-INF/manifest.xml", manifest.as_bytes(), true),
+        ])
+        .unwrap();
+        let imp = import_odt("FOREIGN.ODT", &bytes).expect("import foreign");
+        assert_eq!(imp.doc.paras.len(), 2);
+        assert!(imp.doc.paras[1].hrule);
     }
 }

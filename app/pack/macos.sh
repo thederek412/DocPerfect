@@ -108,8 +108,11 @@ sed -e "s/@VERSION@/$version/" -e "s/@BUILD@/$build/" "$ROOT/pack/Info.plist" \
 	> "$APP/Contents/Info.plist"
 printf 'APPL????' > "$APP/Contents/PkgInfo"
 
-# An ad-hoc signature keeps macOS contented with an app built on this computer.
-if codesign --force --sign - "$APP" >/dev/null 2>&1; then
+# Sign with CODESIGN_IDENTITY (Developer ID) when provided, otherwise ad-hoc.
+if [ -n "${CODESIGN_IDENTITY:-}" ]; then
+	codesign --force --options runtime --timestamp --sign "$CODESIGN_IDENTITY" "$APP"
+	say "signed with Developer ID: $CODESIGN_IDENTITY"
+elif codesign --force --sign - "$APP" >/dev/null 2>&1; then
 	say "ad-hoc signed"
 else
 	say "ad-hoc signing skipped (the app still runs on this computer)"
@@ -161,4 +164,10 @@ if [ "$want_dmg" = yes ]; then
 	out="$DIST/DocPerfect-$version.dmg"
 	hdiutil create -quiet -volname DocPerfect -srcfolder "$stage" -ov -format UDZO "$out"
 	say "disk image: $out"
+	if [ -n "${NOTARY_PROFILE:-}" ]; then
+		say "notarizing with keychain profile: $NOTARY_PROFILE"
+		xcrun notarytool submit "$out" --keychain-profile "$NOTARY_PROFILE" --wait
+		xcrun stapler staple "$out"
+		say "notarized and stapled: $out"
+	fi
 fi

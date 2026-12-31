@@ -44,7 +44,7 @@ jobs:
         working-directory: app
         run: cargo build --release
 
-      - name: Package tarball
+      - name: Package tarball and deb
         env:
           VERSION: ${{ steps.meta.outputs.version }}
         run: |
@@ -53,12 +53,16 @@ jobs:
           cp app/target/release/docperfect "dist/${PKG}/"
           cp README.md "dist/${PKG}/"
           tar -C dist -czf "dist/${PKG}.tar.gz" "${PKG}"
+          (cd app && ./pack/linux.sh --no-build --deb)
+          cp "app/dist/docperfect_${VERSION}_amd64.deb" "dist/"
 
       - name: Upload artifact
         uses: actions/upload-artifact@v4
         with:
           name: linux-x86_64
-          path: dist/docperfect-${{ steps.meta.outputs.version }}-linux-x86_64.tar.gz
+          path: |
+            dist/docperfect-${{ steps.meta.outputs.version }}-linux-x86_64.tar.gz
+            dist/docperfect_${{ steps.meta.outputs.version }}_amd64.deb
 
   build-macos:
     name: Build macOS (universal)

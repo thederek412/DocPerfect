@@ -636,35 +636,77 @@ pub fn export_pdf_selection(
                         }
                     }
                 }
+                PageItem::HRule { y, x, w, .. } => {
+                    let ry = ph - (m_top + *y + line_h * 0.42);
+                    let x0 = m_left + *x;
+                    let x1 = x0 + *w;
+                    draw_pdf_line(&current_layer, x0, ry, x1, ry, 0.75);
+                }
                 PageItem::TableRow(tr) => {
                     let row_top = m_top + tr.y_top;
                     let row_bot = row_top + tr.height;
+                    let y_top_pdf = ph - row_top;
+                    let y_bot_pdf = ph - row_bot;
+                    for cell in &tr.cells {
+                        if let Some((r, g, b)) = cell.shade {
+                            let x0 = m_left + tr.x_offset + cell.x;
+                            let x1 = x0 + cell.w;
+                            current_layer.set_fill_color(Color::Rgb(Rgb::new(
+                                r as f32 / 255.0,
+                                g as f32 / 255.0,
+                                b as f32 / 255.0,
+                                None,
+                            )));
+                            let rect = printpdf::Polygon {
+                                rings: vec![vec![
+                                    (Point::new(Pt(x0).into(), Pt(y_bot_pdf).into()), false),
+                                    (Point::new(Pt(x1).into(), Pt(y_bot_pdf).into()), false),
+                                    (Point::new(Pt(x1).into(), Pt(y_top_pdf).into()), false),
+                                    (Point::new(Pt(x0).into(), Pt(y_top_pdf).into()), false),
+                                ]],
+                                mode: printpdf::path::PaintMode::Fill,
+                                winding_order: printpdf::path::WindingOrder::NonZero,
+                            };
+                            current_layer.add_polygon(rect);
+                            current_layer.set_fill_color(Color::Rgb(Rgb::new(0.12, 0.12, 0.15, None)));
+                        }
+                    }
                     for cell in &tr.cells {
                         let inner_w = (cell.w - 2.0 * tr.pad_x).max(0.0);
-                        for (li, cl) in cell.lines.iter().enumerate() {
-                            if cl.runs.is_empty() {
-                                continue;
-                            }
-                            let line_top = row_top + tr.pad_y + li as f32 * line_h;
-                            let baseline_y = ph - (line_top + preview.size * 0.85);
-                            let align_off = match cell.align {
-                                Align::Left | Align::Full => 0.0,
-                                Align::Center => ((inner_w - cl.width) * 0.5).max(0.0),
-                                Align::Right => (inner_w - cl.width).max(0.0),
-                            };
-                            let cx = m_left + tr.x_offset + cell.x + tr.pad_x + align_off;
-                            if cl.justify {
-                                if let Some(parts) = cl.justify_parts.as_ref().filter(|p| !p.gaps.is_empty()) {
-                                    draw_justified_runs(
-                                        &doc,
-                                        &current_layer,
-                                        &mut fonts,
-                                        preview,
-                                        parts,
-                                        cx,
-                                        baseline_y,
-                                        inner_w,
-                                    )?;
+                        let mut ly = 0.0f32;
+                        for cl in &cell.lines {
+                            if !cl.runs.is_empty() {
+                                let line_top = row_top + tr.pad_y + ly;
+                                let baseline_y = ph - (line_top + cl.max_size * 0.85);
+                                let align_off = match cell.align {
+                                    Align::Left | Align::Full => 0.0,
+                                    Align::Center => ((inner_w - cl.width) * 0.5).max(0.0),
+                                    Align::Right => (inner_w - cl.width).max(0.0),
+                                };
+                                let cx = m_left + tr.x_offset + cell.x + tr.pad_x + align_off;
+                                if cl.justify {
+                                    if let Some(parts) = cl.justify_parts.as_ref().filter(|p| !p.gaps.is_empty()) {
+                                        draw_justified_runs(
+                                            &doc,
+                                            &current_layer,
+                                            &mut fonts,
+                                            preview,
+                                            parts,
+                                            cx,
+                                            baseline_y,
+                                            inner_w,
+                                        )?;
+                                    } else {
+                                        draw_simple_runs(
+                                            &doc,
+                                            &current_layer,
+                                            &mut fonts,
+                                            preview,
+                                            &cl.runs,
+                                            cx,
+                                            baseline_y,
+                                        )?;
+                                    }
                                 } else {
                                     draw_simple_runs(
                                         &doc,
@@ -676,22 +718,11 @@ pub fn export_pdf_selection(
                                         baseline_y,
                                     )?;
                                 }
-                            } else {
-                                draw_simple_runs(
-                                    &doc,
-                                    &current_layer,
-                                    &mut fonts,
-                                    preview,
-                                    &cl.runs,
-                                    cx,
-                                    baseline_y,
-                                )?;
                             }
+                            ly += cl.line_h;
                         }
                     }
                     if tr.borders {
-                        let y_top_pdf = ph - row_top;
-                        let y_bot_pdf = ph - row_bot;
                         let x_start = m_left + tr.x_offset;
                         let x_end = tr
                             .cells
@@ -714,11 +745,23 @@ pub fn export_pdf_selection(
                                 0.5,
                             );
                         }
-                        for cell in &tr.cells {
-                            let vx = m_left + tr.x_offset + cell.x;
-                            draw_pdf_line(&current_layer, vx, y_top_pdf, vx, y_bot_pdf, 0.5);
+                        if !tr.horizontal_only {
+                            for cell in &tr.cells {
+                                let vx = m_left + tr.x_offset + cell.x;
+                                draw_pdf_line(&current_layer, vx, y_top_pdf, vx, y_bot_pdf, 0.5);
+                            }
+                            draw_pdf_line(&current_layer, x_end, y_top_pdf, x_end, y_bot_pdf, 0.5);
                         }
-                        draw_pdf_line(&current_layer, x_end, y_top_pdf, x_end, y_bot_pdf, 0.5);
+                    }
+                    for cell in &tr.cells {
+                        let cx0 = m_left + tr.x_offset + cell.x;
+                        let cx1 = cx0 + cell.w;
+                        if cell.top_rule {
+                            draw_pdf_line(&current_layer, cx0, y_top_pdf, cx1, y_top_pdf, 0.5);
+                        }
+                        if cell.bottom_rule {
+                            draw_pdf_line(&current_layer, cx0, y_bot_pdf, cx1, y_bot_pdf, 0.5);
+                        }
                     }
                 }
             }
@@ -1618,5 +1661,33 @@ Left cell\n\
         );
         let dump = format!("{:?}", parsed.objects);
         assert!(!dump.contains("DejaVu"), "Courier fraction must not embed DejaVu fallback");
+    }
+
+    #[test]
+    fn test_export_pdf_hrule_and_styled_table() {
+        let mut d = Doc::new("STYLED.ODT");
+        assert!(d.insert_horizontal_rule());
+        d.insert_table(2, 2, true, true);
+        d.table_set_border_style(true, true, true);
+        d.table_toggle_header_shade();
+        d.insert_text("Item", Style { bold: true, ..Style::default() });
+        d.cursor = crate::model::Pos::cell(d.cursor.p, 0, 1, 0);
+        d.insert_text("Amount", Style { bold: true, ..Style::default() });
+        d.cursor = crate::model::Pos::cell(d.cursor.p, 1, 0, 0);
+        d.table_toggle_row_shade();
+        d.table_cycle_row_rules(3);
+        d.insert_text("AI Consulting", Style { size: Some(20), ..Style::default() });
+        d.cursor = crate::model::Pos::cell(d.cursor.p, 1, 1, 0);
+        d.insert_text("$500.00", Style::default());
+
+        let ctx = eframe::egui::Context::default();
+        theme::install_fonts(&ctx);
+        let mut preview = None;
+        let _ = ctx.run(Default::default(), |ctx| {
+            preview = Some(crate::preview::build(ctx, &d, "STYLED.ODT"));
+        });
+        let pdf_bytes = export_pdf(&preview.unwrap()).expect("styled pdf export");
+        assert!(pdf_bytes.starts_with(b"%PDF-"));
+        assert!(pdf_bytes.len() > 2000);
     }
 }

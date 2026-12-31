@@ -6,8 +6,30 @@ use crate::model::{
 };
 use crate::theme::{self, Palette};
 use eframe::egui::{self, Align2, Color32, FontId, Pos2, Rect, Stroke, Vec2};
+use std::cell::Cell;
 use std::collections::HashMap;
 use std::sync::Arc;
+
+thread_local! {
+    static SMART_PUNCT: Cell<bool> = const { Cell::new(true) };
+}
+
+struct SmartPunctGuard(bool);
+impl SmartPunctGuard {
+    fn new(enabled: bool) -> Self {
+        let prev = SMART_PUNCT.with(|c| {
+            let p = c.get();
+            c.set(enabled);
+            p
+        });
+        Self(prev)
+    }
+}
+impl Drop for SmartPunctGuard {
+    fn drop(&mut self) {
+        SMART_PUNCT.with(|c| c.set(self.0));
+    }
+}
 
 const FOOTER: f32 = 34.0;
 const LINE_LEADING: f32 = 1.25;
@@ -103,6 +125,8 @@ pub struct MarginText {
 pub struct CellLine {
     pub runs: Vec<Run>,
     pub width: f32,
+    pub max_size: f32,
+    pub line_h: f32,
     pub justify: bool,
     pub justify_parts: Option<JustifyParts>,
 }
@@ -112,6 +136,9 @@ pub struct TableCellLayout {
     pub x: f32,
     pub w: f32,
     pub align: Align,
+    pub shade: Option<(u8, u8, u8)>,
+    pub top_rule: bool,
+    pub bottom_rule: bool,
     pub lines: Vec<CellLine>,
 }
 
@@ -126,6 +153,7 @@ pub struct TableRowLayout {
     pub pad_y: f32,
     pub cells: Vec<TableCellLayout>,
     pub borders: bool,
+    pub horizontal_only: bool,
     pub top_border: bool,
     pub bottom_border: bool,
     pub double_bottom: bool,
@@ -135,6 +163,7 @@ pub struct TableRowLayout {
 pub enum PageItem {
     Text { y: f32, line: Line },
     TableRow(TableRowLayout),
+    HRule { y: f32, x: f32, w: f32, para: usize },
 }
 
 #[derive(Clone, Debug)]
@@ -176,6 +205,7 @@ impl Page {
         self.items.first().map(|item| match item {
             PageItem::Text { line, .. } => Pos::new(line.para, line.start),
             PageItem::TableRow(tr) => Pos::cell(tr.para, tr.row, 0, 0),
+            PageItem::HRule { para, .. } => Pos::new(*para, 0),
         })
     }
 
@@ -183,7 +213,7 @@ impl Page {
     pub fn text_lines(&self) -> impl Iterator<Item = &Line> {
         self.items.iter().filter_map(|item| match item {
             PageItem::Text { line, .. } => Some(line),
-            PageItem::TableRow(_) => None,
+            PageItem::TableRow(_) | PageItem::HRule { .. } => None,
         })
     }
 }
@@ -319,32 +349,42 @@ fn is_opening_quote_context(prev: Option<char>) -> bool {
     )
 }
 
-fn is_numeric_hyphen_chain(chars: &[char], idx: usize) -> bool {
+fn is_code_or_hyphen_chain(chars: &[char], idx: usize) -> bool {
     let mut lo = idx;
-    while lo > 0 && (chars[lo - 1].is_ascii_digit() || chars[lo - 1] == '-') {
+    while lo > 0
+        && (chars[lo - 1].is_ascii_alphanumeric() || matches!(chars[lo - 1], '-' | '_' | '/'))
+    {
         lo -= 1;
     }
     let mut hi = idx + 1;
-    while hi < chars.len() && (chars[hi].is_ascii_digit() || chars[hi] == '-') {
+    while hi < chars.len()
+        && (chars[hi].is_ascii_alphanumeric() || matches!(chars[hi], '-' | '_' | '/'))
+    {
         hi += 1;
     }
-    let mut hyphens_between_digits = 0usize;
-    for k in lo..hi {
-        if chars[k] == '-'
-            && k > lo
-            && k + 1 < hi
-            && chars[k - 1].is_ascii_digit()
-            && chars[k + 1].is_ascii_digit()
-        {
-            hyphens_between_digits += 1;
+    let mut hyphens = 0usize;
+    for &c in &chars[lo..hi] {
+        if c.is_ascii_alphabetic() || c == '_' || c == '/' {
+            return true;
+        }
+        if c == '-' {
+            hyphens += 1;
         }
     }
-    hyphens_between_digits >= 2
+    hyphens >= 2
 }
 
 /// Non-destructive smart punctuation for proportional serif/sans text
 /// (Bringhurst §5.2.1–5.2.2, §5.2.7, §5.4.1).
+#[cfg(test)]
 pub fn typeset_plain_text(text: &str) -> String {
+    typeset_plain_text_opt(text, true)
+}
+
+pub fn typeset_plain_text_opt(text: &str, enabled: bool) -> String {
+    if !enabled {
+        return text.to_string();
+    }
     let raw: Vec<char> = text.chars().collect();
     let mut out = String::with_capacity(text.len());
     let mut prev_emitted: Option<char> = None;
@@ -374,7 +414,7 @@ pub fn typeset_plain_text(text: &str) -> String {
             && i + 1 < raw.len()
             && raw[i - 1].is_ascii_digit()
             && raw[i + 1].is_ascii_digit()
-            && !is_numeric_hyphen_chain(&raw, i)
+            && !is_code_or_hyphen_chain(&raw, i)
         {
             '–'
         } else if c == '"' {
@@ -636,7 +676,8 @@ fn runs_from_chars(
             i += 1;
             continue;
         }
-        let proportional = is_proportional_face(ch.style, base_font);
+        let proportional = is_proportional_face(ch.style, base_font)
+            && SMART_PUNCT.with(|c| c.get());
         if proportional {
             let same_style = |idx: usize| -> bool {
                 idx < end
@@ -676,7 +717,7 @@ fn runs_from_chars(
                 && i + 1 < chars.len()
                 && raw[i - 1].is_ascii_digit()
                 && raw[i + 1].is_ascii_digit()
-                && !is_numeric_hyphen_chain(&raw, i)
+                && !is_code_or_hyphen_chain(&raw, i)
             {
                 '–'
             } else if ch.c == '"' {
@@ -1588,6 +1629,7 @@ const TABLE_GAP: f32 = 4.0;
 
 #[allow(unused_assignments)]
 pub fn build(ctx: &egui::Context, doc: &Doc, title: &str) -> Preview {
+    let _smart_guard = SmartPunctGuard::new(doc.smart_punctuation);
     let base_font = doc.base_font;
     let base_size = doc.base_size;
     let size = base_size as f32;
@@ -1679,6 +1721,9 @@ pub fn build(ctx: &egui::Context, doc: &Doc, title: &str) -> Preview {
                         PageItem::TableRow(tr) => {
                             content_bot = content_bot.max(tr.y_top + tr.height);
                         }
+                        PageItem::HRule { y: iy, .. } => {
+                            content_bot = content_bot.max(*iy + line_h * 0.85);
+                        }
                     }
                 }
                 let avail_h = (bottom - current_fn_block_h).max(0.0);
@@ -1686,7 +1731,9 @@ pub fn build(ctx: &egui::Context, doc: &Doc, title: &str) -> Preview {
                 if shift > 0.5 {
                     for item in &mut page.items {
                         match item {
-                            PageItem::Text { y: iy, .. } => *iy += shift,
+                            PageItem::Text { y: iy, .. } | PageItem::HRule { y: iy, .. } => {
+                                *iy += shift
+                            }
                             PageItem::TableRow(tr) => tr.y_top += shift,
                         }
                     }
@@ -1837,6 +1884,21 @@ pub fn build(ctx: &egui::Context, doc: &Doc, title: &str) -> Preview {
         if para.column_break && col_count > 1 && !page.is_empty() {
             advance_flow!();
         }
+        if para.hrule && para.chars.is_empty() && para.table.is_none() {
+            let hr_h = line_h * 0.85;
+            if y + hr_h + current_fn_block_h > bottom && !page.is_empty() {
+                advance_flow!();
+            }
+            page.items.push(PageItem::HRule {
+                y,
+                x: col_x,
+                w: col_w,
+                para: para_index,
+            });
+            y += hr_h;
+            zone_max_y = zone_max_y.max(y);
+            continue;
+        }
         if let Some(table) = &para.table {
             if y > 0.0 {
                 y += TABLE_GAP;
@@ -1882,13 +1944,23 @@ pub fn build(ctx: &egui::Context, doc: &Doc, title: &str) -> Preview {
                         base_size,
                         active_labels,
                     );
-                    let max_lines = ranges.len();
-                    let _ = max_lines;
-                    cells.push((cx, cw, inner_w, cell.align, ranges));
+                    let line_metrics: Vec<(f32, f32)> = ranges
+                        .iter()
+                        .map(|&(start, end, _)| {
+                            let tmp_runs = runs_from_chars(&cell.chars, start, end, active_labels, base_font);
+                            let ms = line_font_size(&tmp_runs, size, base_size);
+                            let clh = line_height_for(ms, cur_spacing).max(line_h);
+                            (ms, clh)
+                        })
+                        .collect();
+                    cells.push((cx, cw, inner_w, cell.align, ranges, line_metrics));
                     cx += cw;
                 }
-                let max_lines = cells.iter().map(|c| c.4.len().max(1)).max().unwrap_or(1);
-                let row_h = max_lines as f32 * line_h + 2.0 * CELL_PAD_Y;
+                let row_h = cells
+                    .iter()
+                    .map(|c| c.5.iter().map(|&(_, clh)| clh).sum::<f32>().max(line_h))
+                    .fold(line_h, f32::max)
+                    + 2.0 * CELL_PAD_Y;
                 let next_fn_h = if row_fn_ids.is_empty() {
                     current_fn_block_h
                 } else {
@@ -1948,10 +2020,12 @@ pub fn build(ctx: &egui::Context, doc: &Doc, title: &str) -> Preview {
                 let laid_cells: Vec<TableCellLayout> = cells
                     .into_iter()
                     .enumerate()
-                    .map(|(col_idx, (cx, cw, _inner_w, align, ranges))| {
+                    .map(|(col_idx, (cx, cw, _inner_w, align, ranges, line_metrics))| {
                         let cell = &row[col_idx];
                         let mut cell_lines = Vec::with_capacity(ranges.len());
-                        for (start, end, is_last) in ranges {
+                        for ((start, end, is_last), (cl_max_size, cl_line_h)) in
+                            ranges.into_iter().zip(line_metrics.into_iter())
+                        {
                             let mut runs = runs_from_chars(&cell.chars, start, end, final_labels, base_font);
                             let width = measure_runs(ctx, &mut runs, size, base_font, base_size);
                             let mut justify = align == Align::Full && !is_last;
@@ -1972,14 +2046,26 @@ pub fn build(ctx: &egui::Context, doc: &Doc, title: &str) -> Preview {
                             cell_lines.push(CellLine {
                                 runs,
                                 width,
+                                max_size: cl_max_size,
+                                line_h: cl_line_h,
                                 justify,
                                 justify_parts: justify.then_some(justify_parts).flatten(),
                             });
                         }
+                        let shade = if table.header_shade && row_idx == 0 {
+                            Some((234, 232, 224))
+                        } else if cell.shade {
+                            Some((243, 241, 234))
+                        } else {
+                            None
+                        };
                         TableCellLayout {
                             x: cx,
                             w: cw,
                             align,
+                            shade,
+                            top_rule: cell.top_rule,
+                            bottom_rule: cell.bottom_rule,
                             lines: cell_lines,
                         }
                     })
@@ -1994,6 +2080,7 @@ pub fn build(ctx: &egui::Context, doc: &Doc, title: &str) -> Preview {
                     pad_y: CELL_PAD_Y,
                     cells: laid_cells,
                     borders: table.borders,
+                    horizontal_only: table.horizontal_only,
                     top_border: first_on_page || row_idx == 0,
                     bottom_border: true,
                     double_bottom: table.header_rule && row_idx == 0,
@@ -2543,7 +2630,13 @@ pub fn build(ctx: &egui::Context, doc: &Doc, title: &str) -> Preview {
 
     // Populate headers, footers, and configurable page numbers now that total_pages is known.
     let prop_margins = is_proportional_face(Style::default(), base_font);
-    let shape_margin = |s: String| if prop_margins { typeset_plain_text(&s) } else { s };
+    let shape_margin = |s: String| {
+        if prop_margins {
+            typeset_plain_text_opt(&s, doc.smart_punctuation)
+        } else {
+            s
+        }
+    };
     let total_pages = pages.len();
     for (p_idx, pg) in pages.iter_mut().enumerate() {
         let p1 = p_idx + 1;
@@ -2758,6 +2851,11 @@ impl Preview {
                             return page_index;
                         }
                     }
+                    PageItem::HRule { para, .. } => {
+                        if *para == pos.p {
+                            return page_index;
+                        }
+                    }
                 }
             }
         }
@@ -2896,6 +2994,15 @@ pub fn draw(
                         }
                     }
                 }
+                PageItem::HRule { y: item_y, x: item_x, w: item_w, .. } => {
+                    let ry = paper.top() + (m_top + *item_y + line_h * 0.42) * scale;
+                    let x0 = paper.left() + (m_left + *item_x) * scale;
+                    let x1 = x0 + *item_w * scale;
+                    clip.line_segment(
+                        [Pos2::new(x0, ry), Pos2::new(x1, ry)],
+                        Stroke::new((0.75 * scale).max(0.75), pal.paper_ink),
+                    );
+                }
                 PageItem::TableRow(tr) => {
                     let row_top = paper.top() + (m_top + tr.y_top) * scale;
                     let row_bot = row_top + tr.height * scale;
@@ -2908,41 +3015,45 @@ pub fn draw(
                         )
                         .intersect(paper_clip_rect);
                         let cell_clip = painter.with_clip_rect(cell_rect);
+                        if let Some((r, g, b)) = cell.shade {
+                            cell_clip.rect_filled(cell_rect, 0.0, Color32::from_rgb(r, g, b));
+                        }
                         let inner_w = (cell.w - 2.0 * tr.pad_x).max(0.0);
-                        for (li, cl) in cell.lines.iter().enumerate() {
-                            if cl.runs.is_empty() {
-                                continue;
-                            }
-                            let align_off = match cell.align {
-                                Align::Left | Align::Full => 0.0,
-                                Align::Center => ((inner_w - cl.width) * 0.5).max(0.0),
-                                Align::Right => (inner_w - cl.width).max(0.0),
-                            };
-                            let cx = cell_left + (tr.pad_x + align_off) * scale;
-                            let cy = row_top + (tr.pad_y + li as f32 * line_h) * scale;
-                            if cl.justify {
-                                if let Some(parts) = cl.justify_parts.as_ref().filter(|p| !p.gaps.is_empty()) {
-                                    draw_justified_line(
-                                        ctx,
-                                        &cell_clip,
-                                        parts,
-                                        cx,
-                                        cy,
-                                        inner_w * scale,
-                                        preview,
-                                        scale,
-                                        pal,
-                                    );
+                        let mut ly = 0.0f32;
+                        for cl in &cell.lines {
+                            if !cl.runs.is_empty() {
+                                let align_off = match cell.align {
+                                    Align::Left | Align::Full => 0.0,
+                                    Align::Center => ((inner_w - cl.width) * 0.5).max(0.0),
+                                    Align::Right => (inner_w - cl.width).max(0.0),
+                                };
+                                let cx = cell_left + (tr.pad_x + align_off) * scale;
+                                let cy = row_top + (tr.pad_y + ly) * scale;
+                                if cl.justify {
+                                    if let Some(parts) = cl.justify_parts.as_ref().filter(|p| !p.gaps.is_empty()) {
+                                        draw_justified_line(
+                                            ctx,
+                                            &cell_clip,
+                                            parts,
+                                            cx,
+                                            cy,
+                                            inner_w * scale,
+                                            preview,
+                                            scale,
+                                            pal,
+                                        );
+                                    } else {
+                                        draw_simple_galley(ctx, &cell_clip, &cl.runs, cx, cy, preview, scale, pal);
+                                    }
                                 } else {
                                     draw_simple_galley(ctx, &cell_clip, &cl.runs, cx, cy, preview, scale, pal);
                                 }
-                            } else {
-                                draw_simple_galley(ctx, &cell_clip, &cl.runs, cx, cy, preview, scale, pal);
                             }
+                            ly += cl.line_h;
                         }
                     }
+                    let stroke = Stroke::new((0.6 * scale).max(0.6), pal.paper_ink);
                     if tr.borders {
-                        let stroke = Stroke::new((0.6 * scale).max(0.6), pal.paper_ink);
                         let x_start = paper.left() + (m_left + tr.x_offset) * scale;
                         let x_end = tr
                             .cells
@@ -2968,17 +3079,35 @@ pub fn draw(
                                 stroke,
                             );
                         }
-                        for cell in &tr.cells {
-                            let vx = paper.left() + (m_left + tr.x_offset + cell.x) * scale;
+                        if !tr.horizontal_only {
+                            for cell in &tr.cells {
+                                let vx = paper.left() + (m_left + tr.x_offset + cell.x) * scale;
+                                clip.line_segment(
+                                    [Pos2::new(vx, row_top), Pos2::new(vx, row_bot)],
+                                    stroke,
+                                );
+                            }
                             clip.line_segment(
-                                [Pos2::new(vx, row_top), Pos2::new(vx, row_bot)],
+                                [Pos2::new(x_end, row_top), Pos2::new(x_end, row_bot)],
                                 stroke,
                             );
                         }
-                        clip.line_segment(
-                            [Pos2::new(x_end, row_top), Pos2::new(x_end, row_bot)],
-                            stroke,
-                        );
+                    }
+                    for cell in &tr.cells {
+                        let cx0 = paper.left() + (m_left + tr.x_offset + cell.x) * scale;
+                        let cx1 = cx0 + cell.w * scale;
+                        if cell.top_rule {
+                            clip.line_segment(
+                                [Pos2::new(cx0, row_top), Pos2::new(cx1, row_top)],
+                                stroke,
+                            );
+                        }
+                        if cell.bottom_rule {
+                            clip.line_segment(
+                                [Pos2::new(cx0, row_bot), Pos2::new(cx1, row_bot)],
+                                stroke,
+                            );
+                        }
                     }
                 }
             }
@@ -4281,5 +4410,75 @@ mod tests {
                 "protected group split across pages at item {i}"
             );
         }
+    }
+
+    #[test]
+    fn smart_punctuation_preserves_codes_and_respects_toggle() {
+        let shaped = typeset_plain_text("INV-2026-001 PO-2026-12 A-123 2020-2026 \"Hi\"...");
+        assert!(shaped.contains("INV-2026-001"), "got: {shaped}");
+        assert!(shaped.contains("PO-2026-12"), "got: {shaped}");
+        assert!(shaped.contains("A-123"), "got: {shaped}");
+        assert!(shaped.contains("2020–2026"), "got: {shaped}");
+        assert!(shaped.contains("“Hi”…"), "got: {shaped}");
+
+        let raw = typeset_plain_text_opt("2020-2026 \"Hi\" -- ok...", false);
+        assert_eq!(raw, "2020-2026 \"Hi\" -- ok...");
+
+        let mut d = Doc::new("NOSMART.ODT");
+        d.base_font = crate::theme::urw_index("Times").unwrap_or(0);
+        d.smart_punctuation = false;
+        d.insert_text("2020-2026 \"Hi\" INV-2026-001", Style::default());
+        let prev = build_for_test(&d);
+        let text: String = prev.pages[0]
+            .text_lines()
+            .flat_map(|l| l.runs.iter().map(|r| r.text.as_str()))
+            .collect();
+        assert_eq!(text, "2020-2026 \"Hi\" INV-2026-001");
+    }
+
+    #[test]
+    fn table_row_height_scales_for_large_inline_font_and_hrule_lays_out() {
+        let mut d = Doc::new("SCALE.ODT");
+        assert!(d.insert_horizontal_rule());
+        d.insert_table(2, 2, true, true);
+        d.table_set_border_style(true, true, true);
+        assert!(d.table_toggle_header_shade());
+        d.insert_text("Normal", Style::default());
+        d.cursor = Pos::cell(d.cursor.p, 1, 0, 0);
+        assert!(d.table_toggle_row_shade());
+        d.table_cycle_row_rules(3); // Top + Bottom
+        d.insert_text(
+            "Big",
+            Style {
+                size: Some(24),
+                ..Style::default()
+            },
+        );
+        let prev = build_for_test(&d);
+        let base_lh = prev.line_height();
+        let has_hr = prev.pages[0]
+            .items
+            .iter()
+            .any(|it| matches!(it, PageItem::HRule { .. }));
+        assert!(has_hr, "expected PageItem::HRule");
+        let rows: Vec<&TableRowLayout> = prev.pages[0]
+            .items
+            .iter()
+            .filter_map(|it| match it {
+                PageItem::TableRow(tr) => Some(tr),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(rows.len(), 2);
+        assert!(rows[0].horizontal_only);
+        assert_eq!(rows[0].cells[0].shade, Some((234, 232, 224)));
+        assert_eq!(rows[1].cells[0].shade, Some((243, 241, 234)));
+        assert!(rows[1].cells[0].top_rule && rows[1].cells[0].bottom_rule);
+        assert!(
+            rows[1].height > base_lh + 16.0,
+            "24pt cell row_h {} should exceed base line_h {} + padding",
+            rows[1].height,
+            base_lh
+        );
     }
 }

@@ -1194,14 +1194,8 @@ pub fn parse_markdown_doc(
 
         // Horizontal rule.
         if is_horizontal_rule(line) {
-            let mut chars = Vec::new();
-            push_str(
-                &mut chars,
-                "────────────────────────────────────────",
-                base_style,
-            );
             paras.push(Para {
-                chars,
+                hrule: true,
                 ..Default::default()
             });
             i += 1;

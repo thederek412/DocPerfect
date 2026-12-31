@@ -249,6 +249,7 @@ pub enum ParaCodeKind {
     RightIndent,
     DoubleIndent,
     Hanging,
+    HRule,
 }
 
 pub fn merge_style(base: Style, ch: Style) -> Style {
@@ -1272,6 +1273,9 @@ pub struct Ch {
 pub struct TableCell {
     pub chars: Vec<Ch>,
     pub align: Align,
+    pub shade: bool,
+    pub top_rule: bool,
+    pub bottom_rule: bool,
 }
 
 impl Default for TableCell {
@@ -1279,6 +1283,9 @@ impl Default for TableCell {
         Self {
             chars: Vec::new(),
             align: Align::Left,
+            shade: false,
+            top_rule: false,
+            bottom_rule: false,
         }
     }
 }
@@ -1297,6 +1304,8 @@ pub struct Table {
     pub rows: Vec<Vec<TableCell>>,
     pub borders: bool,
     pub header_rule: bool,
+    pub horizontal_only: bool,
+    pub header_shade: bool,
 }
 
 impl Table {
@@ -1309,6 +1318,8 @@ impl Table {
             rows: vec![vec![TableCell::default(); cols]; rows],
             borders,
             header_rule,
+            horizontal_only: false,
+            header_shade: false,
         }
     }
 
@@ -1359,6 +1370,8 @@ pub struct Para {
     pub center_page: bool,
     /// Optional mid-document section layout override starting at this paragraph.
     pub section: Option<SectionBreak>,
+    /// Paragraph renders as a horizontal rule across the printable text width.
+    pub hrule: bool,
 }
 
 impl Default for Para {
@@ -1380,9 +1393,12 @@ impl Default for Para {
             keep_with_next: false,
             center_page: false,
             section: None,
+            hrule: false,
         }
     }
 }
+
+pub const HRULE_TEXT: &str = "────────────────────────────────────────";
 
 impl Para {
     pub fn text(&self) -> String {
@@ -1400,6 +1416,8 @@ impl Para {
                 }
             }
             out
+        } else if self.hrule && self.chars.is_empty() {
+            HRULE_TEXT.to_string()
         } else {
             self.chars
                 .iter()
@@ -1751,6 +1769,8 @@ pub struct Doc {
     pub column_rule: bool,
     /// Enable automatic English hyphenation in Print Preview and PDF export.
     pub hyphenation: bool,
+    /// Enable non-destructive typographic smart punctuation (curly quotes, dashes, ellipses).
+    pub smart_punctuation: bool,
     pub footnotes: Vec<Footnote>,
     pub next_footnote_id: u32,
     pub footnote_opts: FootnoteOptions,
@@ -1792,6 +1812,7 @@ impl Doc {
             columns: 1,
             column_rule: false,
             hyphenation: false,
+            smart_punctuation: true,
             footnotes: Vec::new(),
             next_footnote_id: 1,
             footnote_opts: FootnoteOptions::default(),
@@ -2205,8 +2226,14 @@ impl Doc {
         let lines: Vec<&str> = body.split('\n').collect();
         let mut idx = 0usize;
         let mut pending_section: Option<SectionBreak> = None;
+        let mut pending_hrule = false;
         while idx < lines.len() {
             let line = lines[idx].trim_end_matches('\r');
+            if line == "\\#HRULE" {
+                pending_hrule = true;
+                idx += 1;
+                continue;
+            }
             if let Some(spec) = line.strip_prefix("\\#SECTION ") {
                 let mut sec = SectionBreak::default();
                 for tok in spec.split_whitespace() {
@@ -2249,6 +2276,8 @@ impl Doc {
                 let mut col_widths: Vec<u16> = Vec::new();
                 let mut borders = true;
                 let mut header_rule = true;
+                let mut horizontal_only = false;
+                let mut header_shade = false;
                 let mut page_break = false;
                 for tok in spec.split_whitespace() {
                     if let Some(v) = tok.strip_prefix("cols=") {
@@ -2263,6 +2292,10 @@ impl Doc {
                         borders = v != "0";
                     } else if let Some(v) = tok.strip_prefix("header=") {
                         header_rule = v != "0";
+                    } else if let Some(v) = tok.strip_prefix("honly=") {
+                        horizontal_only = v == "1";
+                    } else if let Some(v) = tok.strip_prefix("hshade=") {
+                        header_shade = v == "1";
                     } else if let Some(v) = tok.strip_prefix("page_break=") {
                         page_break = v == "1";
                     }
@@ -2292,6 +2325,9 @@ impl Doc {
                             row_cells.push(TableCell {
                                 chars: parsed.chars,
                                 align: parsed.align,
+                                shade: parsed.cell_shade,
+                                top_rule: parsed.cell_top_rule,
+                                bottom_rule: parsed.cell_bottom_rule,
                             });
                             idx += 1;
                         }
@@ -2318,6 +2354,8 @@ impl Doc {
                         rows,
                         borders,
                         header_rule,
+                        horizontal_only,
+                        header_shade,
                     }),
                     section: pending_section.take(),
                     ..Default::default()
@@ -2343,6 +2381,7 @@ impl Doc {
                 keep_with_next: parsed.keep_with_next,
                 center_page: parsed.center_page,
                 section: pending_section.take(),
+                hrule: parsed.hrule || std::mem::take(&mut pending_hrule),
             });
             idx += 1;
         }
@@ -2559,8 +2598,15 @@ impl Doc {
                     .map(|w| w.to_string())
                     .collect::<Vec<_>>()
                     .join(",");
+                let mut extra_tbl = String::new();
+                if table.horizontal_only {
+                    extra_tbl.push_str(" honly=1");
+                }
+                if table.header_shade {
+                    extra_tbl.push_str(" hshade=1");
+                }
                 out.push_str(&format!(
-                    "\\#TABLE cols={} widths={} borders={} header={} page_break={}\n",
+                    "\\#TABLE cols={} widths={} borders={} header={} page_break={}{extra_tbl}\n",
                     table.cols,
                     widths,
                     if table.borders { 1 } else { 0 },
@@ -2570,6 +2616,19 @@ impl Doc {
                 for row in &table.rows {
                     out.push_str("\\#ROW\n");
                     for cell in row {
+                        if cell.shade || cell.top_rule || cell.bottom_rule {
+                            out.push_str("\\@{");
+                            if cell.shade {
+                                out.push('s');
+                            }
+                            if cell.top_rule {
+                                out.push('t');
+                            }
+                            if cell.bottom_rule {
+                                out.push('b');
+                            }
+                            out.push('}');
+                        }
                         out.push_str(&format_styled_line(
                             &cell.chars,
                             cell.align,
@@ -2592,6 +2651,9 @@ impl Doc {
                 }
                 out.push_str("\\#ENDTABLE\n");
             } else {
+                if p.hrule {
+                    out.push_str("\\#HRULE\n");
+                }
                 out.push_str(&format_styled_line(
                     &p.chars,
                     p.align,
@@ -2657,6 +2719,8 @@ impl Doc {
                         }
                     }
                 }
+            } else if p.hrule && p.chars.is_empty() {
+                out.push_str(HRULE_TEXT);
             } else {
                 for ch in &p.chars {
                     if let Some(id) = footnote_id_of(ch.c) {
@@ -2917,6 +2981,85 @@ impl Doc {
 
     pub fn has_block(&self) -> bool {
         self.block.is_some()
+    }
+
+    pub fn selected_paras(&self) -> Option<Vec<Para>> {
+        let (a, b) = self.selection()?;
+        let last_p = self.paras.len().saturating_sub(1);
+        let p_end = b.p.min(last_p);
+        let mut out: Vec<Para> = Vec::new();
+        for p in a.p..=p_end {
+            let para = &self.paras[p];
+            if let Some(table) = &para.table {
+                let single_cell = a.p == b.p && a.row == b.row && a.col == b.col;
+                if single_cell {
+                    let row = a.row.min(table.rows.len().saturating_sub(1));
+                    let col = a.col.min(table.cols.saturating_sub(1));
+                    let chars = &table.rows[row][col].chars;
+                    let start = a.c.min(chars.len());
+                    let end = b.c.min(chars.len());
+                    let mut seg = Vec::new();
+                    for &ch in &chars[start..end] {
+                        if ch.c == '\n' {
+                            out.push(Para {
+                                chars: std::mem::take(&mut seg),
+                                ..Default::default()
+                            });
+                        } else {
+                            seg.push(ch);
+                        }
+                    }
+                    out.push(Para {
+                        chars: seg,
+                        ..Default::default()
+                    });
+                } else {
+                    let full_table = (p > a.p || (a.row == 0 && a.col == 0 && a.c == 0))
+                        && (p < p_end
+                            || (b.row + 1 >= table.rows.len()
+                                && b.col + 1 >= table.cols
+                                && b.c >= table.rows[table.rows.len().saturating_sub(1)][table.cols.saturating_sub(1)].chars.len()));
+                    if full_table {
+                        out.push(para.clone());
+                    } else {
+                        let r0 = if p == a.p { a.row.min(table.rows.len().saturating_sub(1)) } else { 0 };
+                        let r1 = if p == p_end { b.row.min(table.rows.len().saturating_sub(1)) } else { table.rows.len().saturating_sub(1) };
+                        for r in r0..=r1 {
+                            let c0 = if p == a.p && r == a.row { a.col.min(table.cols.saturating_sub(1)) } else { 0 };
+                            let c1 = if p == p_end && r == b.row { b.col.min(table.cols.saturating_sub(1)) } else { table.cols.saturating_sub(1) };
+                            let mut line = Vec::new();
+                            for col in c0..=c1 {
+                                if col > c0 {
+                                    line.push(Ch { c: '\t', style: Style::default() });
+                                }
+                                let chars = &table.rows[r][col].chars;
+                                let s = if p == a.p && r == a.row && col == a.col { a.c.min(chars.len()) } else { 0 };
+                                let e = if p == p_end && r == b.row && col == b.col { b.c.min(chars.len()) } else { chars.len() };
+                                if s < e {
+                                    line.extend_from_slice(&chars[s..e]);
+                                }
+                            }
+                            out.push(Para {
+                                chars: line,
+                                ..Default::default()
+                            });
+                        }
+                    }
+                }
+            } else {
+                let start = if p == a.p { a.c.min(para.chars.len()) } else { 0 };
+                let end = if p == p_end { b.c.min(para.chars.len()) } else { para.chars.len() };
+                if start == 0 && end >= para.chars.len() {
+                    out.push(para.clone());
+                } else {
+                    out.push(Para {
+                        chars: para.chars[start..end].to_vec(),
+                        ..Default::default()
+                    });
+                }
+            }
+        }
+        Some(out)
     }
 
     pub fn selected_text(&self) -> String {
@@ -3513,10 +3656,45 @@ impl Doc {
                 keep_with_next: false,
                 center_page: false,
                 section: None,
+                hrule: false,
             },
         );
         self.cursor = Pos::new(p + 1, 0);
         self.dirty = true;
+    }
+
+    pub fn insert_horizontal_rule(&mut self) -> bool {
+        if self.is_in_table() {
+            return false;
+        }
+        self.snapshot();
+        if self.block.is_some() {
+            self.delete_block();
+        }
+        let p = self.cursor.p;
+        if self.paras[p].chars.is_empty() && !self.paras[p].hrule {
+            self.paras[p].hrule = true;
+            if p + 1 >= self.paras.len() {
+                self.paras.push(Para::default());
+            } else if self.paras[p + 1].table.is_some() || self.paras[p + 1].hrule {
+                self.paras.insert(p + 1, Para::default());
+            }
+            self.cursor = Pos::new(p + 1, 0);
+        } else {
+            self.paras.insert(
+                p + 1,
+                Para {
+                    hrule: true,
+                    ..Default::default()
+                },
+            );
+            if p + 2 >= self.paras.len() {
+                self.paras.push(Para::default());
+            }
+            self.cursor = Pos::new(p + 2, 0);
+        }
+        self.dirty = true;
+        true
     }
 
     pub fn insert_page_break(&mut self) {
@@ -3557,9 +3735,16 @@ impl Doc {
                 self.cursor.c = i;
             }
             self.dirty = true;
+        } else if self.paras[cur.p].hrule && self.paras[cur.p].chars.is_empty() {
+            self.paras[cur.p].hrule = false;
+            self.dirty = true;
         } else if cur.p > 0 {
             if self.paras[cur.p - 1].table.is_some() {
                 self.cursor = self.para_end_pos(cur.p - 1);
+            } else if self.paras[cur.p - 1].hrule && self.paras[cur.p - 1].chars.is_empty() {
+                self.paras.remove(cur.p - 1);
+                self.cursor = Pos::new(cur.p - 1, 0);
+                self.dirty = true;
             } else {
                 let prev_len = self.paras[cur.p - 1].chars.len();
                 let removed = self.paras.remove(cur.p);
@@ -3588,10 +3773,16 @@ impl Doc {
             }
         } else {
             let len = self.paras[cur.p].chars.len();
-            if cur.c < len {
+            if self.paras[cur.p].hrule && len == 0 {
+                self.paras[cur.p].hrule = false;
+                self.dirty = true;
+            } else if cur.c < len {
                 self.paras[cur.p].chars.remove(cur.c);
                 self.dirty = true;
-            } else if cur.p + 1 < self.paras.len() && self.paras[cur.p + 1].table.is_none() {
+            } else if cur.p + 1 < self.paras.len()
+                && self.paras[cur.p + 1].table.is_none()
+                && !(self.paras[cur.p + 1].hrule && self.paras[cur.p + 1].chars.is_empty())
+            {
                 let next = self.paras.remove(cur.p + 1);
                 self.paras[cur.p].chars.extend(next.chars);
                 self.dirty = true;
@@ -4831,6 +5022,7 @@ impl Doc {
                 c
             }
             ParaCodeKind::Hanging => std::mem::replace(&mut p.hanging, 0) != 0,
+            ParaCodeKind::HRule => std::mem::replace(&mut p.hrule, false),
         };
         if changed {
             self.dirty = true;
@@ -5047,6 +5239,7 @@ impl Doc {
             .map(|align| TableCell {
                 chars: Vec::new(),
                 align,
+                ..Default::default()
             })
             .collect();
         table.rows.push(new_row);
@@ -5187,13 +5380,79 @@ impl Doc {
         }
     }
 
+    #[allow(dead_code)]
     pub fn table_set_borders(&mut self, borders: bool, header_rule: bool) {
+        self.table_set_border_style(borders, header_rule, false);
+    }
+
+    pub fn table_set_border_style(
+        &mut self,
+        borders: bool,
+        header_rule: bool,
+        horizontal_only: bool,
+    ) {
         let p = self.cursor.p;
         if let Some(table) = &mut self.paras[p].table {
             table.borders = borders;
             table.header_rule = header_rule;
+            table.horizontal_only = horizontal_only;
             self.dirty = true;
         }
+    }
+
+    pub fn table_toggle_header_shade(&mut self) -> bool {
+        let p = self.cursor.p;
+        if let Some(table) = &mut self.paras[p].table {
+            table.header_shade = !table.header_shade;
+            self.dirty = true;
+            return table.header_shade;
+        }
+        false
+    }
+
+    pub fn table_toggle_row_shade(&mut self) -> bool {
+        let p = self.cursor.p;
+        let row = self.cursor.row;
+        if let Some(table) = &mut self.paras[p].table {
+            if let Some(r) = table.rows.get_mut(row) {
+                let next = !r.iter().all(|c| c.shade);
+                for cell in r.iter_mut() {
+                    cell.shade = next;
+                }
+                self.dirty = true;
+                return next;
+            }
+        }
+        false
+    }
+
+    pub fn table_cycle_row_rules(&mut self, delta: i32) -> u8 {
+        let p = self.cursor.p;
+        let row = self.cursor.row;
+        if let Some(table) = &mut self.paras[p].table {
+            if let Some(r) = table.rows.get_mut(row) {
+                let cur = match r.first().map(|c| (c.top_rule, c.bottom_rule)) {
+                    Some((false, false)) => 0i32,
+                    Some((true, false)) => 1,
+                    Some((false, true)) => 2,
+                    _ => 3,
+                };
+                let next = (cur + delta).rem_euclid(4) as u8;
+                let (top, bot) = match next {
+                    0 => (false, false),
+                    1 => (true, false),
+                    2 => (false, true),
+                    _ => (true, true),
+                };
+                for cell in r.iter_mut() {
+                    cell.top_rule = top;
+                    cell.bottom_rule = bot;
+                }
+                self.dirty = true;
+                return next;
+            }
+        }
+        0
     }
 
     pub fn table_delete(&mut self) -> bool {
@@ -5453,6 +5712,10 @@ struct ParsedLine {
     keep_together: bool,
     keep_with_next: bool,
     center_page: bool,
+    hrule: bool,
+    cell_shade: bool,
+    cell_top_rule: bool,
+    cell_bottom_rule: bool,
 }
 
 fn parse_styled_line(line: &str, decode_newline: bool) -> ParsedLine {
@@ -5469,6 +5732,10 @@ fn parse_styled_line(line: &str, decode_newline: bool) -> ParsedLine {
     let mut keep_together = false;
     let mut keep_with_next = false;
     let mut center_page = false;
+    let hrule = false;
+    let mut cell_shade = false;
+    let mut cell_top_rule = false;
+    let mut cell_bottom_rule = false;
     let mut style = Style::default();
     let mut chars: Vec<Ch> = Vec::new();
     let mut it = line.chars().peekable();
@@ -5573,6 +5840,22 @@ fn parse_styled_line(line: &str, decode_newline: bool) -> ParsedLine {
             Some('J') => align = Align::Full,
             Some('P') => page_break = true,
             Some('Q') => column_break = true,
+            Some('@') => {
+                if it.peek() == Some(&'{') {
+                    it.next();
+                    while let Some(ch) = it.next() {
+                        if ch == '}' {
+                            break;
+                        }
+                        match ch {
+                            's' => cell_shade = true,
+                            't' => cell_top_rule = true,
+                            'b' => cell_bottom_rule = true,
+                            _ => {}
+                        }
+                    }
+                }
+            }
             Some('p') => {
                 if it.peek() == Some(&'{') {
                     it.next();
@@ -5734,6 +6017,10 @@ fn parse_styled_line(line: &str, decode_newline: bool) -> ParsedLine {
         keep_together,
         keep_with_next,
         center_page,
+        hrule,
+        cell_shade,
+        cell_top_rule,
+        cell_bottom_rule,
     }
 }
 
@@ -6720,5 +7007,105 @@ mod tests {
         assert!(d.delete_inline_attr_code(Pos::new(0, 2), StyleAttr::Color, true));
         assert_eq!(d.paras[0].chars[2].style.color, PrintColor::Default);
         assert_eq!(d.paras[0].chars[3].style.color, PrintColor::Default);
+    }
+
+    #[test]
+    fn selected_paras_handles_inline_full_multi_and_table_cells() {
+        let mut d = Doc::new("SEL.WPD");
+        let bold = Style { bold: true, ..Style::default() };
+        d.insert_text("Hello", bold);
+        d.paras[0].align = Align::Center;
+        d.split_paragraph();
+        d.insert_text("World", Style::default());
+
+        // Inline slice drops paragraph alignment.
+        d.block = Some((Pos::new(0, 1), Pos::new(0, 4)));
+        let inline = d.selected_paras().unwrap();
+        assert_eq!(inline.len(), 1);
+        assert_eq!(inline[0].text(), "ell");
+        assert!(inline[0].chars[0].style.bold);
+        assert_eq!(inline[0].align, Align::Left);
+
+        // Full single paragraph keeps alignment.
+        d.block = Some((Pos::new(0, 0), Pos::new(0, 5)));
+        let full = d.selected_paras().unwrap();
+        assert_eq!(full[0].align, Align::Center);
+
+        // Multi-paragraph selection slices start and end cleanly.
+        d.block = Some((Pos::new(0, 2), Pos::new(1, 3)));
+        let multi = d.selected_paras().unwrap();
+        assert_eq!(multi.len(), 2);
+        assert_eq!(multi[0].text(), "llo");
+        assert_eq!(multi[1].text(), "Wor");
+
+        // Single table cell with embedded newline splits into separate paragraphs.
+        let mut dt = Doc::new("SELTBL.WPD");
+        dt.insert_table(1, 1, true, false);
+        dt.insert_text("A\nB", bold);
+        dt.block = Some((Pos::cell(0, 0, 0, 0), Pos::cell(0, 0, 0, 3)));
+        let cell_ps = dt.selected_paras().unwrap();
+        assert_eq!(cell_ps.len(), 2);
+        assert_eq!(cell_ps[0].text(), "A");
+        assert!(cell_ps[0].chars[0].style.bold);
+        assert_eq!(cell_ps[1].text(), "B");
+    }
+
+    #[test]
+    fn hrule_round_trips_and_deletes_cleanly() {
+        let mut d = Doc::new("HR.WPD");
+        d.insert_text("Before", Style::default());
+        assert!(d.insert_horizontal_rule());
+        assert!(d.paras[1].hrule);
+        assert!(d.paras[1].text().contains('─'));
+        d.insert_text("After", Style::default());
+
+        let markup = d.to_markup();
+        assert!(markup.contains("\\#HRULE"));
+        let back = Doc::from_markup("HR.WPD", &markup);
+        assert_eq!(back.paras.len(), 3);
+        assert_eq!(back.paras[0].text(), "Before");
+        assert!(back.paras[1].hrule);
+        assert_eq!(back.paras[2].text(), "After");
+
+        // Backspace at start of "After" removes the rule without merging text into an hrule para.
+        let mut d2 = back;
+        d2.cursor = Pos::new(2, 0);
+        d2.backspace();
+        assert_eq!(d2.paras.len(), 2);
+        assert!(!d2.paras[1].hrule);
+        assert_eq!(d2.paras[1].text(), "After");
+
+        // delete_forward on an hrule clears the rule cleanly.
+        assert!(d2.insert_horizontal_rule());
+        d2.cursor = Pos::new(2, 0);
+        d2.delete_forward();
+        assert!(!d2.paras[2].hrule);
+    }
+
+    #[test]
+    fn table_styling_round_trips_in_wpd() {
+        let mut d = Doc::new("TBLSTYLE.WPD");
+        d.insert_table(2, 2, true, true);
+        d.table_set_border_style(true, true, true);
+        assert!(d.table_toggle_header_shade());
+        d.cursor = Pos::cell(0, 1, 0, 0);
+        assert!(d.table_toggle_row_shade());
+        assert_eq!(d.table_cycle_row_rules(1), 1); // Top
+        assert_eq!(d.table_cycle_row_rules(2), 3); // Top + Bottom
+
+        let markup = d.to_markup();
+        assert!(markup.contains("honly=1"));
+        assert!(markup.contains("hshade=1"));
+        assert!(markup.contains("\\@{stb}"));
+
+        let back = Doc::from_markup("TBLSTYLE.WPD", &markup);
+        let t = back.paras[0].table.as_ref().unwrap();
+        assert!(t.borders);
+        assert!(t.header_rule);
+        assert!(t.horizontal_only);
+        assert!(t.header_shade);
+        assert!(t.rows[1][0].shade);
+        assert!(t.rows[1][0].top_rule);
+        assert!(t.rows[1][0].bottom_rule);
     }
 }

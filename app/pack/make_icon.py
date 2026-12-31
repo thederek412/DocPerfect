@@ -16,6 +16,7 @@ from PIL import Image, ImageDraw, ImageFilter
 
 SIZE = 1024
 OUT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "assets", "icon", "icon_1024.png")
+OUT_ICO = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "assets", "icon", "icon.ico")
 
 # The screen behind, the paper in front, and the ink on the paper.
 BLUE_TOP = (28, 28, 200)
@@ -96,12 +97,15 @@ def main():
 
     os.makedirs(os.path.dirname(OUT), exist_ok=True)
     icon.save(OUT)
+    ico_sizes = [(16, 16), (32, 32), (48, 48), (64, 64), (128, 128), (256, 256)]
+    icon.save(OUT_ICO, format="ICO", sizes=ico_sizes)
 
     # Self-checks: the corners stay clear and the paper is where it should be.
     alpha = icon.getchannel("A")
     box = alpha.getbbox()
     centre = icon.getpixel((SIZE // 2, PAGE[1] + 20))
     print(f"wrote {os.path.relpath(OUT, os.path.join(os.path.dirname(os.path.abspath(__file__)), '..'))}")
+    print(f"wrote {os.path.relpath(OUT_ICO, os.path.join(os.path.dirname(os.path.abspath(__file__)), '..'))}")
     print(f"  opaque bounds {box}  (canvas {SIZE}x{SIZE})")
     print(f"  corner alpha {alpha.getpixel((8, 8))}, paper sample {centre[:3]}")
     # The rounded outline sits a pixel outside the tile box.
