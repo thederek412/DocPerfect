@@ -210,6 +210,40 @@ You can also open a document straight from the command line:
 cargo run --release -- study.wpd
 ```
 
+### A Mac application
+
+`pack/macos.sh` turns the build into `dist/DocPerfect.app` — an ordinary
+application with an icon, a Dock tile, and its name in the menu bar, ready to be
+carried to the Applications folder:
+
+```sh
+./pack/macos.sh --universal --install --cli
+```
+
+| Flag | What it does |
+| --- | --- |
+| `--universal` | puts Apple Silicon and Intel code in one binary (needs `rustup target add x86_64-apple-darwin`) |
+| `--install` | copies the app to `/Applications` and tells Finder about it |
+| `--cli` | writes a `docperfect` command to a bin folder, so `docperfect study.wpd` works |
+| `--dmg` | also writes `dist/DocPerfect-0.1.2.dmg` to hand to another Mac |
+| `--no-build` | reuses what is already compiled |
+
+The app is not signed with an Apple developer identity, which is only a
+question for copies carried between computers by network download: an app built
+here, or installed from the disk image made by `--dmg`, opens normally.
+
+Double-clicking a `.wpd` file in Finder is not wired up yet, because macOS
+delivers that as an Apple event rather than as a file name the program can read;
+`pack/Info.plist` carries the commented-out document types until it is. Open
+files with **File &gt; Open**, or name them to the `docperfect` command.
+
+The icon is drawn by `pack/make_icon.py` (Python with Pillow), so it can be
+tuned in code and needs no image editor:
+
+```sh
+python3 pack/make_icon.py
+```
+
 ## Keys
 
 | Key | Action |
@@ -329,8 +363,7 @@ fonts are the URW Base 35 set, included with their own licence under
 compatibility are under their free licence in `FONT-LICENSE.txt`. The origin
 of the spelling word lists is in `assets/WORDLIST-NOTICE.txt`.
 
-The window is drawn without native decorations: the grey CDE-style title bar
-and bevels are painted by the program itself, so the screen looks the same on
-every computer. Drag the title bar to move the window, drag any border to
-resize it, double-click the title bar to maximise or restore, and use the small
-left and right title-bar buttons to minimise and maximise.
+The window uses the host operating system's native decorations: the title bar,
+window border, resize grips, and close/minimise/maximise buttons are drawn by
+the desktop environment. The character screen fills the content area beneath
+it.

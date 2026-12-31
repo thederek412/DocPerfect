@@ -1,7 +1,6 @@
 //! The application: classic terminal-style chrome, editing, menus, dialogs,
 //! spell checking, print preview and the screenshot mode.
 
-use crate::chrome;
 use crate::dict::{self, Dictionary, Miss};
 use crate::macros::{self, Macro, MacroEvent};
 use crate::model::{
@@ -2182,7 +2181,6 @@ impl App {
     }
 
     fn geometry(&self, screen: Rect, m: &Metrics) -> Geo {
-        let screen = chrome::content_rect(screen);
         let bar_h = (m.cell_h + 4.0).round();
         let status_h = (m.cell_h + 4.0).round();
         let legend_h = if self.show_legend {
@@ -8985,7 +8983,7 @@ impl App {
 
     // ----- drawing -----------------------------------------------------
 
-    fn draw(&mut self, ctx: &egui::Context, screen: Rect, m: &Metrics, geo: &Geo) {
+    fn draw(&mut self, ctx: &egui::Context, m: &Metrics, geo: &Geo) {
         let mut acts: Vec<Act> = Vec::new();
         let pal = self.pal();
         let splash_tex = if matches!(self.overlay, Overlay::Splash) {
@@ -9002,7 +9000,6 @@ impl App {
             .frame(egui::Frame::NONE.fill(egui::Color32::BLACK))
             .show(ctx, |ui| {
                 let painter = ui.painter().clone();
-                self.draw_chrome(ui, &painter, screen);
                 painter.rect_filled(geo.screen, 0.0, pal.bg);
                 self.draw_bar(ui, &painter, geo, m, &pal, &mut acts);
                 let preview_behind_print = matches!(
@@ -9292,76 +9289,6 @@ impl App {
                 }
             });
         self.apply_acts(acts, ctx);
-    }
-
-    fn draw_chrome(
-        &self,
-        ui: &mut egui::Ui,
-        painter: &egui::Painter,
-        screen: Rect,
-    ) {
-        // The original terminal window is labelled with its binary name.
-        chrome::draw(painter, screen, "DocPerfect");
-        if self.screenshot.is_some() {
-            return;
-        }
-        let ctx = ui.ctx().clone();
-        let menu_btn = chrome::menu_button_rect(screen);
-        let max_btn = chrome::max_button_rect(screen);
-
-        let mr = ui.interact(menu_btn, Id::new("wp-window-menu"), Sense::click());
-        if mr.clicked() {
-            ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(true));
-        }
-        if mr.hovered() {
-            ui.ctx().set_cursor_icon(egui::CursorIcon::Default);
-        }
-
-        let xr = ui.interact(max_btn, Id::new("wp-maximise"), Sense::click());
-        if xr.clicked() {
-            let max = ctx.input(|i| i.viewport().maximized.unwrap_or(false));
-            ctx.send_viewport_cmd(egui::ViewportCommand::Maximized(!max));
-        }
-        if xr.hovered() {
-            ui.ctx().set_cursor_icon(egui::CursorIcon::Default);
-        }
-
-        let title = chrome::title_rect(screen);
-        let tr = ui.interact(title, Id::new("wp-titlebar"), Sense::click_and_drag());
-        if tr.drag_started() {
-            if let Some(p) = tr.interact_pointer_pos() {
-                if !menu_btn.contains(p) && !max_btn.contains(p) {
-                    ctx.send_viewport_cmd(egui::ViewportCommand::StartDrag);
-                }
-            }
-        }
-        if tr.double_clicked() {
-            let max = ctx.input(|i| i.viewport().maximized.unwrap_or(false));
-            ctx.send_viewport_cmd(egui::ViewportCommand::Maximized(!max));
-        }
-
-        // Invisible grips on the frame edge let a borderless window resize.
-        for (i, (rect, dir)) in chrome::resize_rects(screen).into_iter().enumerate() {
-            let rr = ui.interact(rect, Id::new(("wp-resize", i)), Sense::drag());
-            if rr.drag_started() {
-                ctx.send_viewport_cmd(egui::ViewportCommand::BeginResize(dir));
-            }
-            if rr.hovered() {
-                let icon = match dir {
-                    egui::ResizeDirection::North | egui::ResizeDirection::South => {
-                        egui::CursorIcon::ResizeVertical
-                    }
-                    egui::ResizeDirection::East | egui::ResizeDirection::West => {
-                        egui::CursorIcon::ResizeHorizontal
-                    }
-                    egui::ResizeDirection::NorthWest | egui::ResizeDirection::SouthEast => {
-                        egui::CursorIcon::ResizeNwSe
-                    }
-                    _ => egui::CursorIcon::ResizeNeSw,
-                };
-                ui.ctx().set_cursor_icon(icon);
-            }
-        }
     }
 
     /// Padding shared by each menu name on the bar. Comfortably wide on
@@ -17886,7 +17813,7 @@ impl eframe::App for App {
             self.open_fix_at_cursor();
         }
 
-        self.draw(ctx, screen, &m, &geo);
+        self.draw(ctx, &m, &geo);
 
         if self.screenshot.is_none() {
             self.autosave_tick();

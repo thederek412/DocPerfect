@@ -172,6 +172,22 @@ or `app\target\release\docperfect.exe` on Windows. You can pass a file directly:
 cargo run --release -- study.wpd
 ```
 
+### A Mac application
+
+On macOS, `app/pack/macos.sh` wraps the build in a real `DocPerfect.app` bundle
+with its own icon, and can put it in `/Applications` for you:
+
+```sh
+cd app
+./pack/macos.sh --universal --install --cli
+```
+
+Launch it from Launchpad, Spotlight or the Dock like any other app. `--universal`
+bundles Apple Silicon and Intel code in one file, `--dmg` writes a disk image to
+copy to another Mac, and `--cli` adds a `docperfect` command that opens a file by
+name. The bundle is as self-contained as the bare executable: the fonts, the
+word list and the thesaurus are already inside the binary.
+
 ## Keys
 
 | Key | Action |

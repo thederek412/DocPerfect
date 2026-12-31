@@ -7,9 +7,10 @@ clean-room rebuild: it contains no code or data from the original.
 
 **Where it stands:** complete for everyday typing, editing, tables, finding,
 checking spelling, saving, page setup, print previewing, printing to a printer,
-and exporting to PDF. The window starts on the classic empty dark screen shown
+and exporting to PDF. On a Mac it installs as an ordinary application. The
+window starts on the classic empty dark screen shown
 in `shots/now.png` with a default document font of **Times Roman 12pt**. The
-release build passes with zero warnings, all 122 unit tests pass, and the
+release build passes with zero warnings, all 130 unit tests pass, and the
 startup, table, table preview, table Reveal Codes, Create Table, Table Edit,
 spelling correction list, Reveal Codes, Font chooser, Print Preview, Print,
 About, Page Setup, outline/column/macro dialogs have been visually verified.
@@ -50,6 +51,39 @@ About, Page Setup, outline/column/macro dialogs have been visually verified.
   and command paths as live input. Implemented in `src/macros.rs` with unit
   tests for format round-trip, name validation, key mapping, and disk storage.
 
+**Earlier round: a Mac application for the Applications folder.**
+
+- **One command makes the app.** `pack/macos.sh` compiles and assembles
+  `dist/DocPerfect.app`. `--install` copies it into `/Applications` and registers
+  it with Finder, `--cli` writes a `docperfect` command into a bin folder so
+  `docperfect study.wpd` works, `--dmg` writes a disk image to carry to another
+  Mac, `--universal` combines Apple Silicon and Intel code into one binary, and
+  `--no-build` reuses what is already compiled. Nothing is fetched at run time and
+  no files sit beside the app, because the fonts, word lists and thesaurus are
+  compiled into the executable.
+- **It behaves like an app rather than a terminal program.** `pack/Info.plist`
+  supplies the name DocPerfect, the identifier `com.docperfect.DocPerfect`, the
+  productivity app category, the folder-access notes macOS asks for, and the
+  Retina flag; the icon is drawn from code by `pack/make_icon.py` (Python with
+  Pillow) so it can be retuned without an image editor. The bundle is ad-hoc
+  signed, which is what a computer you built it on expects. It is not notarised:
+  a copy carried to another Mac over a network download will be held by
+  Gatekeeper until it is moved in from the disk image or cleared with
+  `xattr -dr com.apple.quarantine`.
+- **Checked here on Apple Silicon, macOS 27.** Zero-warning build, 130 tests
+  passing, headless PDF export, all eight `--show-*` modes rendering the blue
+  screen and the paper page, and the installed bundle launching under the name
+  DocPerfect. The test counts in this file formerly read 45 and 37; they were
+  stale.
+- **What the bundle still does not do.** Double-clicking a `.wpd` in Finder
+  starts the app but drops the file: macOS delivers it as an `odoc` Apple event,
+  and winit 0.30/eframe 0.32 never surface it to the program, so the document
+  types are commented out in `pack/Info.plist` rather than promised and broken.
+  Dropping a file on the Dock tile is the same story. Open with **File > Open**
+  or name the file to the `docperfect` command meanwhile. Screenshots taken on a
+  Retina screen also come out 1952x1176 where `shots/` holds 976x588, so
+  regenerating them from a Mac needs a resize.
+
 **Previous round: Simple Table Editor.**
 
 - **Creating and navigating tables.** **Layout > Create Table...** (`Alt+F7`
@@ -82,7 +116,7 @@ About, Page Setup, outline/column/macro dialogs have been visually verified.
 - **Tests and live checks.** Added 6 unit tests covering table creation, `Tab`
   navigation and auto-row addition, row/column editing with undo, `.wpd`
   markup round-trip, spell check and search inside cells, measured table
-  wrapping/pagination in Print Preview, and PDF export via `lopdf`. All 45 unit
+  wrapping/pagination in Print Preview, and PDF export via `lopdf`. All 49 unit
   tests pass.
 
 Verified by eye and in Xvfb: `--show-table` renders crisp box borders, header
@@ -221,9 +255,8 @@ face.
 
 The remaining visual difference from the main reference is the lettering: the
 original uses a bitmap terminal font, while this rebuild draws with the
-Adwaita Mono font at a matching character-cell size. The window frame is painted by
-the program rather than by the operating system, so it looks the same
-everywhere.
+Adwaita Mono font at a matching character-cell size. The window title bar,
+border, and window controls use the host operating system's native decorations.
 
 ---
 
@@ -270,6 +303,17 @@ program:
 - Linux: `~/.config/docperfect/`
 - Windows: `%APPDATA%\docperfect\`
 - macOS: `~/.config/docperfect/`
+
+**On a Mac, as an application.** From the `app` folder:
+
+```sh
+./pack/macos.sh --universal --install --cli
+```
+
+That leaves `DocPerfect.app` in `/Applications`, starting normally from
+Launchpad, Spotlight or the Dock, and a `docperfect` command for opening a file
+by name. Leave off `--install` and `--cli` to keep it in `app/dist/` instead,
+and add `--dmg` for an image to carry to another computer.
 
 Documents are ordinary UTF-8 text with short headers (`\#WPD1`, `\#FONT`,
 `\#SIZE`, and optional `\#PAGE`). A plain `.txt` or `.md` file opens without
@@ -360,16 +404,19 @@ The code lives in `src/`:
 | `printing.rs` | system printer list, `lpoptions -l` capability probing, page-range parsing, and the CUPS/Windows print commands |
 | `macros.rs` | keystroke macro storage, parsing, and key-name mapping |
 | `theme.rs` | the 35 URW faces, colour palettes, and Adwaita Mono character-cell look |
-| `chrome.rs` | the painted title bar and window border |
 | `dict.rs` | spelling and thesaurus data |
+| `pack/macos.sh` | builds, signs, installs and images the Mac application |
+| `pack/Info.plist` | the bundle's name, version, icon and permissions text |
+| `pack/make_icon.py` | draws `assets/icon/icon_1024.png`, the icon's master |
 
 Useful commands, run from `app/`:
 
 ```sh
 cargo build --release                                      # build
-cargo test --release                                       # run all 122 tests
+cargo test --release                                       # run all 130 tests
 cargo run --release                                        # start GUI
 cargo run -- --export-pdf=out.pdf                          # headless PDF export
+./pack/macos.sh --universal --install --cli                 # Mac application
 xvfb-run -a -s "-screen 0 1280x800x24" cargo run -- --screenshot=shots/now.png
 ```
 
@@ -383,7 +430,7 @@ The print command can be pointed at a different program for testing:
 ## How it was checked
 
 - `cargo build --release` compiles cleanly with zero warnings.
-- `cargo test --release` passes all 37 unit tests covering `.wpd` markup round
+- `cargo test --release` passes all 49 unit tests covering `.wpd` markup round
   trips (base font, inline font/size, Page Setup, full justification), Reveal
   Codes deletion, wrapping, Typeover, sentence/paragraph blocks, case
   conversion, go-to-page, all 35 URW faces, font search filtering, the offered
@@ -443,6 +490,13 @@ The print command can be pointed at a different program for testing:
   printer list, PDF row, copies control, page box, note and footer all fit.
 - The automatic check reports the build passes and the startup screen still
   matches `reference/picture-1.png`.
+- The Mac bundle was built on Apple Silicon and installed to `/Applications`:
+  `lipo -archs` reports `x86_64 arm64` with `--universal`, `codesign -dv` reports
+  an ad-hoc signed app bundle, `plutil -lint` accepts the `Info.plist`, the
+  `.icns` carries all ten sizes, the disk image passes `hdiutil verify`, and the
+  installed app starts as its own process under `com.docperfect.DocPerfect`. Its
+  executable was then run directly to export a PDF and each screenshot mode, and
+  all of them render the same output as the plain build.
 - The clean-room rule was kept: the installed original was not opened, read,
   listed, run or decompiled.
 
@@ -457,3 +511,10 @@ the licence files in `assets/fonts/`.
 ## Ideas for a next round
 
 - Remembering recent documents on the File menu.
+- Choosing a paper source or duplex option in the Print dialog for printers
+  that offer them.
+- Letting a Mac hand a double-clicked document to the app. Either an `odoc`
+  Apple event handler, or egui's `dropped_files`, which also covers dragging a
+  file onto the window on every system.
+- Making the status line's `Pg` use the printed page map instead of counting
+  character rows, so it cannot disagree with Print Preview.

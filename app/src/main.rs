@@ -1,5 +1,4 @@
 mod app;
-mod chrome;
 mod dict;
 mod hyphen;
 mod macros;
@@ -94,7 +93,7 @@ fn main() -> eframe::Result<()> {
     let mut viewport = egui::ViewportBuilder::default()
         .with_inner_size([976.0, 588.0])
         .with_min_inner_size([640.0, 480.0])
-        .with_decorations(false)
+        .with_decorations(true)
         .with_title("DocPerfect");
     if let Some(icon) = theme::window_icon() {
         viewport = viewport.with_icon(icon);
